@@ -328,6 +328,25 @@ class GitHooks(unittest.TestCase):
         self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "x", cwd=clone)
         self.assert_stopped_by_secret(self.git("push", "-q", "origin", "feature", cwd=clone), "x.p8")
 
+    def test_a_shallow_clone_that_cannot_tell_says_how_to_get_the_history(self):
+        self.legacy_secret()
+        self.commit("change.txt")
+        self.assertEqual(0, self.push().returncode)
+        url, clone = f"file://{self.home / 'remote.git'}", self.home / "shallow"
+        self.git("clone", "-q", "--depth", "3", "-b", "main", url, str(clone))
+        self.script("on", str(clone))
+        self.git("switch", "-q", "-c", "feature", cwd=clone)
+        self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=clone)
+        self.commit("next.txt")
+        self.assertEqual(0, self.push().returncode)
+        self.git("fetch", "-q", "--depth", "1", "origin", "main", cwd=clone)
+        r = self.git("push", "-q", "origin", "feature", cwd=clone)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("git fetch --unshallow", r.stderr)
+        self.assertEqual(0, self.git("fetch", "-q", "--unshallow", cwd=clone).returncode)
+        r = self.git("push", "-q", "origin", "feature", cwd=clone)
+        self.assertEqual(0, r.returncode, r.stderr)
+
     def test_a_tag_on_a_folder_the_remote_already_has_does_not_stop_the_push(self):
         self.legacy_secret()
         self.git("tag", "now", "HEAD^{tree}")
@@ -428,6 +447,8 @@ class GitHooks(unittest.TestCase):
             (copy / part).parent.mkdir(parents=True, exist_ok=True)
             self.run_in("cp", "-R", str(HARNESS / part), str(copy / part))
         rules = copy / "rules/rules.toml"
+        rules.write_text('[protected]\n"paths" = ["**/a"]\n', encoding="utf-8")
+        self.assertEqual(1, self.run_in("sh", str(copy / "scripts/git_hooks.sh"), "install", str(self.repo)).returncode)
         for paths in ("['**/a', \"**/b\"]", "[\"**/b\", '**/a']", "[\n  '**/a',\n  \"**/b\",\n]", '["**/\\u0061", "**/b"]'):
             with self.subTest(paths=paths):
                 rules.write_text(f"[protected]\npaths = {paths}\n", encoding="utf-8")
@@ -707,6 +728,19 @@ class GitHooks(unittest.TestCase):
                 self.assertIn(name, r.stderr)
                 self.assertEqual("내 훅", own.read_text())
                 self.assertEqual("", self.git("diff", "--cached", "--name-only").stdout)
+
+    def test_nothing_changes_when_git_cannot_say_what_is_ignored(self):
+        r = self.script("install", str(self.repo), GIT_LITERAL_PATHSPECS="1")
+        self.assertEqual(1, r.returncode)
+        self.assertFalse((self.repo / ".githooks").exists())
+
+    def test_attributes_the_repo_wrote_itself_are_kept(self):
+        own = self.repo / ".githooks/.gitattributes"
+        own.parent.mkdir()
+        own.write_text("*.cmd text eol=crlf\n")
+        self.assertEqual(1, self.script("install", str(self.repo)).returncode)
+        self.install("--replace")
+        self.assertEqual("*.cmd text eol=crlf\n", self.backup(".gitattributes").read_text())
 
     def test_a_merge_commit_is_checked_too(self):
         self.install("--lint", "test ! -e bad", "--test", "true", "--build", "true")

@@ -45,7 +45,7 @@ active_hooks() {
 # 이 레포가 이미 쓰는 다른 훅. 없으면 빈 글.
 other_hooks() {
   if ! ours "$1"; then
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
+    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes; do
       foreign "$1" "$name" && { echo ".githooks/$name"; return; }
     done
   fi
@@ -116,7 +116,7 @@ secret_names() {
         rest = rest before
         sub(/^[^"]*"/, "", name)
         if (name != "**/.claude/settings.json") print name
-        if (name ~ /\\/) strange = 1
+        if (name ~ /\\/ || $0 ~ /^[ \t]*=/) strange = 1
       }
       # 모르는 표기를 건너뛰면 그 이름이 조용히 빠진다. 목록을 만들지 않고 멈춘다.
       sub(/#.*/, "")
@@ -196,13 +196,19 @@ setup() {
   if ours "$top" && [ -f "$top/.githooks/commands.sh" ] && [ -n "$lint$test$build" ]; then
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
-  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes)" && die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)"
+  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes)"
+  # 무시하는 것이 없으면 1, 확인하지 못하면 그보다 크다.
+  case $? in
+    0) die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)" ;;
+    1) ;;
+    *) die ".gitignore 가 훅을 무시하는지 확인하지 못했다. 바꾼 것은 없다" ;;
+  esac
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   # 옛 파일은 커밋에 섞이거나 푸시를 막지 않게 작업 폴더 밖에 둔다. 모두 복사한 뒤에야 지운다. 그 전에 멈추면 쓰던 훅이 그대로다.
   moved=""
-  for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
+  for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes; do
     foreign "$top" "$name" && moved="$moved $name"
   done
   if [ -n "$moved" ]; then

@@ -169,6 +169,9 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
         found="$(new_secrets "$sha")" || cannot_look
       fi
     fi
+    if [ -n "$found" ] && [ -s "$(git rev-parse --git-path shallow)" ]; then
+      echo "bcode: 얕은 복제(--depth)라 원격에 이미 있는 기록인지 다 알 수 없다. 아래가 내가 넣은 것이 아니면 git fetch --unshallow 로 이력을 받고 다시 올린다." >&2
+    fi
     stop_if_secret "$found" "$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 마지막 커밋에서 넣었으면 그 브랜치에서 git rm --cached <파일> 뒤 git commit --amend 를 한다. 더 앞이면 git rebase -i 로 그 커밋을 고친다. 태그는 지우고 고친 커밋에 다시 붙인다."
   done <<EOF || cannot_look
 $refs
