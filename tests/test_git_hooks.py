@@ -312,7 +312,8 @@ class GitHooks(unittest.TestCase):
         self.git("tag", "before", "HEAD^^{tree}")
         # 하위 폴더 하나에 붙인 태그와, 원격에 태그로만 있는 폴더.
         (self.repo / "설정").mkdir()
-        (self.repo / "설정/server.pem").write_text("하위 폴더의 값")
+        for name in ("server.pem", 'a"b\n c.pem'):
+            (self.repo / "설정" / name).write_text("하위 폴더의 값")
         self.git("add", "-A")
         self.without_hooks("commit", "-q", "-m", "예전 하위 폴더")
         self.without_hooks("push", "-q", "origin", "main")
@@ -377,8 +378,39 @@ class GitHooks(unittest.TestCase):
     def test_the_last_name_counts_without_a_newline_after_it(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
         names = self.repo / ".githooks/secret_names.txt"
-        names.write_text("**/*.first\n**/*.secret")
-        self.assert_stopped_by_secret(self.commit("a.secret"), "a.secret")
+        for text in ("**/*.first\n**/*.secret", "**/*.first\r\n\r\n**/*.secret\r\n"):
+            with self.subTest(text=text):
+                names.write_bytes(text.encode())
+                self.assert_stopped_by_secret(self.commit("a.secret"), "a.secret")
+        self.git("rm", "-q", "-f", "a.secret")
+        names.write_bytes(b"\r\n")
+        r = self.commit("b.txt")
+        self.assertEqual(1, r.returncode)
+        self.assertIn("확인하지 못했다", r.stderr)
+
+    def test_a_secret_file_is_looked_for_where_the_push_really_goes(self):
+        """git 은 주소를 이미 바꿔서 훅에 준다. 그것을 다시 바꾸면 다른 원격을 보게 된다."""
+        self.legacy_secret()
+        old, new = str(self.home / "remote.git"), str(self.home / "empty.git")
+        self.git("init", "-q", "--bare", new)
+        self.git("config", f"url.{new}.pushInsteadOf", old)
+        self.git("config", f"url.{old}.insteadOf", new)
+        self.assert_stopped_by_secret(self.push(), ".env")
+
+    def test_a_secret_file_is_looked_for_in_the_history_that_is_really_sent(self):
+        self.with_remote()
+        (self.repo / ".env").write_text(self.SECRET)
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "넣음")
+        self.git("rm", "-q", ".env")
+        self.without_hooks("commit", "-q", "-m", "뺌")
+        self.git("replace", "--graft", "HEAD", "HEAD~2")
+        self.assert_stopped_by_secret(self.push(), ".env")
+
+    def test_a_push_with_nothing_to_send_is_quiet(self):
+        self.with_remote()
+        r = self.push()
+        self.assertEqual((0, ""), (r.returncode, r.stderr))
 
     def test_the_secret_names_are_not_lost_or_overwritten_when_installing(self):
         (self.repo / ".gitignore").write_text("*.txt\n")

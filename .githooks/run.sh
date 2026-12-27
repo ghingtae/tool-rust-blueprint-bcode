@@ -37,7 +37,6 @@ if [ "$stage" = step ]; then
   exit
 fi
 
-zero=0000000000000000000000000000000000000000
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 failed() {
@@ -52,13 +51,30 @@ names=.githooks/secret_names.txt
 # git --literal-pathspecs 로 부른 커밋에서는 이 변수가 넘어와 이름의 무늬가 아무것도 잡지 못한다.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
+# git 이 실제로 보내는 기록을 본다. git replace 와 grafts 는 이 컴퓨터에서만 기록을 다르게 보이게 한다.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+cr="$(printf '\r')"
+
+# 푸시가 실제로 가는 원격에 묻는다. git 은 url.*.insteadOf 를 이미 적용한 주소를 주는데, 그대로 넘기면 한 번 더 바꾼다.
+# 아무도 쓰지 않는 이름을 그 주소로 바꾸게 하면 한 번만 바뀐다. $1 주소, 나머지는 git 명령
+at_remote() {
+  url="$1"
+  shift
+  git -c "url.$url.insteadOf=bcode-push-target:" "$@" </dev/null
+}
+
 # git 의 비교 명령이 내는 것 가운데 새로 넣거나 고친 비밀 파일의 이름만 낸다.
 secrets() {
-  # 이름이 하나도 없으면 git 은 모든 파일을 낸다.
   [ -s "$names" ] || return 1
-  set -- "$@" --no-renames --diff-filter=d --name-only --
-  # 마지막 줄에 줄바꿈이 없으면 read 는 읽고도 실패라고 한다.
-  while IFS= read -r name || [ -n "$name" ]; do set -- "$@" ":(top,icase,glob)$name"; done <"$names"
+  set -- "$@" --no-renames --no-abbrev --diff-filter=d "${shape:---name-only}" --
+  count=$#
+  # 마지막 줄에 줄바꿈이 없으면 read 는 읽고도 실패라고 한다. 편집기가 줄 끝에 붙인 CR 은 이름이 아니다.
+  while IFS= read -r name || [ -n "$name" ]; do
+    name="${name%"$cr"}"
+    [ -z "$name" ] || set -- "$@" ":(top,icase,glob)$name"
+  done <"$names"
+  # 이름이 하나도 없으면 git 은 모든 파일을 낸다.
+  [ $# -gt "$count" ] || return 1
   git -c core.quotePath=false "$@"
 }
 
@@ -78,12 +94,12 @@ new_secrets() {
       ;;
     # 커밋이 아닌 것에 붙인 태그. 파일 하나면 이름이 없어 볼 것이 없다.
     tree)
-      inside="$(secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$1^{tree}")" || return 1
+      inside="$(shape=--raw && secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$1^{tree}")" || return 1
       [ -n "$inside" ] || return 0
       # 커밋이 없어 언제 넣었는지 모른다. 내용이 원격에 이미 있는 파일은 뺀다.
       have="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p' | git rev-list --objects --ignore-missing --stdin)" || return 1
-      printf '%s\n' "$inside" | while IFS= read -r file; do
-        id="$(git rev-parse -q --verify "$1^{tree}:$file")" && printf '%s\n' "$have" | grep "^$id" >/dev/null || printf '%s\n' "$file"
+      printf '%s\n' "$inside" | while read -r _ _ _ id _ file; do
+        printf '%s\n' "$have" | grep "^$id" >/dev/null || printf '%s\n' "$file"
       done
       ;;
     blob) ;;
@@ -125,7 +141,7 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     if [ -z "$asked" ]; then
-      there="$(git ls-remote "$3" </dev/null)" || cannot_look
+      there="$(at_remote "$3" ls-remote bcode-push-target:)" || cannot_look
       asked=1
     fi
     found="$(new_secrets "$sha")" || cannot_look
@@ -134,7 +150,7 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
       unseen="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' -e 'refs/pull/' -e 'refs/merge-requests/' | while read -r id name; do
         git cat-file -e "$id" 2>/dev/null || echo "$name"
       done)"
-      if [ -n "$unseen" ] && git fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head "$3" $unseen </dev/null; then
+      if [ -n "$unseen" ] && at_remote "$3" fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head bcode-push-target: $unseen; then
         found="$(new_secrets "$sha")" || cannot_look
       fi
     fi
@@ -145,10 +161,10 @@ EOF
   # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다.
   fresh=0
   while read -r _ sha _ _; do
-    [ "$sha" = "$zero" ] && continue
+    case "$sha" in *[!0]*) ;; *) continue ;; esac
     [ -n "$(git rev-list -n 1 "$sha" --not --remotes="$2")" ] || continue
-    # 원격에 태그로만 있는 커밋(배포 도구가 만든 것)과 주소로 하는 푸시는 원격에 물어야 안다.
-    git ls-remote --heads --tags "$3" </dev/null 2>/dev/null | grep -q "^$(git rev-parse "$sha^{commit}")" && continue
+    # 원격에 태그로만 있는 커밋(배포 도구가 만든 것)과 주소로 하는 푸시는 원격에 물어야 안다. PR 에만 있는 커밋은 검사받은 적이 없다.
+    printf '%s\n' "$there" | grep -E "^$(git rev-parse "$sha^{commit}")[[:space:]]+refs/(heads|tags)/" >/dev/null && continue
     fresh=1
     if [ "$(git rev-parse -q --verify "$sha^{tree}")" != "$(git rev-parse -q --verify "HEAD^{tree}")" ]; then
       echo "bcode: 지금 꺼내 둔 커밋이 아닌 것을 올리려 해서 멈췄다. 검사는 지금 폴더에서 한다. 올릴 브랜치를 git switch 로 꺼내고, 하나씩 올린다." >&2
