@@ -11,7 +11,6 @@ from pathlib import Path
 HARNESS = Path(__file__).resolve().parents[1]
 TEMPLATES = HARNESS / "templates" / "workflows"
 WHEN = {
-    "ci": {"pull_request"},
     "cd": {"push"},
     "deploy-dev": {"workflow_dispatch"},
     "deploy-stg": {"workflow_dispatch"},

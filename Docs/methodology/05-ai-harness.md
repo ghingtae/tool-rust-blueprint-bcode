@@ -224,7 +224,7 @@ blueprint/                      팀 공통 레포
 | 이벤트 | 대상 | 하는 일 |
 |---|---|---|
 | PreToolUse | Edit, Write | 생성된 계약 코드와 보호 경로면 거부 |
-| PostToolUse | Edit, Write | 고친 파일 하나에 archcheck를 돌리고 위반을 돌려준다. 언어별 빌드와 린트(`cargo check`, ESLint 등)는 하지 않는다. 공통 CI(`arch.yml`)도 구조 검사, Python Ruff의 실패 삼킴 규칙, 계약 재생성 비교만 하므로 빌드와 린트는 서비스 CI에 따로 둔다 |
+| PostToolUse | Edit, Write | 고친 파일 하나에 archcheck를 돌리고 위반을 돌려준다. 언어별 빌드와 린트(`cargo check`, ESLint 등)는 하지 않는다. 공통 CI(`arch.yml`)도 구조 검사, Python Ruff의 실패 삼킴 규칙, 계약 재생성 비교만 하므로 빌드와 린트는 서비스 레포의 커밋·푸시 전 검사가 맡는다 |
 | SessionStart | 세션 시작 | 레포에 archcheck 설정이 있으면 팀 공통 구조를 쓴다는 안내와 일을 mode 스킬로 시작하라는 지시를 넣는다 |
 | UserPromptSubmit | 사용자가 메시지를 보낼 때 | 같은 레포에서, 코드를 고치는 일이면 mode 스킬부터 부르라는 한 줄을 넣는다. 세션을 열 때 한 번 넣은 안내는 대화가 길어지면 지켜지지 않았다 |
 

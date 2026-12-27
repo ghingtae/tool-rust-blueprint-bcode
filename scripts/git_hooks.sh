@@ -92,6 +92,18 @@ defaults() {
   esac
 }
 
+# 커밋하거나 올리면 안 되는 파일의 이름. 원천은 rules.toml 의 보호 목록이다. .claude/settings.json 은 팀이 함께 쓰려고 커밋하는 파일이라 뺀다.
+secret_names() {
+  awk '
+    /^[ \t]*\[/ { inside = ($0 ~ /^\[protected\]/); next }
+    inside && /^[ \t]*"/ {
+      sub(/^[ \t]*"/, "")
+      sub(/".*/, "")
+      if ($0 != "**/.claude/settings.json") print
+    }
+  ' "$home/rules/rules.toml"
+}
+
 # 함수 하나를 적는다. $1 함수 이름, $2 단계, $3 직접 준 명령, $4 roots 의 출력
 render() {
   echo ""
@@ -179,6 +191,7 @@ setup() {
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$top/.githooks/$name" || die "$name 을 만들지 못했다"
   done
+  secret_names >"$top/.githooks/secret_names.txt" && [ -s "$top/.githooks/secret_names.txt" ] || die "비밀 파일의 이름 목록을 만들지 못했다"
   chmod +x "$top/.githooks/pre-commit" "$top/.githooks/pre-push" "$top/.githooks/pre-merge-commit" || die "실행 권한을 주지 못했다"
   if [ -f "$top/.githooks/commands.sh" ]; then
     echo "commands.sh 는 이미 있어 그대로 두었다."

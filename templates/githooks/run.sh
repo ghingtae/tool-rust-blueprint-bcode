@@ -1,6 +1,6 @@
 #!/bin/sh
 # bcode 가 만든 파일이다. 레포마다 다른 명령은 commands.sh 에 적는다.
-#   pre-commit: 구조 검사, 린트, 테스트
+#   pre-commit: 비밀 파일 검사, 구조 검사, 린트, 테스트
 #   pre-push:   위의 것과 빌드
 # 손으로 돌려 볼 때: sh .githooks/run.sh pre-push
 stage="$1"
@@ -40,8 +40,78 @@ fi
 zero=0000000000000000000000000000000000000000
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
+failed() {
+  echo "" >&2
+  echo "bcode: '$1' 에서 멈췄다. 아직 $([ "$stage" = pre-push ] && echo 올라가지 || echo 커밋되지) 않았다." >&2
+  echo "바로 위에 나온 내용을 고치고 다시 한다. 혼자 풀기 어려우면 Claude 에게 '커밋이 막혔어. 고쳐 줘'라고 말한다." >&2
+  exit 1
+}
+
+# 비밀 파일은 이름으로만 본다. 파일을 열지 않고 내용도 내지 않는다. 볼 이름은 install 이 bcode 의 보호 목록에서 만든다.
+names=.githooks/secret_names.txt
+# git --literal-pathspecs 로 부른 커밋에서는 이 변수가 넘어와 이름의 무늬가 아무것도 잡지 못한다.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+
+# git 의 비교 명령이 내는 것 가운데 새로 넣거나 고친 비밀 파일의 이름만 낸다.
+secrets() {
+  # 이름이 하나도 없으면 git 은 모든 파일을 낸다.
+  [ -s "$names" ] || return 1
+  set -- "$@" --no-renames --diff-filter=d --name-only --
+  while IFS= read -r name; do set -- "$@" ":(top,icase,glob)$name"; done <"$names"
+  git -c core.quotePath=false "$@"
+}
+
+# 커밋마다 본다. 넣었다가 다음 커밋에서 지운 파일도 기록에 남는다. 병합은 어느 부모에도 없던 것만 본다.
+secrets_in() {
+  [ -n "$1" ] || return 0
+  shown="$(printf '%s\n' "$1" | secrets diff-tree --stdin --root -r -c)" || return 1
+  printf '%s\n' "$shown" | awk 'length($0) >= 40 && !/[^0-9a-f]/ { commit = substr($0, 1, 10); next } NF { print commit " " $0 }'
+}
+
+cannot_look() {
+  echo "bcode: 비밀 파일이 들어 있는지 확인하지 못했다. $names 가 없거나 비었으면 bcode 의 git_hooks.sh install 을 다시 돌려 만든다." >&2
+  failed "비밀 파일 검사"
+}
+
+# $1 찾은 것, $2 빼는 법
+stop_if_secret() {
+  [ -n "$1" ] || return 0
+  echo "bcode: 비밀 파일이 들어 있다. 한 번 올라간 값은 파일을 지워도 기록에 남아 모두 새로 발급해야 한다." >&2
+  printf '%s\n' "$1" | sed 's/^/  /' >&2
+  echo "$2" >&2
+  echo "다시 들어가지 않게 .gitignore 에 적는다. 견본이 필요하면 값을 비워 env.example 로 둔다." >&2
+  failed "비밀 파일 검사"
+}
+
+if [ "$stage" = pre-commit ]; then
+  base="$(git rev-parse -q --verify HEAD)" || base="$(git hash-object -t tree --stdin </dev/null)"
+  found="$(secrets diff-index --cached --ita-invisible-in-index "$base")" || cannot_look
+  # 병합하는 커밋이면 합치는 쪽에 이미 있던 파일은 뺀다. 저절로 하는 병합은 아직 MERGE_HEAD 가 없고 이름을 환경 변수로 준다.
+  for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null); do
+    [ -n "$found" ] || break
+    changed="$(secrets diff-index --cached --ita-invisible-in-index "$other")" || cannot_look
+    found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")"
+  done
+  stop_if_secret "$found" "커밋에서 뺀다. 파일은 이 컴퓨터에 남는다: git rm --cached <파일>"
+fi
+
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
+  refs="$(cat)"
+  while read -r _ sha _ _; do
+    # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
+    case "$sha" in *[!0]*) ;; *) continue ;; esac
+    commits="$(git rev-list "$sha^{commit}" --not --remotes="$2")" && found="$(secrets_in "$commits")" || cannot_look
+    if [ -n "$found" ]; then
+      # 원격에 이미 있는데 이 컴퓨터가 모르던 커밋은 빼고 다시 본다. 주소로 하는 푸시가 그렇다.
+      there="$(git ls-remote --heads --tags "$3" </dev/null 2>/dev/null | sed 's/^\([0-9a-f]*\).*/^\1/')"
+      commits="$(printf '%s\n' "$there" | git rev-list --ignore-missing --stdin "$sha^{commit}" --not --remotes="$2")" &&
+        found="$(secrets_in "$commits")" || cannot_look
+    fi
+    stop_if_secret "$found" "지우는 커밋을 더해도 기록에 남는다. 위에 적힌 커밋부터 다시 만든다: git reset --soft <그 앞의 커밋>, git rm --cached <파일>, git commit"
+  done <<EOF
+$refs
+EOF
   # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다.
   fresh=0
   while read -r _ sha _ _; do
@@ -54,7 +124,9 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
       echo "bcode: 지금 꺼내 둔 커밋이 아닌 것을 올리려 해서 멈췄다. 검사는 지금 폴더에서 한다. 올릴 브랜치를 git switch 로 꺼내고, 하나씩 올린다." >&2
       exit 1
     fi
-  done
+  done <<EOF
+$refs
+EOF
   [ "$fresh" = 0 ] && exit 0
   # 폴더에만 있는 파일로 검사를 통과하면 깨진 커밋이 올라간다.
   left="$(git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store')" || exit 1
@@ -77,13 +149,6 @@ fi
 
 # git 이 훅에 넘긴 GIT_DIR, GIT_INDEX_FILE 이 남으면 테스트가 부르는 git 이 이 레포를 건드린다.
 unset $(git rev-parse --local-env-vars)
-
-failed() {
-  echo "" >&2
-  echo "bcode: '$1' 에서 멈췄다. 아직 $([ "$stage" = pre-push ] && echo 올라가지 || echo 커밋되지) 않았다." >&2
-  echo "바로 위에 나온 내용을 고치고 다시 한다. 혼자 풀기 어려우면 Claude 에게 '커밋이 막혔어. 고쳐 줘'라고 말한다." >&2
-  exit 1
-}
 
 step() {
   echo "bcode: $1" >&2

@@ -22,7 +22,7 @@ CALL = """
 import { bcode } from %s;
 const plugin = bcode();
 plugin.configResolved({ root: process.argv[1] });
-plugin.buildStart.call({ error(message) { console.error(message); process.exit(1); } });
+plugin.buildStart.call({ error(error) { console.error(error.message ?? error); console.error(JSON.stringify(error.loc)); process.exit(1); } });
 """
 
 # pytest 가 플러그인을 부르는 것과 pytest.exit 만 흉내 낸다.
@@ -64,6 +64,10 @@ class BuildLibraries(unittest.TestCase):
         file.write_text(text, encoding="utf-8")
         return file
 
+    def error_line(self, name, line, rule, repo=None):
+        """빌드 도구가 오류로 알아보고 그 줄로 데려가는 꼴."""
+        return f"{(repo or self.repo) / name}:{line}: error: [{rule}] "
+
     def vite(self, root="."):
         entry = json.loads((HARNESS / "package.json").read_text(encoding="utf-8"))["exports"]["./vite"]["default"]
         code = CALL % json.dumps((HARNESS / entry).as_uri())
@@ -75,9 +79,13 @@ class BuildLibraries(unittest.TestCase):
         r = self.vite()
         self.assertEqual(0, r.returncode, r.stderr)
         self.write("src/ordering/domain/order.ts", 'import React from "react";\nexport const a = React;\n')
+        file = self.write("src/ordering/service/a.ts", "")
         r = self.vite()
         self.assertEqual(1, r.returncode)
-        self.assertIn("[A08]", r.stderr)
+        self.assertIn("\n" + self.error_line("src/ordering/domain/order.ts", 1, "A08"), r.stderr)
+        self.assertIn(f"\n{file}: error: [A01] ", r.stderr, "위반이 여럿이면 모두 나온다")
+        loc = json.loads(r.stderr.splitlines()[-1])
+        self.assertEqual({"file": str(self.repo / "src/ordering/domain/order.ts"), "line": 1, "column": 0}, loc)
 
     def test_a_vite_app_in_a_subfolder_uses_the_settings_above_it(self):
         self.write("archcheck.toml", (CONFIG % "typescript").replace('"src"', '"web/src"'))
@@ -115,7 +123,7 @@ class BuildLibraries(unittest.TestCase):
         file.write_text('import { headers } from "next/headers";\nexport const a = headers;\n', encoding="utf-8")
         r = build()
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("[A08]", r.stderr)
+        self.assertIn(self.error_line("src/ordering/domain/order.ts", 1, "A08"), r.stderr)
         self.assertNotIn("\n42\n", r.stdout)
         shutil.rmtree(installed / "bin")
         r = build()
@@ -169,7 +177,7 @@ class BuildLibraries(unittest.TestCase):
         for _ in range(2):
             r = cargo()
             self.assertNotEqual(0, r.returncode)
-            self.assertIn("[A02]", r.stderr)
+            self.assertRegex(r.stderr, rf"(?m)^error: .*{re.escape(str(self.repo / 'src/billing/domain/src/lib.rs'))}: error: \[A02\]")
         shutil.rmtree(self.repo / "src/billing")
         self.assertEqual(0, cargo().returncode)
         self.assertNotIn("Compiling", cargo().stderr, "바뀐 것이 없으면 다시 돌지 않는다")
@@ -214,10 +222,10 @@ class BuildLibraries(unittest.TestCase):
         file = self.write("src/ordering/domain/order.py", "X = 1\n")
         r = self.pytest()
         self.assertEqual(0, r.returncode, r.stderr)
-        file.write_text("import fastapi\n", encoding="utf-8")
+        file.write_text("X = 1\nimport fastapi\n", encoding="utf-8")
         r = self.pytest()
         self.assertEqual(1, r.returncode)
-        self.assertIn("[A08]", r.stderr)
+        self.assertIn("\n" + self.error_line("src/ordering/domain/order.py", 2, "A08"), r.stderr)
         self.assertEqual(0, self.pytest("xdist 의 일꾼").returncode, "검사는 일꾼을 띄운 쪽이 한 번만 한다")
         module, function = PYPROJECT["project"]["scripts"]["bcode"].split(":")
         r = self.python(f"import sys, {module}; sys.exit({module}.{function}())", "check")
@@ -263,8 +271,13 @@ class BuildLibraries(unittest.TestCase):
         self.write("ios/Sources/ordering/service/a.swift", "")
         r = swift()
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("[A01]", r.stdout + r.stderr)
+        self.assertIn(f"{self.repo / 'ios/Sources/ordering/service/a.swift'}: error: [A01] ", r.stdout + r.stderr)
         shutil.rmtree(self.repo / "ios/Sources/ordering/service")
+        order = self.write("ios/Sources/ordering/domain/Order.swift", "\nimport SwiftUI\npublic struct Order {}\n")
+        r = swift()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn(self.error_line("ios/Sources/ordering/domain/Order.swift", 2, "A08"), r.stdout + r.stderr)
+        order.write_text("public struct Order {}\n", encoding="utf-8")
         self.assertEqual(0, swift().returncode)
         (self.repo / "archcheck.toml").unlink()
         r = swift()
@@ -321,7 +334,7 @@ class BuildLibraries(unittest.TestCase):
             self.write(violation, "package ordering.service")
             r = self.gradle(":app:compileJava")
             self.assertNotEqual(0, r.returncode)
-            self.assertIn(f"{violation} 'ordering/service'", r.stdout + r.stderr)
+            self.assertRegex(r.stdout + r.stderr, rf"(?m)^{re.escape(str(self.repo / violation))}: error: \[A01\] .*'ordering/service'")
             shutil.rmtree((self.repo / violation).parent)
         self.write("app/src/main/java/ordering/service/a.kt", "")
         r = self.gradle("clean")
@@ -346,7 +359,7 @@ class BuildLibraries(unittest.TestCase):
         self.write(order, (self.repo / order).read_text(encoding="utf-8").replace("@Deprecated", "@org.springframework.lang.NonNull"))
         r = self.gradle("classes")
         self.assertNotEqual(0, r.returncode)
-        self.assertIn(f"{order}:3 domain 이 외부 라이브러리 org.springframework.lang.NonNull 를", r.stdout + r.stderr)
+        self.assertRegex(r.stdout + r.stderr, rf"(?m)^{re.escape(self.error_line(order, 3, 'A08'))}.*org\.springframework\.lang\.NonNull")
 
     def test_the_gradle_script_asks_for_files_that_a_release_has(self):
         """다른 운영체제의 이름은 여기서 받아 볼 수 없다. 배포가 확인하는 목록과 견준다."""

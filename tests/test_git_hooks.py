@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -165,6 +166,140 @@ class GitHooks(unittest.TestCase):
         self.git("add", "Docs/domains")
         r = self.git("commit", "-q", "-a", "-m", "모두")
         self.assertEqual(0, r.returncode, r.stderr)
+
+    SECRET = "FAKE_KEY=not-a-real-value"
+
+    def assert_stopped_by_secret(self, r, *paths):
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("'비밀 파일 검사' 에서 멈췄다", r.stderr)
+        for path in paths:
+            self.assertIn(path, r.stderr)
+        for way in ("git rm --cached", ".gitignore", "env.example"):
+            self.assertIn(way, r.stderr)
+        self.assertNotIn("not-a-real-value", r.stdout + r.stderr)
+
+    def without_hooks(self, *args):
+        """훅을 건너뛰거나 켜지 않은 컴퓨터에서 한 일."""
+        r = self.git("-c", "core.hooksPath=/dev/null", *args)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_secret_file_stops_the_commit(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        for name in (".env", "서버 설정/.env.local", "ios/Dist Key.P8", "앱/KeyStore.Properties"):
+            with self.subTest(name=name):
+                self.assert_stopped_by_secret(self.commit(name, self.SECRET), name)
+                # git 이 이름을 글자 그대로 보게 해도(Magit 의 기본값) 같다.
+                self.assert_stopped_by_secret(self.git("--literal-pathspecs", "commit", "-q", "-m", "x"), name)
+                self.git("rm", "-q", "--cached", "--", name)
+                (self.repo / name).unlink()
+        for name in ("env.example", ".claude/settings.json", "src/environment.txt"):
+            r = self.commit(name, "{}")
+            self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_secret_file_already_in_the_repo_can_be_removed_but_not_changed(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        (self.repo / ".env").write_text(self.SECRET)
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "예전 커밋")
+        self.assertEqual(0, self.commit("a.txt").returncode, "건드리지 않은 파일로 막지 않는다")
+        (self.repo / ".env").write_text(self.SECRET + "2")
+        self.assert_stopped_by_secret(self.git("commit", "-q", "-a", "-m", "고침"), ".env")
+        self.git("mv", "-f", ".env", "prod.env.txt")
+        self.git("mv", "prod.env.txt", ".env.prod")
+        self.assert_stopped_by_secret(self.git("commit", "-q", "-m", "이름 바꿈"), ".env.prod")
+        self.git("rm", "-q", "-f", "--cached", ".env.prod")
+        r = self.git("commit", "-q", "-m", "지움")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_merge_is_not_blamed_for_what_the_other_branch_already_had(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.commit()
+        self.git("switch", "-q", "-c", "other")
+        (self.repo / ".env").write_text(self.SECRET)
+        (self.repo / "b.txt").write_text("other")
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "예전 커밋")
+        self.git("switch", "-q", "main")
+        self.commit("c.txt")
+        r = self.git("merge", "--no-edit", "other")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        # 충돌을 풀고 하는 커밋도 같다. 풀면서 새로 넣은 것은 막는다.
+        self.commit("b.txt", "main")
+        self.assertNotEqual(0, self.git("merge", "--no-edit", "other").returncode)
+        self.assert_stopped_by_secret(self.commit("new.pem", self.SECRET), "new.pem")
+        self.git("rm", "-q", "-f", "--cached", "new.pem")
+        (self.repo / "new.pem").unlink()
+        r = self.commit("b.txt", "both")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_secret_file_anywhere_in_the_pushed_commits_stops_the_push(self):
+        self.with_remote()
+        for folder in ("", "서버 설정/"):
+            with self.subTest(folder=folder):
+                name = folder + ".env"
+                start = self.git("rev-parse", "HEAD").stdout.strip()
+                # 옆 브랜치에서 넣고 지운 뒤 합쳐도 기록에 남는다.
+                self.git("switch", "-q", "-c", "side")
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text(self.SECRET)
+                self.git("add", "-A")
+                self.without_hooks("commit", "-q", "-m", "넣음")
+                added = self.git("rev-parse", "HEAD").stdout.strip()
+                self.git("rm", "-q", "--", name)
+                r = self.git("commit", "-q", "-m", "지움")
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.git("switch", "-q", "main")
+                self.commit("main.txt", folder)
+                self.without_hooks("merge", "-q", "--no-edit", "side")
+                (self.home / "log").unlink(missing_ok=True)
+                for remote in ("origin", str(self.home / "remote.git")):
+                    r = self.push(remote=remote)
+                    self.assert_stopped_by_secret(r, name, added[:10])
+                self.assertFalse((self.home / "log").exists(), "가장 먼저 본다")
+                self.git("reset", "-q", "--hard", start)
+                self.git("branch", "-q", "-D", "side")
+
+    def test_a_secret_file_the_remote_already_has_does_not_stop_later_pushes(self):
+        self.with_remote()
+        (self.repo / ".env").write_text(self.SECRET)
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "예전 커밋")
+        remote = str(self.home / "remote.git")
+        self.without_hooks("push", "-q", remote, "main")
+        self.commit("b.txt")
+        # 주소로 올리면 이 컴퓨터의 origin/main 은 원격의 새 커밋을 모른다.
+        for to in (remote, "origin"):
+            r = self.push(remote=to)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_nothing_passes_when_the_secret_files_cannot_be_looked_for(self):
+        self.with_remote()
+        names = self.repo / ".githooks/secret_names.txt"
+        for broken in (None, ""):
+            with self.subTest(broken=broken):
+                kept = names.read_text()
+                names.unlink() if broken is None else names.write_text(broken)
+                r = self.commit("b.txt", str(broken))
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("확인하지 못", r.stderr)
+                self.without_hooks("commit", "-q", "-m", "건너뜀")
+                r = self.push()
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("확인하지 못", r.stderr)
+                names.write_text(kept)
+
+    def test_the_names_come_from_the_protected_list(self):
+        self.install()
+        protected = tomllib.loads((HARNESS / "rules/rules.toml").read_text(encoding="utf-8"))["protected"]["paths"]
+        expected = [name for name in protected if name != "**/.claude/settings.json"]
+        self.assertEqual(len(protected) - 1, len(expected))
+        for folder in (self.repo, HARNESS):
+            self.assertEqual(expected, (folder / ".githooks/secret_names.txt").read_text(encoding="utf-8").splitlines(), folder)
+
+    def test_this_repo_runs_the_same_hooks_it_hands_out(self):
+        for file in (HARNESS / "templates/githooks").iterdir():
+            self.assertEqual(file.read_bytes(), (HARNESS / ".githooks" / file.name).read_bytes(), file.name)
 
     def test_tests_that_use_git_do_not_touch_this_repo(self):
         self.install("--lint", "true", "--test", "git init -q ../inner && git -C ../inner commit -q --allow-empty -m inner", "--build", "true")

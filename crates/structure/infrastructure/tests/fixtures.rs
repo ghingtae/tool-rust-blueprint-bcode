@@ -67,7 +67,7 @@ fn each_fixture_reports_exactly_the_expected_violations() -> Check {
             let message = expect.get("message").and_then(toml::Value::as_str).ok_or("message 가 없다")?;
             assert_eq!("A11", rule, "{name}");
             match result {
-                Err(CheckError::Config(e)) if e.to_string().contains(message) => {}
+                Err(CheckError::Config { error: e, .. }) if e.to_string().contains(message) => {}
                 other => wrong.push(format!("{name}: 설정 오류 '{message}' 를 기대했다. 결과: {other:?}")),
             }
             continue;
@@ -148,7 +148,7 @@ fn a_volume_that_ignores_case_still_catches_nested_roots() -> Check {
         tmp.join("archcheck.toml"),
         "contexts = [\"ordering\"]\n[[root]]\npath = \"crates\"\nlang = \"rust\"\n[[root]]\npath = \"Crates/core\"\nlang = \"rust\"\n",
     )?;
-    assert!(matches!(check(&tmp)?, Err(CheckError::Config(e)) if e.to_string().contains("겹친다")));
+    assert!(matches!(check(&tmp)?, Err(CheckError::Config { error: e, .. }) if e.to_string().contains("겹친다")));
     Ok(())
 }
 
