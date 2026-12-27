@@ -310,23 +310,34 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(refs, self.git("for-each-ref").stdout, "브랜치와 태그를 건드리지 않는다")
 
-    def test_a_shallow_clone_does_not_mistake_old_commits_for_new_ones(self):
+    def test_a_shallow_clone_is_not_trusted_to_know_what_another_remote_has(self):
         self.legacy_secret()
-        url, clone = f"file://{self.home / 'remote.git'}", self.home / "shallow"
-        self.git("clone", "-q", "--depth", "1", "-b", "main", url, str(clone))
+        clone, other = self.home / "shallow", str(self.home / "other.git")
+        self.git("clone", "-q", "--depth", "1", "-b", "main", f"file://{self.home / 'remote.git'}", str(clone))
         self.script("on", str(clone))
+        self.git("init", "-q", "--bare", other)
+        r = self.git("push", "-q", other, "main", cwd=clone)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("'비밀 파일 검사' 에서 멈췄다", r.stderr)
+        # 받은 곳에 그대로 이어 올리는 것은 이력이 끊겨 있어도 된다.
         self.git("switch", "-q", "-c", "feature", cwd=clone)
+        self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=clone)
         self.commit("next.txt")
         self.assertEqual(0, self.push().returncode)
-        self.git("fetch", "-q", "--depth", "1", "origin", "main", cwd=clone)
-        r = self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=clone)
-        self.assertEqual(0, r.returncode, r.stderr)
         r = self.git("push", "-q", "origin", "feature", cwd=clone)
         self.assertEqual(0, r.returncode, r.stderr)
-        (clone / "x.p8").write_text(self.SECRET)
-        self.git("add", "-A", cwd=clone)
-        self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "x", cwd=clone)
-        self.assert_stopped_by_secret(self.git("push", "-q", "origin", "feature", cwd=clone), "x.p8")
+
+    def test_variables_from_outside_do_not_change_what_is_looked_for(self):
+        self.legacy_secret()
+        self.git("init", "-q", "--bare", str(self.home / "empty.git"))
+        names = set(re.findall(r"\b([a-z_]+)=", (HARNESS / "templates/githooks/run.sh").read_text()))
+        self.assertIn("found", names)
+        for value in ("--check", "-p", "x"):
+            with self.subTest(value=value):
+                r = self.git("push", "-q", str(self.home / "empty.git"), "main", **dict.fromkeys(names, value))
+                self.assertIn("'비밀 파일 검사' 에서 멈췄다", r.stderr)
+                self.assertNotIn(self.SECRET.strip(), r.stderr)
+                self.assertNotIn("확인하지 못했다", r.stderr)
 
     def test_a_shallow_clone_that_cannot_tell_says_how_to_get_the_history(self):
         self.legacy_secret()

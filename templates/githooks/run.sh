@@ -56,6 +56,8 @@ export GIT_NO_REPLACE_OBJECTS=1
 # 쓰지 않는 곳에서도 정하면 git 이 명령마다 경고를 낸다.
 [ -s "$(git rev-parse --git-path info/grafts)" ] && export GIT_GRAFT_FILE=/dev/null
 cr="$(printf '\r')"
+# git 이 이름만 내게 한다. 여기서 정하지 않으면 바깥의 같은 이름의 환경 변수가 들어온다.
+shape=--name-only
 
 # 푸시가 실제로 가는 원격에 묻는다. git 은 url.*.insteadOf 를 이미 적용한 주소를 주는데, 그대로 넘기면 한 번 더 바꾼다.
 # 아무도 쓰지 않는 이름을 그 주소로 바꾸게 하면 한 번만 바뀐다. $1 주소, 나머지는 git 명령
@@ -75,7 +77,7 @@ at_remote() {
 # git 의 비교 명령이 내는 것 가운데 새로 넣거나 고친 비밀 파일의 이름만 낸다.
 secrets() {
   [ -s "$names" ] || return 1
-  set -- "$@" --no-renames --no-abbrev --diff-filter=d "${shape:---name-only}" --
+  set -- "$@" --no-renames --no-abbrev --diff-filter=d "$shape" --
   count=$#
   # 마지막 줄에 줄바꿈이 없으면 read 는 읽고도 실패라고 한다. 편집기가 줄 끝에 붙인 CR 은 이름이 아니다.
   while IFS= read -r name || [ -n "$name" ]; do
@@ -98,10 +100,7 @@ secrets_in() {
 new_secrets() {
   case "$(git cat-file -t "$1^{}")" in
     commit)
-      # 얕은 복제(--depth)는 이력이 끊긴 커밋을 처음 만든 커밋처럼 보여 준다. 원격에서 받은 것이므로 뺀다. 그것이 없는 원격은 git 이 얕은 푸시를 받지 않는다.
-      shallow="$(git rev-parse --git-path shallow)"
-      [ -f "$shallow" ] || shallow=/dev/null
-      commits="$(printf '%s\n' "$there" | cat - "$shallow" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/^\1/p' | git rev-list --ignore-missing --stdin "$1^{commit}")" || return 1
+      commits="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/^\1/p' | git rev-list --ignore-missing --stdin "$1^{commit}")" || return 1
       secrets_in "$commits"
       ;;
     # 커밋이 아닌 것에 붙인 태그. 파일 하나면 이름이 없어 볼 것이 없다.
