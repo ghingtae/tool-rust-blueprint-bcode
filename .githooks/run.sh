@@ -52,7 +52,9 @@ names=.githooks/secret_names.txt
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 # git 이 실제로 보내는 기록을 본다. git replace 와 grafts 는 이 컴퓨터에서만 기록을 다르게 보이게 한다.
-export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+export GIT_NO_REPLACE_OBJECTS=1
+# 쓰지 않는 곳에서도 정하면 git 이 명령마다 경고를 낸다.
+[ -s "$(git rev-parse --git-path info/grafts)" ] && export GIT_GRAFT_FILE=/dev/null
 cr="$(printf '\r')"
 
 # 푸시가 실제로 가는 원격에 묻는다. git 은 url.*.insteadOf 를 이미 적용한 주소를 주는데, 그대로 넘기면 한 번 더 바꾼다.
@@ -60,7 +62,14 @@ cr="$(printf '\r')"
 at_remote() {
   url="$1"
   shift
-  git -c "url.$url.insteadOf=bcode-push-target:" "$@" </dev/null
+  case "$url" in
+    # -c 는 첫 = 에서 이름과 값을 나눈다. 환경 변수로 주는 법은 git 2.31 부터 있다.
+    *=*)
+      at="${GIT_CONFIG_COUNT:-0}"
+      env "GIT_CONFIG_COUNT=$((at + 1))" "GIT_CONFIG_KEY_$at=url.$url.insteadOf" "GIT_CONFIG_VALUE_$at=bcode-push-target:" git "$@" </dev/null
+      ;;
+    *) git -c "url.$url.insteadOf=bcode-push-target:" "$@" </dev/null ;;
+  esac
 }
 
 # git 의 비교 명령이 내는 것 가운데 새로 넣거나 고친 비밀 파일의 이름만 낸다.

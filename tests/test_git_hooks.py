@@ -360,6 +360,7 @@ class GitHooks(unittest.TestCase):
         staged = self.git("diff", "--cached", "--name-only").stdout
         self.assertIn("secret_names.txt\n", staged)
         self.assertNotIn(".old", staged, "이 컴퓨터에만 있던 것을 커밋에 넣지 않는다")
+        self.assertNotIn(".old", self.git("status", "--porcelain").stdout, "남은 파일이 있으면 푸시가 막힌다")
         self.install()
         self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text(), "우리가 만든 목록은 옮기지 않는다")
 
@@ -411,6 +412,16 @@ class GitHooks(unittest.TestCase):
         self.with_remote()
         r = self.push()
         self.assertEqual((0, ""), (r.returncode, r.stderr))
+        for r in (self.commit("b.txt"), self.push()):
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertNotIn("graft", r.stderr, "쓰지 않는 기능의 경고를 내지 않는다")
+
+    def test_an_address_with_an_equals_sign_can_be_pushed_to(self):
+        self.with_remote()
+        odd = str(self.home / "team=a.git")
+        self.git("init", "-q", "--bare", odd)
+        r = self.push(remote=odd)
+        self.assertEqual(0, r.returncode, r.stderr)
 
     def test_the_secret_names_are_not_lost_or_overwritten_when_installing(self):
         (self.repo / ".gitignore").write_text("*.txt\n")

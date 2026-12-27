@@ -193,6 +193,10 @@ setup() {
     foreign "$top" "$name" || continue
     mv "$top/.githooks/$name" "$top/.githooks/$name.old" || die "옛 $name 을 옮기지 못했다"
     echo "옛 파일을 .githooks/$name.old 로 옮겨 두었다."
+    # 커밋에 넣지 않으면서 푸시도 막지 않게 이 컴퓨터에서만 무시한다.
+    exclude="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/info/exclude"
+    grep -qxF "/.githooks/$name.old" "$exclude" 2>/dev/null ||
+      { mkdir -p "${exclude%/*}" && printf '\n%s\n' "/.githooks/$name.old" >>"$exclude"; } || die "$exclude 에 적지 못했다"
   done
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$top/.githooks/$name" || die "$name 을 만들지 못했다"
