@@ -100,7 +100,7 @@ secrets_in() {
 new_secrets() {
   case "$(git cat-file -t "$1^{}")" in
     commit)
-      commits="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/^\1/p' | git rev-list --ignore-missing --stdin "$1^{commit}")" || return 1
+      commits="$(printf '%s\n' "$not_there" | git rev-list --ignore-missing --stdin "$1^{commit}")" || return 1
       secrets_in "$commits"
       ;;
     # 커밋이 아닌 것에 붙인 태그. 파일 하나면 이름이 없어 볼 것이 없다.
@@ -108,7 +108,7 @@ new_secrets() {
       inside="$(shape=--raw && secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$1^{tree}")" || return 1
       [ -n "$inside" ] || return 0
       # 커밋이 없어 언제 넣었는지 모른다. 내용이 원격에 이미 있는 파일은 뺀다.
-      have="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p' | git rev-list --objects --ignore-missing --stdin)" || return 1
+      have="$(printf '%s\n' "$tips" | git rev-list --objects --ignore-missing --stdin)" || return 1
       printf '%s\n' "$inside" | while read -r _ _ _ id _ file; do
         printf '%s\n' "$have" | grep "^$id" >/dev/null || printf '%s\n' "$file"
       done
@@ -134,7 +134,13 @@ stop_if_secret() {
 }
 
 if [ "$stage" = pre-commit ]; then
-  base="$(git rev-parse -q --verify HEAD)" || base="$(git hash-object -t tree --stdin </dev/null)"
+  # 커밋이 하나도 없으면 1, 알아보지 못하면 그보다 크다.
+  base="$(git rev-parse -q --verify HEAD)"
+  case $? in
+    0) ;;
+    1) base="$(git hash-object -t tree --stdin </dev/null)" || cannot_look ;;
+    *) cannot_look ;;
+  esac
   found="$(secrets diff-index --cached --ita-invisible-in-index "$base")" || cannot_look
   # 병합하는 커밋이면 합치는 쪽에 이미 있던 파일은 뺀다. 저절로 하는 병합은 아직 MERGE_HEAD 가 없고 이름을 환경 변수로 준다.
   for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null); do
@@ -156,6 +162,9 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     if [ -z "$asked" ]; then
       there="$(at_remote "$3" ls-remote bcode-push-target:)" || cannot_look
+      # git 에 바로 이어 주면 sed 의 실패가 사라진다.
+      tips="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p')" || cannot_look
+      not_there="$(printf '%s\n' "$tips" | sed -n 's/^./^&/p')" || cannot_look
       asked=1
     fi
     found="$(new_secrets "$sha")" || cannot_look

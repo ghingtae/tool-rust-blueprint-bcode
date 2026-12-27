@@ -435,14 +435,16 @@ class GitHooks(unittest.TestCase):
         real = shutil.which("git")
         for tool, text in {
             "sed": "exit 1",
+            "sed -n": 'case "$1" in -n) exit 2 ;; esac\nexec /usr/bin/sed "$@"',
             "awk": "exit 1",
             "git": f'case "$*" in "rev-list -n 1 "*) exit 128 ;; esac\nexec "{real}" "$@"',
         }.items():
             with self.subTest(tool=tool):
                 broken = self.home / f"bin-{tool}"
                 broken.mkdir()
-                (broken / tool).write_text(f"#!/bin/sh\n{text}\n")
-                (broken / tool).chmod(0o755)
+                path = broken / tool.split()[0]
+                path.write_text(f"#!/bin/sh\n{text}\n")
+                path.chmod(0o755)
                 sha = self.git("rev-parse", "HEAD").stdout.strip()
                 r = subprocess.run(
                     ["sh", str(run), "pre-push", "origin", str(self.home / "remote.git")],
@@ -450,7 +452,20 @@ class GitHooks(unittest.TestCase):
                     cwd=self.repo, env=self.env | {"PATH": f"{broken}:{self.env['PATH']}"}, capture_output=True, text=True,
                 )
                 self.assertNotEqual(0, r.returncode)
+                self.assertIn("확인하지 못했다", r.stderr)
         self.assertEqual(0, self.push().returncode)
+
+    def test_a_commit_stops_when_the_last_commit_cannot_be_read(self):
+        """커밋이 하나도 없는 것과 다르다."""
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        broken, real = self.home / "bin", shutil.which("git")
+        broken.mkdir()
+        (broken / "git").write_text(f'#!/bin/sh\n[ "$*" = "rev-parse -q --verify HEAD" ] && exit 128\nexec "{real}" "$@"\n')
+        (broken / "git").chmod(0o755)
+        r = self.run_in("sh", ".githooks/run.sh", "pre-commit", PATH=f"{broken}:{self.env['PATH']}")
+        self.assertEqual(1, r.returncode)
+        self.assertIn("확인하지 못했다", r.stderr)
+        self.assertEqual(0, self.commit().returncode, "첫 커밋은 된다")
 
     def test_a_list_written_in_a_way_we_do_not_read_is_refused(self):
         copy = self.home / "copy"
