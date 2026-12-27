@@ -106,14 +106,23 @@ secret_names() {
   awk '
     /^[ \t]*\[/ { inside = ($0 ~ /^\[protected\]/); next }
     inside {
+      rest = ""
       # 한 줄에 여러 개일 수 있다. # 뒤는 설명이다.
       while (match($0, /^[^#"]*"[^"]*"/)) {
         name = substr($0, 1, RLENGTH - 1)
         $0 = substr($0, RLENGTH + 1)
+        before = name
+        sub(/".*/, "", before)
+        rest = rest before
         sub(/^[^"]*"/, "", name)
         if (name != "**/.claude/settings.json") print name
+        if (name ~ /\\/) strange = 1
       }
+      # 모르는 표기를 건너뛰면 그 이름이 조용히 빠진다. 목록을 만들지 않고 멈춘다.
+      sub(/#.*/, "")
+      if (rest $0 !~ /^[] \t\r,=[A-Za-z_]*$/) strange = 1
     }
+    END { exit strange }
   ' "$home/rules/rules.toml"
 }
 
@@ -187,7 +196,7 @@ setup() {
   if ours "$top" && [ -f "$top/.githooks/commands.sh" ] && [ -n "$lint$test$build" ]; then
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
-  ignored="$(git -C "$top" check-ignore .githooks/run.sh .githooks/secret_names.txt)" && die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)"
+  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes)" && die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)"
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"

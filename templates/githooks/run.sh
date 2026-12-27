@@ -98,7 +98,10 @@ secrets_in() {
 new_secrets() {
   case "$(git cat-file -t "$1^{}")" in
     commit)
-      commits="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/^\1/p' | git rev-list --ignore-missing --stdin "$1^{commit}")" || return 1
+      # 얕은 복제(--depth)는 이력이 끊긴 커밋을 처음 만든 커밋처럼 보여 준다. 원격에서 받은 것이므로 뺀다. 그것이 없는 원격은 git 이 얕은 푸시를 받지 않는다.
+      shallow="$(git rev-parse --git-path shallow)"
+      [ -f "$shallow" ] || shallow=/dev/null
+      commits="$(printf '%s\n' "$there" | cat - "$shallow" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/^\1/p' | git rev-list --ignore-missing --stdin "$1^{commit}")" || return 1
       secrets_in "$commits"
       ;;
     # 커밋이 아닌 것에 붙인 태그. 파일 하나면 이름이 없어 볼 것이 없다.

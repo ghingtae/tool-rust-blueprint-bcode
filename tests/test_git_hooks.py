@@ -310,6 +310,24 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(refs, self.git("for-each-ref").stdout, "브랜치와 태그를 건드리지 않는다")
 
+    def test_a_shallow_clone_does_not_mistake_old_commits_for_new_ones(self):
+        self.legacy_secret()
+        url, clone = f"file://{self.home / 'remote.git'}", self.home / "shallow"
+        self.git("clone", "-q", "--depth", "1", "-b", "main", url, str(clone))
+        self.script("on", str(clone))
+        self.git("switch", "-q", "-c", "feature", cwd=clone)
+        self.commit("next.txt")
+        self.assertEqual(0, self.push().returncode)
+        self.git("fetch", "-q", "--depth", "1", "origin", "main", cwd=clone)
+        r = self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=clone)
+        self.assertEqual(0, r.returncode, r.stderr)
+        r = self.git("push", "-q", "origin", "feature", cwd=clone)
+        self.assertEqual(0, r.returncode, r.stderr)
+        (clone / "x.p8").write_text(self.SECRET)
+        self.git("add", "-A", cwd=clone)
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "x", cwd=clone)
+        self.assert_stopped_by_secret(self.git("push", "-q", "origin", "feature", cwd=clone), "x.p8")
+
     def test_a_tag_on_a_folder_the_remote_already_has_does_not_stop_the_push(self):
         self.legacy_secret()
         self.git("tag", "now", "HEAD^{tree}")
@@ -403,6 +421,20 @@ class GitHooks(unittest.TestCase):
                 )
                 self.assertNotEqual(0, r.returncode)
         self.assertEqual(0, self.push().returncode)
+
+    def test_a_list_written_in_a_way_we_do_not_read_is_refused(self):
+        copy = self.home / "copy"
+        for part in ("scripts/git_hooks.sh", "templates/githooks", "rules"):
+            (copy / part).parent.mkdir(parents=True, exist_ok=True)
+            self.run_in("cp", "-R", str(HARNESS / part), str(copy / part))
+        rules = copy / "rules/rules.toml"
+        for paths in ("['**/a', \"**/b\"]", "[\"**/b\", '**/a']", "[\n  '**/a',\n  \"**/b\",\n]", '["**/\\u0061", "**/b"]'):
+            with self.subTest(paths=paths):
+                rules.write_text(f"[protected]\npaths = {paths}\n", encoding="utf-8")
+                self.assertEqual({"**/a", "**/b"}, set(tomllib.loads(rules.read_text())["protected"]["paths"]))
+                r = self.run_in("sh", str(copy / "scripts/git_hooks.sh"), "install", str(self.repo))
+                self.assertEqual(1, r.returncode)
+                self.assertFalse((self.repo / ".githooks").exists())
 
     def test_names_written_on_one_line_are_all_read(self):
         copy = self.home / "copy"
@@ -662,6 +694,19 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(1, r.returncode)
         self.assertIn(".gitignore", r.stderr)
         self.assertFalse((self.repo / ".githooks").exists())
+
+    def test_nothing_changes_when_any_of_the_files_would_be_ignored(self):
+        own = self.repo / ".githooks/pre-commit"
+        own.parent.mkdir()
+        own.write_text("내 훅")
+        for name in (".gitattributes", "commands.sh", "pre-push"):
+            with self.subTest(name=name):
+                (self.repo / ".gitignore").write_text(name + "\n")
+                r = self.script("install", str(self.repo), "--replace")
+                self.assertEqual(1, r.returncode)
+                self.assertIn(name, r.stderr)
+                self.assertEqual("내 훅", own.read_text())
+                self.assertEqual("", self.git("diff", "--cached", "--name-only").stdout)
 
     def test_a_merge_commit_is_checked_too(self):
         self.install("--lint", "test ! -e bad", "--test", "true", "--build", "true")
