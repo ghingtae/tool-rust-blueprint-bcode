@@ -273,6 +273,69 @@ class GitHooks(unittest.TestCase):
             r = self.push(remote=to)
             self.assertEqual(0, r.returncode, r.stderr)
 
+    def legacy_secret(self):
+        """원격에 이미 올라가 있는 비밀 파일."""
+        self.with_remote()
+        (self.repo / ".env").write_text(self.SECRET)
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "예전 커밋")
+        self.without_hooks("push", "-q", "origin", "main")
+
+    def test_a_secret_file_is_looked_for_in_what_the_new_address_lacks(self):
+        """origin 의 주소를 바꿔도 이 컴퓨터의 origin/main 은 옛 원격의 것이다."""
+        self.legacy_secret()
+        self.git("init", "-q", "--bare", str(self.home / "empty.git"))
+        self.git("remote", "set-url", "origin", str(self.home / "empty.git"))
+        self.commit("b.txt")
+        self.assert_stopped_by_secret(self.push(), ".env")
+
+    def test_a_secret_file_under_a_commit_this_computer_has_not_seen_does_not_stop_the_push(self):
+        self.legacy_secret()
+        remote, peer = str(self.home / "remote.git"), self.home / "peer"
+        self.git("clone", "-q", "-b", "main", remote, str(peer))
+        self.git("commit", "-q", "--allow-empty", "-m", "동료", cwd=peer)
+        r = self.git("push", "-q", "origin", "main", cwd=peer)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.git("switch", "-q", "-c", "feature")
+        self.commit("b.txt")
+        self.git("remote", "remove", "origin")
+        refs = self.git("for-each-ref").stdout
+        r = self.push("feature", remote)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(refs, self.git("for-each-ref").stdout, "브랜치와 태그를 건드리지 않는다")
+
+    def test_a_tag_is_searched_for_secret_files_by_what_it_points_to(self):
+        self.with_remote()
+        self.git("tag", "file", "HEAD:a.txt")
+        self.git("tag", "-a", "-m", "x", "folder", "HEAD^{tree}")
+        for tag in ("file", "folder"):
+            r = self.push(tag)
+            self.assertEqual(0, r.returncode, r.stderr)
+        (self.repo / ".env").write_text(self.SECRET)
+        self.git("add", ".env")
+        self.git("tag", "bad", self.git("write-tree").stdout.strip())
+        self.assert_stopped_by_secret(self.push("bad"), ".env", "refs/tags/bad")
+
+    def test_the_last_name_counts_without_a_newline_after_it(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        names = self.repo / ".githooks/secret_names.txt"
+        names.write_text("**/*.first\n**/*.secret")
+        self.assert_stopped_by_secret(self.commit("a.secret"), "a.secret")
+
+    def test_the_secret_names_are_not_lost_or_overwritten_when_installing(self):
+        (self.repo / ".gitignore").write_text("*.txt\n")
+        r = self.script("install", str(self.repo))
+        self.assertEqual(1, r.returncode, "받은 사람은 목록이 없어 커밋하지 못한다")
+        self.assertIn(".gitignore", r.stderr)
+        self.assertFalse((self.repo / ".githooks").exists())
+        (self.repo / ".gitignore").unlink()
+        own = self.repo / ".githooks/secret_names.txt"
+        own.parent.mkdir()
+        own.write_text("이 레포의 것\n")
+        self.assertEqual(1, self.script("install", str(self.repo)).returncode)
+        self.install("--replace")
+        self.assertEqual("이 레포의 것\n", own.with_name("secret_names.txt.old").read_text())
+
     def test_nothing_passes_when_the_secret_files_cannot_be_looked_for(self):
         self.with_remote()
         names = self.repo / ".githooks/secret_names.txt"

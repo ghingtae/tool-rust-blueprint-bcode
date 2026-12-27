@@ -31,7 +31,7 @@ impl Format {
         let detail = one_line(&violation.detail);
         format!(
             "{}{line}: error: [{}] {}. {detail}\n  규칙: {} (근거: {})\n  고치는 법: {}",
-            file.display(),
+            file.display().to_string().replace(['\n', '\r'], " "),
             violation.rule,
             text.title,
             text.rule,

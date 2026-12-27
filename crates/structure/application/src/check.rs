@@ -16,9 +16,9 @@ use crate::port::{ConfigPort, ManifestPort, ScriptPort, ScriptToolError, SyntaxP
 use crate::workspace::{Gap, Workspace, load};
 
 /// 검사 결과. 위반이 없어도 `gaps` 가 있으면 통과가 아니다.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Report {
-    /// 위반의 경로가 기준으로 삼는 폴더. 설정을 찾기 전에 멈춘 검사에서는 비어 있다.
+    /// 위반의 경로가 기준으로 삼는 폴더.
     pub config_dir: PathBuf,
     pub violations: Vec<Violation>,
     pub gaps: Vec<Gap>,
@@ -173,7 +173,8 @@ impl<'c, 'p> Run<'c, 'p> {
             workspace,
             report: Report {
                 config_dir: workspace.config_dir.as_path().to_path_buf(),
-                ..Report::default()
+                violations: Vec::new(),
+                gaps: Vec::new(),
             },
             checked: BTreeSet::new(),
             jvm: OnceCell::new(),

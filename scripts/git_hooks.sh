@@ -36,7 +36,7 @@ active_hooks() {
 # 이 레포가 이미 쓰는 다른 훅. 없으면 빈 글.
 other_hooks() {
   if ! ours "$1"; then
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh; do
+    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
       [ -e "$1/.githooks/$name" ] && { echo ".githooks/$name"; return; }
     done
   fi
@@ -174,15 +174,15 @@ setup() {
   if ours "$top" && [ -f "$top/.githooks/commands.sh" ] && [ -n "$lint$test$build" ]; then
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
-  git -C "$top" check-ignore -q .githooks/run.sh && die ".gitignore 가 .githooks/ 를 무시하게 되어 있다. 그 줄을 지우고 다시 한다"
+  ignored="$(git -C "$top" check-ignore .githooks/run.sh .githooks/secret_names.txt)" && die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   if ! ours "$top"; then
     # 하나라도 옮길 수 없으면 아무것도 옮기지 않는다.
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh; do
+    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
       [ -e "$top/.githooks/$name" ] && [ -e "$top/.githooks/$name.old" ] && die ".githooks/$name.old 가 이미 있어 옛 훅을 옮겨 두지 못했다. 그 파일을 치우고 다시 한다"
     done
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh; do
+    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
       [ -e "$top/.githooks/$name" ] || continue
       mv "$top/.githooks/$name" "$top/.githooks/$name.old" || die "옛 $name 을 옮기지 못했다"
       echo "옛 훅을 .githooks/$name.old 로 옮겨 두었다."
