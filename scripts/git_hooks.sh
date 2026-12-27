@@ -23,6 +23,13 @@ ours() {
   grep -q '^# bcode 가 만든 파일이다' "$1/.githooks/run.sh" 2>/dev/null
 }
 
+# .githooks/ 의 파일 $2 가 bcode 가 만들지 않은 것인가. 0.4.0 까지는 secret_names.txt 를 만들지 않았다.
+foreign() {
+  [ -e "$1/.githooks/$2" ] || return 1
+  ours "$1" || return 0
+  [ "$2" = secret_names.txt ] && ! grep -q 'secret_names\.txt' "$1/.githooks/run.sh"
+}
+
 # git 이 지금 부르는 훅의 이름들.
 active_hooks() {
   dir="$(cd "$1" && cd "$(git rev-parse --git-path hooks)" 2>/dev/null && pwd)" || return 0
@@ -177,17 +184,15 @@ setup() {
   ignored="$(git -C "$top" check-ignore .githooks/run.sh .githooks/secret_names.txt)" && die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
-  if ! ours "$top"; then
-    # 하나라도 옮길 수 없으면 아무것도 옮기지 않는다.
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
-      [ -e "$top/.githooks/$name" ] && [ -e "$top/.githooks/$name.old" ] && die ".githooks/$name.old 가 이미 있어 옛 훅을 옮겨 두지 못했다. 그 파일을 치우고 다시 한다"
-    done
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
-      [ -e "$top/.githooks/$name" ] || continue
-      mv "$top/.githooks/$name" "$top/.githooks/$name.old" || die "옛 $name 을 옮기지 못했다"
-      echo "옛 훅을 .githooks/$name.old 로 옮겨 두었다."
-    done
-  fi
+  # 하나라도 옮길 수 없으면 아무것도 옮기지 않는다.
+  for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
+    foreign "$top" "$name" && [ -e "$top/.githooks/$name.old" ] && die ".githooks/$name.old 가 이미 있어 옛 $name 을 옮겨 두지 못했다. 그 파일을 치우고 다시 한다"
+  done
+  for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
+    foreign "$top" "$name" || continue
+    mv "$top/.githooks/$name" "$top/.githooks/$name.old" || die "옛 $name 을 옮기지 못했다"
+    echo "옛 파일을 .githooks/$name.old 로 옮겨 두었다."
+  done
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$top/.githooks/$name" || die "$name 을 만들지 못했다"
   done

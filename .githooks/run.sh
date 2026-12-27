@@ -77,7 +77,11 @@ new_secrets() {
       secrets_in "$commits"
       ;;
     # 커밋이 아닌 것에 붙인 태그. 파일 하나면 이름이 없어 볼 것이 없다.
-    tree) secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$1^{tree}" ;;
+    tree)
+      # 원격의 커밋에 이미 있던 폴더면 새로 올라가는 파일이 없다.
+      tree="$(git rev-parse "$1^{tree}")" && trees="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p' | git rev-list --ignore-missing --format=%T --stdin)" || return 1
+      printf '%s\n' "$trees" | grep -qx "$tree" || secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$tree"
+      ;;
     blob) ;;
     *) return 1 ;;
   esac
@@ -117,13 +121,13 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     if [ -z "$asked" ]; then
-      there="$(git ls-remote --heads --tags "$3" </dev/null)" || cannot_look
+      there="$(git ls-remote "$3" </dev/null)" || cannot_look
       asked=1
     fi
     found="$(new_secrets "$sha")" || cannot_look
     if [ -n "$found" ]; then
-      # 원격의 커밋 가운데 이 컴퓨터에 없는 것이 있으면, 이미 올라간 파일인지 알 수 없다. 받아서 다시 본다. 브랜치와 태그는 바꾸지 않는다.
-      unseen="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' | while read -r id name; do
+      # 원격의 커밋 가운데 이 컴퓨터에 없는 것이 있으면, 이미 올라간 파일인지 알 수 없다. 받아서 다시 본다. 브랜치와 태그는 바꾸지 않는다. PR 의 기록은 수천 개일 수 있어 받지 않는다.
+      unseen="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' -e 'refs/pull/' -e 'refs/merge-requests/' | while read -r id name; do
         git cat-file -e "$id" 2>/dev/null || echo "$name"
       done)"
       if [ -n "$unseen" ] && git fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head "$3" $unseen </dev/null; then

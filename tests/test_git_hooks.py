@@ -304,6 +304,37 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(refs, self.git("for-each-ref").stdout, "브랜치와 태그를 건드리지 않는다")
 
+    def test_a_tag_on_a_folder_the_remote_already_has_does_not_stop_the_push(self):
+        self.legacy_secret()
+        self.git("tag", "now", "HEAD^{tree}")
+        self.commit("b.txt")
+        self.assertEqual(0, self.push().returncode)
+        self.git("tag", "before", "HEAD^^{tree}")
+        for tag in ("now", "before"):
+            r = self.push(tag)
+            self.assertEqual(0, r.returncode, r.stderr)
+        self.git("init", "-q", "--bare", str(self.home / "empty.git"))
+        self.assert_stopped_by_secret(self.push("now", str(self.home / "empty.git")), "refs/tags/now")
+
+    def test_a_secret_file_the_remote_keeps_outside_branches_and_tags_does_not_stop_the_push(self):
+        self.legacy_secret()
+        self.without_hooks("push", "-q", "origin", "main:refs/archive/main")
+        self.git("symbolic-ref", "HEAD", "refs/heads/none", cwd=self.home / "remote.git")
+        self.without_hooks("push", "-q", "origin", ":main")
+        self.commit("b.txt")
+        r = self.push("main:refs/archive/main")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_updating_old_hooks_keeps_a_file_that_had_the_name_of_the_list(self):
+        self.install()
+        run, names = self.repo / ".githooks/run.sh", self.repo / ".githooks/secret_names.txt"
+        run.write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
+        names.write_text("팀의 것\n")
+        self.install()
+        self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text())
+        self.install()
+        self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text(), "우리가 만든 목록은 옮기지 않는다")
+
     def test_a_tag_is_searched_for_secret_files_by_what_it_points_to(self):
         self.with_remote()
         self.git("tag", "file", "HEAD:a.txt")
