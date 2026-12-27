@@ -25,9 +25,11 @@ ours() {
 
 # .githooks/ 의 파일 $2 가 bcode 가 만들지 않은 것인가. 0.4.0 까지는 secret_names.txt 를 만들지 않았다.
 foreign() {
-  [ -e "$1/.githooks/$2" ] || return 1
+  [ -e "$1/.githooks/$2" ] || [ -L "$1/.githooks/$2" ] || return 1
   ours "$1" || return 0
-  [ "$2" = secret_names.txt ] && ! grep -q 'secret_names\.txt' "$1/.githooks/run.sh"
+  [ "$2" = secret_names.txt ] || return 1
+  # 링크에 쓰면 가리키는 파일이 바뀐다.
+  [ -L "$1/.githooks/$2" ] || ! grep -q 'secret_names\.txt' "$1/.githooks/run.sh"
 }
 
 # git 이 지금 부르는 훅의 이름들.
@@ -44,7 +46,7 @@ active_hooks() {
 other_hooks() {
   if ! ours "$1"; then
     for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
-      [ -e "$1/.githooks/$name" ] && { echo ".githooks/$name"; return; }
+      foreign "$1" "$name" && { echo ".githooks/$name"; return; }
     done
   fi
   path="$(git -C "$1" config core.hooksPath)"
@@ -185,19 +187,24 @@ setup() {
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
-  # 하나라도 옮길 수 없으면 아무것도 옮기지 않는다.
-  for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
-    foreign "$top" "$name" && [ -e "$top/.githooks/$name.old" ] && die ".githooks/$name.old 가 이미 있어 옛 $name 을 옮겨 두지 못했다. 그 파일을 치우고 다시 한다"
-  done
+  # 옛 파일은 커밋에 섞이거나 푸시를 막지 않게 작업 폴더 밖에 둔다. 모두 복사한 뒤에야 지운다. 그 전에 멈추면 쓰던 훅이 그대로다.
+  old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" || die "git 폴더를 찾지 못했다"
+  moved=""
   for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
     foreign "$top" "$name" || continue
-    mv "$top/.githooks/$name" "$top/.githooks/$name.old" || die "옛 $name 을 옮기지 못했다"
-    echo "옛 파일을 .githooks/$name.old 로 옮겨 두었다."
-    # 커밋에 넣지 않으면서 푸시도 막지 않게 이 컴퓨터에서만 무시한다.
-    exclude="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/info/exclude"
-    grep -qxF "/.githooks/$name.old" "$exclude" 2>/dev/null ||
-      { mkdir -p "${exclude%/*}" && printf '\n%s\n' "/.githooks/$name.old" >>"$exclude"; } || die "$exclude 에 적지 못했다"
+    moved="$moved $name"
+    if [ -e "$old/$name" ] || [ -L "$old/$name" ]; then
+      die "$old/$name 이 이미 있어 옛 $name 을 옮겨 두지 못했다. 그 파일을 치우고 다시 한다"
+    fi
   done
+  if [ -n "$moved" ]; then
+    mkdir -p "$old" || die "$old 를 만들지 못했다"
+    for name in $moved; do
+      cp -pPR "$top/.githooks/$name" "$old/$name" || { (cd "$old" && rm -rf $moved); die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"; }
+    done
+    (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
+    echo "옛 파일을 $old 로 옮겨 두었다:$moved"
+  fi
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$top/.githooks/$name" || die "$name 을 만들지 못했다"
   done

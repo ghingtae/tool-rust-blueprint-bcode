@@ -145,8 +145,9 @@ fi
 
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
-  refs="$(cat)" asked=""
-  while read -r ref sha _ _; do
+  # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽는다. 모르는 꼴은 ? 로 두어 막는다.
+  refs="$(sed -e '/^$/d' -e 's/^.* \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\1 \2/' -e t -e 's/^/? /')" asked=""
+  while read -r sha ref; do
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     if [ -z "$asked" ]; then
@@ -169,7 +170,7 @@ $refs
 EOF
   # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다.
   fresh=0
-  while read -r _ sha _ _; do
+  while read -r sha _; do
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     [ -n "$(git rev-list -n 1 "$sha" --not --remotes="$2")" ] || continue
     # 원격에 태그로만 있는 커밋(배포 도구가 만든 것)과 주소로 하는 푸시는 원격에 물어야 안다. PR 에만 있는 커밋은 검사받은 적이 없다.

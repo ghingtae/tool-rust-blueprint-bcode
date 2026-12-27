@@ -25,6 +25,7 @@ class GitHooks(unittest.TestCase):
         self.repo = self.home / "내 레포"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
+        self.old = self.repo / ".git/bcode-old-hooks"
         (self.repo / "archcheck.toml").write_text('contexts = ["ordering"]\n[[root]]\npath = "src"\nlang = "typescript"\n')
         (self.repo / "src").mkdir()
         (self.repo / "src/.gitkeep").write_text("")
@@ -356,13 +357,27 @@ class GitHooks(unittest.TestCase):
         run.write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
         names.write_text("팀의 것\n")
         self.install()
-        self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text())
-        staged = self.git("diff", "--cached", "--name-only").stdout
-        self.assertIn("secret_names.txt\n", staged)
-        self.assertNotIn(".old", staged, "이 컴퓨터에만 있던 것을 커밋에 넣지 않는다")
-        self.assertNotIn(".old", self.git("status", "--porcelain").stdout, "남은 파일이 있으면 푸시가 막힌다")
+        self.assertEqual("팀의 것\n", (self.old / "secret_names.txt").read_text())
+        for f in (self.repo / ".githooks").iterdir():
+            self.assertNotIn("팀의 것", f.read_text(), "커밋에 섞이거나 푸시를 막을 자리에 두지 않는다")
         self.install()
-        self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text(), "우리가 만든 목록은 옮기지 않는다")
+        self.assertEqual("팀의 것\n", (self.old / "secret_names.txt").read_text(), "우리가 만든 목록은 옮기지 않는다")
+
+    def test_installing_does_not_write_through_a_link(self):
+        self.install()
+        names, notes = self.repo / ".githooks/secret_names.txt", self.repo / "notes.txt"
+        made = names.read_text()
+        for target in ("../notes.txt", "없는 파일"):
+            with self.subTest(target=target):
+                notes.write_text("keep")
+                names.unlink()
+                names.symlink_to(target)
+                self.install()
+                self.assertEqual("keep", notes.read_text())
+                self.assertFalse(names.is_symlink())
+                self.assertEqual(made, names.read_text())
+                self.assertTrue((self.old / names.name).is_symlink())
+                (self.old / names.name).unlink()
 
     def test_a_tag_is_searched_for_secret_files_by_what_it_points_to(self):
         self.with_remote()
@@ -408,6 +423,18 @@ class GitHooks(unittest.TestCase):
         self.git("replace", "--graft", "HEAD", "HEAD~2")
         self.assert_stopped_by_secret(self.push(), ".env")
 
+    def test_what_is_pushed_can_be_named_with_spaces(self):
+        """git 은 사용자가 적은 말을 그대로 준다. 낱말로 나누면 엉뚱한 것을 커밋으로 읽는다."""
+        self.with_remote()
+        self.commit("b.txt")
+        said = "HEAD@{today 0 seconds ago}"
+        r = self.push(f"{said}:refs/heads/fine")
+        self.assertEqual(0, r.returncode, r.stderr)
+        (self.repo / ".env").write_text(self.SECRET)
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "x")
+        self.assert_stopped_by_secret(self.push(f"{said}:refs/heads/bad"), "refs/heads/bad")
+
     def test_a_push_with_nothing_to_send_is_quiet(self):
         self.with_remote()
         r = self.push()
@@ -435,7 +462,7 @@ class GitHooks(unittest.TestCase):
         own.write_text("이 레포의 것\n")
         self.assertEqual(1, self.script("install", str(self.repo)).returncode)
         self.install("--replace")
-        self.assertEqual("이 레포의 것\n", own.with_name("secret_names.txt.old").read_text())
+        self.assertEqual("이 레포의 것\n", (self.old / own.name).read_text())
 
     def test_nothing_passes_when_the_secret_files_cannot_be_looked_for(self):
         self.with_remote()
@@ -555,7 +582,12 @@ class GitHooks(unittest.TestCase):
                 self.assertEqual(1, self.script("install", str(self.repo)).returncode)
                 self.assertIn("내 훅", own.read_text())
         replace = ("--replace", "--lint", "true", "--test", "true", "--build", "true")
-        blocked = [own.with_name("pre-push"), own.with_name("pre-push.old")]
+        self.old.write_text("폴더를 만들 수 없다")
+        self.assertEqual(1, self.script("install", str(self.repo), *replace).returncode)
+        self.assertIn("내 훅", own.read_text(), "옮길 수 없으면 쓰던 훅이 그대로 돈다")
+        self.old.unlink()
+        self.old.mkdir()
+        blocked = [own.with_name("pre-push"), self.old / "pre-push"]
         for path in blocked:
             path.write_text("")
         self.assertEqual(1, self.script("install", str(self.repo), *replace).returncode)
@@ -563,7 +595,7 @@ class GitHooks(unittest.TestCase):
         for path in blocked:
             path.unlink()
         self.install(*replace)
-        self.assertIn("내 훅", (self.repo / ".githooks/pre-commit.old").read_text())
+        self.assertIn("내 훅", (self.old / "pre-commit").read_text())
         self.assertEqual(0, self.commit().returncode)
 
     def test_other_hook_tools_are_noticed_before_they_are_installed(self):
