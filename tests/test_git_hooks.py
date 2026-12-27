@@ -310,9 +310,22 @@ class GitHooks(unittest.TestCase):
         self.commit("b.txt")
         self.assertEqual(0, self.push().returncode)
         self.git("tag", "before", "HEAD^^{tree}")
-        for tag in ("now", "before"):
-            r = self.push(tag)
-            self.assertEqual(0, r.returncode, r.stderr)
+        # 하위 폴더 하나에 붙인 태그와, 원격에 태그로만 있는 폴더.
+        (self.repo / "설정").mkdir()
+        (self.repo / "설정/server.pem").write_text("하위 폴더의 값")
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "예전 하위 폴더")
+        self.without_hooks("push", "-q", "origin", "main")
+        self.git("tag", "part", "HEAD:설정")
+        (self.repo / "alone.pem").write_text("태그로만 있는 값")
+        self.git("add", "-A")
+        self.git("tag", "alone", self.git("write-tree").stdout.strip())
+        self.git("tag", "again", "alone")
+        self.without_hooks("push", "-q", "origin", "alone")
+        for tag in ("now", "before", "part", "again"):
+            with self.subTest(tag=tag):
+                r = self.push(tag)
+                self.assertEqual(0, r.returncode, r.stderr)
         self.git("init", "-q", "--bare", str(self.home / "empty.git"))
         self.assert_stopped_by_secret(self.push("now", str(self.home / "empty.git")), "refs/tags/now")
 
@@ -325,6 +338,17 @@ class GitHooks(unittest.TestCase):
         r = self.push("main:refs/archive/main")
         self.assertEqual(0, r.returncode, r.stderr)
 
+    def test_a_failed_install_leaves_the_working_hooks_alone(self):
+        self.install()
+        broken = self.home / "broken"
+        for part in ("scripts/git_hooks.sh", "templates/githooks"):
+            self.run_in("mkdir", "-p", str((broken / part).parent))
+            self.run_in("cp", "-R", str(HARNESS / part), str(broken / part))
+        before = {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()}
+        r = self.run_in("sh", str(broken / "scripts/git_hooks.sh"), "install", str(self.repo))
+        self.assertEqual(1, r.returncode, "규칙 파일이 없는 사본")
+        self.assertEqual(before, {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()})
+
     def test_updating_old_hooks_keeps_a_file_that_had_the_name_of_the_list(self):
         self.install()
         run, names = self.repo / ".githooks/run.sh", self.repo / ".githooks/secret_names.txt"
@@ -332,6 +356,9 @@ class GitHooks(unittest.TestCase):
         names.write_text("팀의 것\n")
         self.install()
         self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text())
+        staged = self.git("diff", "--cached", "--name-only").stdout
+        self.assertIn("secret_names.txt\n", staged)
+        self.assertNotIn(".old", staged, "이 컴퓨터에만 있던 것을 커밋에 넣지 않는다")
         self.install()
         self.assertEqual("팀의 것\n", names.with_name("secret_names.txt.old").read_text(), "우리가 만든 목록은 옮기지 않는다")
 

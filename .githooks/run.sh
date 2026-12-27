@@ -78,9 +78,13 @@ new_secrets() {
       ;;
     # 커밋이 아닌 것에 붙인 태그. 파일 하나면 이름이 없어 볼 것이 없다.
     tree)
-      # 원격의 커밋에 이미 있던 폴더면 새로 올라가는 파일이 없다.
-      tree="$(git rev-parse "$1^{tree}")" && trees="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p' | git rev-list --ignore-missing --format=%T --stdin)" || return 1
-      printf '%s\n' "$trees" | grep -qx "$tree" || secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$tree"
+      inside="$(secrets diff-tree -r "$(git hash-object -t tree --stdin </dev/null)" "$1^{tree}")" || return 1
+      [ -n "$inside" ] || return 0
+      # 커밋이 없어 언제 넣었는지 모른다. 내용이 원격에 이미 있는 파일은 뺀다.
+      have="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p' | git rev-list --objects --ignore-missing --stdin)" || return 1
+      printf '%s\n' "$inside" | while IFS= read -r file; do
+        id="$(git rev-parse -q --verify "$1^{tree}:$file")" && printf '%s\n' "$have" | grep "^$id" >/dev/null || printf '%s\n' "$file"
+      done
       ;;
     blob) ;;
     *) return 1 ;;

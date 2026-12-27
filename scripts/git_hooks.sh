@@ -182,6 +182,7 @@ setup() {
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
   ignored="$(git -C "$top" check-ignore .githooks/run.sh .githooks/secret_names.txt)" && die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)"
+  list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   # 하나라도 옮길 수 없으면 아무것도 옮기지 않는다.
@@ -196,7 +197,7 @@ setup() {
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$top/.githooks/$name" || die "$name 을 만들지 못했다"
   done
-  secret_names >"$top/.githooks/secret_names.txt" && [ -s "$top/.githooks/secret_names.txt" ] || die "비밀 파일의 이름 목록을 만들지 못했다"
+  printf '%s\n' "$list" >"$top/.githooks/secret_names.txt" || die "비밀 파일의 이름 목록을 만들지 못했다"
   chmod +x "$top/.githooks/pre-commit" "$top/.githooks/pre-push" "$top/.githooks/pre-merge-commit" || die "실행 권한을 주지 못했다"
   if [ -f "$top/.githooks/commands.sh" ]; then
     echo "commands.sh 는 이미 있어 그대로 두었다."
@@ -210,7 +211,8 @@ setup() {
     } >"$top/.githooks/commands.sh" || die "commands.sh 를 만들지 못했다"
   fi
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
-  git -C "$top" add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit && git -C "$top" add .githooks || die "git add 를 하지 못했다"
+  git -C "$top" add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit &&
+    git -C "$top" add .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
   switch_on "$top"
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
