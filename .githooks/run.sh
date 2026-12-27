@@ -138,7 +138,8 @@ if [ "$stage" = pre-commit ]; then
   for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null); do
     [ -n "$found" ] || break
     changed="$(secrets diff-index --cached --ita-invisible-in-index "$other")" || cannot_look
-    found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")"
+    # grep 은 없으면 1, 고장 나면 2 이상이다.
+    found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")" || [ $? -eq 1 ] || cannot_look
   done
   stop_if_secret "$found" "커밋에서 뺀다. 파일은 이 컴퓨터에 남는다: git rm --cached <파일>"
 fi
@@ -146,7 +147,8 @@ fi
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
   # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽는다. 모르는 꼴은 ? 로 두어 막는다.
-  refs="$(sed -e '/^$/d' -e 's/^.* \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\1 \2/' -e t -e 's/^/? /')" asked=""
+  refs="$(sed -e '/^$/d' -e 's/^.* \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\1 \2/' -e t -e 's/^/? /')" || cannot_look
+  asked=""
   while read -r sha ref; do
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
@@ -165,14 +167,15 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
       fi
     fi
     stop_if_secret "$found" "$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 마지막 커밋에서 넣었으면 그 브랜치에서 git rm --cached <파일> 뒤 git commit --amend 를 한다. 더 앞이면 git rebase -i 로 그 커밋을 고친다. 태그는 지우고 고친 커밋에 다시 붙인다."
-  done <<EOF
+  done <<EOF || cannot_look
 $refs
 EOF
   # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다.
   fresh=0
   while read -r sha _; do
     case "$sha" in *[!0]*) ;; *) continue ;; esac
-    [ -n "$(git rev-list -n 1 "$sha" --not --remotes="$2")" ] || continue
+    new="$(git rev-list -n 1 "$sha" --not --remotes="$2")" || cannot_look
+    [ -n "$new" ] || continue
     # 원격에 태그로만 있는 커밋(배포 도구가 만든 것)과 주소로 하는 푸시는 원격에 물어야 안다. PR 에만 있는 커밋은 검사받은 적이 없다.
     printf '%s\n' "$there" | grep -E "^$(git rev-parse "$sha^{commit}")[[:space:]]+refs/(heads|tags)/" >/dev/null && continue
     fresh=1
@@ -180,7 +183,7 @@ EOF
       echo "bcode: 지금 꺼내 둔 커밋이 아닌 것을 올리려 해서 멈췄다. 검사는 지금 폴더에서 한다. 올릴 브랜치를 git switch 로 꺼내고, 하나씩 올린다." >&2
       exit 1
     fi
-  done <<EOF
+  done <<EOF || cannot_look
 $refs
 EOF
   [ "$fresh" = 0 ] && exit 0

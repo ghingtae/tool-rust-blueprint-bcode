@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -25,13 +26,17 @@ class GitHooks(unittest.TestCase):
         self.repo = self.home / "내 레포"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        self.old = self.repo / ".git/bcode-old-hooks"
+        self.backups = self.repo / ".git/bcode-old-hooks"
         (self.repo / "archcheck.toml").write_text('contexts = ["ordering"]\n[[root]]\npath = "src"\nlang = "typescript"\n')
         (self.repo / "src").mkdir()
         (self.repo / "src/.gitkeep").write_text("")
 
     def run_in(self, *args, cwd=None, **env):
         return subprocess.run(args, cwd=cwd or self.repo, env=self.env | env, capture_output=True, text=True)
+
+    def backup(self, name):
+        """install 이 마지막으로 옮겨 둔 옛 파일."""
+        return max(self.backups.glob(f"*/{name}"), key=lambda p: p.parent.stat().st_ctime_ns)
 
     def git(self, *args, **kw):
         return self.run_in("git", *args, **kw)
@@ -357,11 +362,64 @@ class GitHooks(unittest.TestCase):
         run.write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
         names.write_text("팀의 것\n")
         self.install()
-        self.assertEqual("팀의 것\n", (self.old / "secret_names.txt").read_text())
+        self.assertEqual("팀의 것\n", self.backup("secret_names.txt").read_text())
         for f in (self.repo / ".githooks").iterdir():
             self.assertNotIn("팀의 것", f.read_text(), "커밋에 섞이거나 푸시를 막을 자리에 두지 않는다")
         self.install()
-        self.assertEqual("팀의 것\n", (self.old / "secret_names.txt").read_text(), "우리가 만든 목록은 옮기지 않는다")
+        self.assertEqual("팀의 것\n", self.backup("secret_names.txt").read_text(), "우리가 만든 목록은 옮기지 않는다")
+
+    def test_backups_of_two_working_folders_do_not_overwrite_each_other(self):
+        self.commit()
+        peer = self.home / "peer"
+        self.git("worktree", "add", "-q", "-b", "peer", str(peer))
+        for top, text in ((self.repo, "A"), (peer, "B")):
+            (top / ".githooks").mkdir()
+            (top / ".githooks/pre-commit").write_text(text)
+            r = self.script("install", str(top), "--replace")
+            self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual({"A", "B"}, {p.read_text() for p in self.backups.glob("*/pre-commit")})
+
+    def test_a_tool_that_breaks_while_looking_stops_the_push(self):
+        """실패를 "없음"으로 읽으면 아무것도 보지 않고 통과한다."""
+        self.with_remote()
+        self.commit("b.txt")
+        run = self.repo / ".githooks/run.sh"
+        real = shutil.which("git")
+        for tool, text in {
+            "sed": "exit 1",
+            "awk": "exit 1",
+            "git": f'case "$*" in "rev-list -n 1 "*) exit 128 ;; esac\nexec "{real}" "$@"',
+        }.items():
+            with self.subTest(tool=tool):
+                broken = self.home / f"bin-{tool}"
+                broken.mkdir()
+                (broken / tool).write_text(f"#!/bin/sh\n{text}\n")
+                (broken / tool).chmod(0o755)
+                sha = self.git("rev-parse", "HEAD").stdout.strip()
+                r = subprocess.run(
+                    ["sh", str(run), "pre-push", "origin", str(self.home / "remote.git")],
+                    input=f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n",
+                    cwd=self.repo, env=self.env | {"PATH": f"{broken}:{self.env['PATH']}"}, capture_output=True, text=True,
+                )
+                self.assertNotEqual(0, r.returncode)
+        self.assertEqual(0, self.push().returncode)
+
+    def test_names_written_on_one_line_are_all_read(self):
+        copy = self.home / "copy"
+        for part in ("scripts/git_hooks.sh", "templates/githooks", "rules"):
+            (copy / part).parent.mkdir(parents=True, exist_ok=True)
+            self.run_in("cp", "-R", str(HARNESS / part), str(copy / part))
+        rules = copy / "rules/rules.toml"
+        text = rules.read_text(encoding="utf-8")
+        head, mark, rest = text.partition("[protected]")
+        joined = re.sub(r'",\n[ \t]*"', '", "', rest)
+        self.assertNotEqual(rest, joined)
+        rules.write_text(head + mark + joined, encoding="utf-8")
+        self.assertEqual(tomllib.loads(text), tomllib.loads(rules.read_text(encoding="utf-8")))
+        self.install()
+        made = (self.repo / ".githooks/secret_names.txt").read_text()
+        self.assertEqual(0, self.run_in("sh", str(copy / "scripts/git_hooks.sh"), "install", str(self.repo)).returncode)
+        self.assertEqual(made, (self.repo / ".githooks/secret_names.txt").read_text())
 
     def test_installing_does_not_write_through_a_link(self):
         self.install()
@@ -376,8 +434,7 @@ class GitHooks(unittest.TestCase):
                 self.assertEqual("keep", notes.read_text())
                 self.assertFalse(names.is_symlink())
                 self.assertEqual(made, names.read_text())
-                self.assertTrue((self.old / names.name).is_symlink())
-                (self.old / names.name).unlink()
+                self.assertTrue(self.backup(names.name).is_symlink())
 
     def test_a_tag_is_searched_for_secret_files_by_what_it_points_to(self):
         self.with_remote()
@@ -462,7 +519,7 @@ class GitHooks(unittest.TestCase):
         own.write_text("이 레포의 것\n")
         self.assertEqual(1, self.script("install", str(self.repo)).returncode)
         self.install("--replace")
-        self.assertEqual("이 레포의 것\n", (self.old / own.name).read_text())
+        self.assertEqual("이 레포의 것\n", self.backup(own.name).read_text())
 
     def test_nothing_passes_when_the_secret_files_cannot_be_looked_for(self):
         self.with_remote()
@@ -582,20 +639,12 @@ class GitHooks(unittest.TestCase):
                 self.assertEqual(1, self.script("install", str(self.repo)).returncode)
                 self.assertIn("내 훅", own.read_text())
         replace = ("--replace", "--lint", "true", "--test", "true", "--build", "true")
-        self.old.write_text("폴더를 만들 수 없다")
+        self.backups.write_text("폴더를 만들 수 없다")
         self.assertEqual(1, self.script("install", str(self.repo), *replace).returncode)
         self.assertIn("내 훅", own.read_text(), "옮길 수 없으면 쓰던 훅이 그대로 돈다")
-        self.old.unlink()
-        self.old.mkdir()
-        blocked = [own.with_name("pre-push"), self.old / "pre-push"]
-        for path in blocked:
-            path.write_text("")
-        self.assertEqual(1, self.script("install", str(self.repo), *replace).returncode)
-        self.assertIn("내 훅", own.read_text(), "멈추면 아무것도 옮기지 않는다")
-        for path in blocked:
-            path.unlink()
+        self.backups.unlink()
         self.install(*replace)
-        self.assertIn("내 훅", (self.old / "pre-commit").read_text())
+        self.assertIn("내 훅", self.backup("pre-commit").read_text())
         self.assertEqual(0, self.commit().returncode)
 
     def test_other_hook_tools_are_noticed_before_they_are_installed(self):

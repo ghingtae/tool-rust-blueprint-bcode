@@ -105,10 +105,14 @@ defaults() {
 secret_names() {
   awk '
     /^[ \t]*\[/ { inside = ($0 ~ /^\[protected\]/); next }
-    inside && /^[ \t]*"/ {
-      sub(/^[ \t]*"/, "")
-      sub(/".*/, "")
-      if ($0 != "**/.claude/settings.json") print
+    inside {
+      # 한 줄에 여러 개일 수 있다. # 뒤는 설명이다.
+      while (match($0, /^[^#"]*"[^"]*"/)) {
+        name = substr($0, 1, RLENGTH - 1)
+        $0 = substr($0, RLENGTH + 1)
+        sub(/^[^"]*"/, "", name)
+        if (name != "**/.claude/settings.json") print name
+      }
     }
   ' "$home/rules/rules.toml"
 }
@@ -188,19 +192,16 @@ setup() {
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   # 옛 파일은 커밋에 섞이거나 푸시를 막지 않게 작업 폴더 밖에 둔다. 모두 복사한 뒤에야 지운다. 그 전에 멈추면 쓰던 훅이 그대로다.
-  old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" || die "git 폴더를 찾지 못했다"
   moved=""
   for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt; do
-    foreign "$top" "$name" || continue
-    moved="$moved $name"
-    if [ -e "$old/$name" ] || [ -L "$old/$name" ]; then
-      die "$old/$name 이 이미 있어 옛 $name 을 옮겨 두지 못했다. 그 파일을 치우고 다시 한다"
-    fi
+    foreign "$top" "$name" && moved="$moved $name"
   done
   if [ -n "$moved" ]; then
-    mkdir -p "$old" || die "$old 를 만들지 못했다"
+    # 이 폴더는 worktree 들이 함께 쓴다. 할 때마다 새 폴더를 만들어 서로 덮어쓰지 않게 한다.
+    old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" &&
+      mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
     for name in $moved; do
-      cp -pPR "$top/.githooks/$name" "$old/$name" || { (cd "$old" && rm -rf $moved); die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"; }
+      cp -pPR "$top/.githooks/$name" "$old/$name" || die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
     done
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
     echo "옛 파일을 $old 로 옮겨 두었다:$moved"
