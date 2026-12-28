@@ -488,6 +488,23 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(["pre-commit"], [p.name for p in (self.repo / ".githooks").iterdir()])
         self.assertEqual("", self.git("config", "core.hooksPath").stdout)
 
+    def test_installing_stops_when_the_branch_cannot_be_read(self):
+        for when in ("symbolic-ref -q", "rev-parse -q"):
+            with self.subTest(when):
+                self.setUp()
+                path = self.stand_in("git", f'[ "${{3-}} ${{4-}}" != "{when}" ] || exit 128\nexec REAL "$@"\n')
+                r = self.script("install", str(self.repo), **path)
+                self.assertEqual(1, r.returncode, r.stdout)
+                self.assertFalse((self.repo / ".githooks").exists())
+                self.assertFalse((self.repo / ".git/index.lock").exists())
+
+    def test_a_stop_signal_right_after_locking_leaves_no_lock(self):
+        path = self.stand_in("git", '[ "${3-}" != symbolic-ref ] || kill -TERM $PPID\nexec REAL "$@"\n')
+        # 셸이 $( ) 를 따로 떼어 돌리면 $PPID 는 그 안쪽이다. 어느 쪽이 멈춰도 잠금은 남지 않아야 한다.
+        self.assertNotEqual(0, self.script("install", str(self.repo), **path).returncode)
+        self.assertFalse((self.repo / ".git/index.lock").exists())
+        self.install()
+
     def test_installing_stops_when_it_cannot_take_the_lock_git_uses(self):
         for name, args in {
             "git 폴더를 모른다": ("rev-parse --git-dir", "", "exit 128"),
