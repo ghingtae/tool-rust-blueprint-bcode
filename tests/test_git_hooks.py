@@ -528,6 +528,7 @@ class GitHooks(unittest.TestCase):
         hooks = [self.repo / ".githooks" / name for name in ("pre-commit", "pre-push", "pre-merge-commit")]
         for hook in hooks:
             hook.write_text(hook.read_text().replace("exec sh", "echo TEAM >&2\nexec sh"))
+        hooks[0].write_text('#!/bin/sh\necho TEAM >&2\nexec sh .githooks/run.sh "pre-commit"\n')
         self.commit()
         # 아직 git add 하지 않은 것은 그대로 둔다.
         hooks[1].write_text(hooks[1].read_text() + "# 나만\n")

@@ -176,7 +176,7 @@ class Delivery(unittest.TestCase):
                 self.assert_ok(self.run_it("claim"))
 
     def test_a_document_folder_that_holds_source_is_code(self):
-        for folder, path in (("Design", "Design/src"), ("Docs", "./Docs"), ("Design", "scripts/../Design/src"), ("Design", None)):
+        for folder, path in (("Design", "Design/src"), ("Docs", "./Docs"), ("Design", "scripts/../Design/src"), ("Design", "design/src"), ("Design", None)):
             with self.subTest(folder=folder, path=path):
                 self.setUp()
                 root = f'[[root]]\npath = "{path}"\nlang = "python"\n' if path else 'root = [{ path = "Design/src", lang = "python" }]\n'

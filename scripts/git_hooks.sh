@@ -289,7 +289,7 @@ keep_edited() {
       stage="${name%pre-merge-commit}"
       if cmp -s "$new/mine" "$new/$name"; then
         :
-      elif grep -Eq "^[^#]*run\.sh[\"']? ${stage:-pre-commit}" "$new/mine"; then
+      elif grep -Eq "^[^#]*run\.sh[\"']? [\"']?${stage:-pre-commit}" "$new/mine"; then
         edited="$edited $name"
         echo "$name: 이 레포에서 고친 것이라 그대로 두었다."
         continue
