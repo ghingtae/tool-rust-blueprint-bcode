@@ -166,6 +166,22 @@ class Delivery(unittest.TestCase):
         self.commit("shared.txt", "둘")
         self.assertIn("버전을 올리고", run().stderr)
 
+    def test_a_version_saved_with_windows_line_ends_is_read(self):
+        (self.repo / "VERSION").write_bytes(b"1.40.0\r\n")
+        r = self.run_it("version")
+        self.assert_ok(r)
+        self.assertEqual("1.40.0\n", r.stdout)
+
+    def test_products_have_their_own_tags(self):
+        script = self.repo / "scripts/delivery.sh"
+        text = script.read_text(encoding="utf-8")
+        for product in ("web/", "api/"):
+            script.write_text(text.replace('product=""', f'product="{product}"'), encoding="utf-8")
+            self.commit("a.txt", product)
+            self.assert_ok(self.run_it("claim", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME=f"{product}v1.40.0"))
+            self.assert_stopped(self.run_it("claim", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1.40.0"), "태그는")
+        self.assertEqual("delivered/api/v1.40.0\ndelivered/web/v1.40.0\n", self.git("tag", cwd=self.home / "remote.git"))
+
     def test_two_folders_that_differ_only_by_git_are_not_the_same(self):
         self.git("init", "-q", "--bare", str(self.home / "two.git"))
         self.git("init", "-q", "--bare", str(self.home / "two"))

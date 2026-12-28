@@ -15,9 +15,18 @@ top="$(git rev-parse --show-toplevel)" && cd "$top" || exit 1
 # 이 컴퓨터에서만 다른 커밋으로 바꿔 보게 한 것(git replace)을 따르지 않는다.
 export GIT_NO_REPLACE_OBJECTS=1
 
+# 한 레포에서 여러 제품을 따로 내보낼 때만 적는다. 예: web/ 이면 태그가 web/v1.2.3 과 delivered/web/v1.2.3 이 된다.
+product=""
+
 # 버전은 한 곳에만 적고 여기서 읽는다.
 read_version() {
   <버전을 찍는 명령>
+}
+
+# Windows 에서 저장한 파일은 줄 끝에 CR 이 있다.
+one_version() {
+  found="$(read_version)" || return 1
+  printf '%s\n' "${found%"$(printf '\r')"}"
 }
 
 stop() {
@@ -115,7 +124,7 @@ same_commit() {
 
 # 처음 읽은 버전과 커밋이 그대로인가. 폴더를 본 뒤에 부른다. 보는 사이에 브랜치를 바꿨으면 본 것은 다른 커밋의 것이다.
 same_version() {
-  again="$(read_version)" || stop "버전을 읽지 못했다"
+  again="$(one_version)" || stop "버전을 읽지 못했다"
   [ "$again" = "$version" ] || stop "그 사이 버전이 바뀌었다. 다시 한다"
   same_commit
 }
@@ -133,9 +142,9 @@ action="${1:-}"
 set -- . ':(exclude)Docs' ':(exclude)README.md' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' ':(exclude).claude' ':(exclude).githooks' ':(exclude).github/workflows/arch.yml'
 # 커밋을 먼저 정하고 버전을 읽는다. 그 사이 브랜치가 바뀌면 unchanged 가 안다.
 commit="$(git rev-parse -q --verify HEAD)" || commit=""
-version="$(read_version)" || stop "버전을 읽지 못했다"
+version="$(one_version)" || stop "버전을 읽지 못했다"
 printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && [ "$(printf '%s\n' "$version" | wc -l)" -eq 1 ] || stop "버전이 1.2.3 꼴 하나가 아니다: $version"
-tag="delivered/v$version"
+tag="delivered/${product}v$version"
 
 case "$action" in
   version) echo "$version" ;;
@@ -154,7 +163,7 @@ case "$action" in
     ;;
   claim)
     [ -n "$commit" ] || stop "아직 커밋이 없다. 커밋하고 다시 한다"
-    if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+    if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$GITHUB_REF_NAME" != "${product}v$version" ]; then
       stop "태그는 $GITHUB_REF_NAME 인데 코드의 버전은 $version 이다"
     fi
     look_up
