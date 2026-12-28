@@ -144,7 +144,8 @@ set -- . ':(exclude)Docs' ':(exclude)README.md' ':(exclude)CLAUDE.md' ':(exclude
 # 커밋을 먼저 정하고 버전을 읽는다. 그 사이 브랜치가 바뀌면 unchanged 가 안다.
 commit="$(git rev-parse -q --verify HEAD)" || commit=""
 version="$(one_version)" || stop "버전을 읽지 못했다"
-printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && [ "$(printf '%s\n' "$version" | wc -l)" -eq 1 ] || stop "버전이 1.2.3 꼴 하나가 아니다: $version"
+# 1.040.0 처럼 0 을 앞에 붙인 것은 받지 않는다. 도구에 따라 1.40.0 과 같은 버전이 된다.
+printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' && [ "$(printf '%s\n' "$version" | wc -l)" -eq 1 ] || stop "버전이 1.2.3 꼴 하나가 아니다: $version"
 tag="delivered/v$version"
 
 case "$action" in

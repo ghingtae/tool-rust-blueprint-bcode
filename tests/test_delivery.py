@@ -166,6 +166,12 @@ class Delivery(unittest.TestCase):
         self.commit("shared.txt", "둘")
         self.assertIn("버전을 올리고", run().stderr)
 
+    def test_only_a_plain_version_is_taken(self):
+        for version in ("1.040.0", "01.40.0", "1.40", "v1.40.0", "1.40.0-beta", "1.40.0\n1.41.0", ""):
+            with self.subTest(version=version):
+                (self.repo / "VERSION").write_text(version + "\n")
+                self.assert_stopped(self.run_it("version"), "1.2.3 꼴")
+
     def test_a_version_saved_with_windows_line_ends_is_read(self):
         (self.repo / "VERSION").write_bytes(b"1.40.0\r\n")
         r = self.run_it("version")
