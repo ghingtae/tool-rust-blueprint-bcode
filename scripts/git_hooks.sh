@@ -170,6 +170,11 @@ turned_off() {
   echo "더 필요한 것은 .githooks/ 로 옮긴다. commit-msg 나 Git LFS 의 훅은 --lint, --test, --build 로 옮길 수 없다."
 }
 
+# 레포 $1 의 git 폴더. 묻지 못하면 실패한다. cd 에 빈 글을 주면 레포 맨 위를 git 폴더로 안다.
+git_dir() {
+  dir="$(git -C "$1" rev-parse "$2")" && [ -n "$dir" ] && (cd "$1" && cd "$dir" && pwd)
+}
+
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
 can_switch_on() {
   scope="$(git -C "$1" config --show-scope core.hooksPath)"
@@ -178,7 +183,7 @@ can_switch_on() {
     *"$(printf '\t').githooks") ;;
     local*)
       # .git/config 가 불러오는(include) 다른 파일의 값이, 새로 적은 것보다 뒤에 있어 이길 수 있다. 사본에 적어 본다.
-      shared="$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd)" && trial="$(mktemp "$shared/config.XXXXXX")" || die "git 설정의 사본을 만들지 못했다. 바꾼 것은 없다"
+      shared="$(git_dir "$1" --git-common-dir)" && trial="$(mktemp "$shared/config.XXXXXX")" || die "git 설정의 사본을 만들지 못했다. 바꾼 것은 없다"
       after="$(cp "$shared/config" "$trial" && git -C "$1" config -f "$trial" core.hooksPath .githooks && git -C "$1" config -f "$trial" --includes --show-origin core.hooksPath)"
       code=$?
       rm -f "$trial"
@@ -211,7 +216,7 @@ switch_on() {
 # 옛 파일을 둘 폴더 $old 를 처음 한 번 만든다. worktree 들이 함께 쓰는 자리라 할 때마다 새로 만들어 서로 덮어쓰지 않게 한다.
 set_aside() {
   [ -z "$old" ] || return 0
-  old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" &&
+  old="$(git_dir "$top" --git-common-dir)" && old="$old/bcode-old-hooks" &&
     mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
 }
 
@@ -289,7 +294,10 @@ put_back() {
 # 레포를 보기 전에 부른다. 먼저 보면 그 사이 브랜치가 바뀌어, 거기 있는 훅을 묻지 않고 바꾼다.
 lock() {
   [ -z "${GIT_INDEX_FILE:-}" ] || die "GIT_INDEX_FILE 이 설정돼 있다. 풀고 다시 한다. 바꾼 것은 없다"
-  index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
+  index="$(git_dir "$top" --git-dir)" || die "git 폴더를 찾지 못했다. 바꾼 것은 없다"
+  index="$index/index"
+  # git 은 링크가 가리키는 파일을 잠근다. 여기서 쥐는 잠금과 달라 서로 막지 못한다.
+  [ ! -L "$index" ] || die "$index 가 링크다. 진짜 파일로 바꾸고 다시 한다. 바꾼 것은 없다"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
   new="" swapping="" added="" locked=1
   trap put_back EXIT

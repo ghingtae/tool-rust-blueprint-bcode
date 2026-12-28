@@ -446,7 +446,9 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, self.commit().returncode)
         self.assertEqual([], list(hooks.glob(".new*")))
 
-    def test_hooks_of_a_branch_switched_to_meanwhile_are_not_replaced(self):
+    def install_while_switching(self, when, before="", instead='exec REAL "$@"'):
+        """설치가 부르는 git 의 인자에 when 이 있을 때마다, 먼저 팀의 훅이 있는 브랜치로 바꾸려 한다. (설치, 지금 브랜치, 훅의 내용)"""
+        self.setUp()
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "x")
         self.git("switch", "-q", "-c", "team")
@@ -455,22 +457,41 @@ class GitHooks(unittest.TestCase):
         hook.write_text("echo TEAM\n")
         self.git("add", ".githooks")
         self.git("commit", "-q", "-m", "팀의 훅")
-        self.git("switch", "-q", "-")
-        # 설치가 git 을 부를 때마다 다른 창에서 브랜치를 바꾸려 한다. 처음 한 번은 레포의 자리를 묻는 것이라 뺀다.
-        for when in ("config", "check-ignore", "ls-files", "rev-parse --git-dir"):
-            with self.subTest(when=when):
-                self.git("switch", "-q", "main")
-                shutil.rmtree(self.home / "stand-in-git", ignore_errors=True)
-                path = self.stand_in("git", f'case "$*" in *"{when}"*) REAL -C "{self.repo}" switch -q team 2>/dev/null ;; esac\nexec REAL "$@"\n')
-                r = self.script("install", str(self.repo), "--lint", "true", "--test", "true", "--build", "true", **path)
-                on_team = self.git("symbolic-ref", "--short", "HEAD").stdout == "team\n"
-                if on_team:
-                    self.assertEqual("echo TEAM\n", hook.read_text(), r.stdout)
-                    self.assertNotEqual(0, r.returncode, r.stdout)
-                self.assertFalse((self.repo / ".git/index.lock").exists())
-                self.git("config", "--unset", "core.hooksPath")
-                self.git("reset", "-q", "--hard")
-                self.git("clean", "-q", "-fd", ".githooks")
+        self.git("switch", "-q", "main")
+        if before:
+            self.assertEqual(0, self.run_in("sh", "-c", before).returncode)
+        tried = self.home / "tried"
+        path = self.stand_in("git", f"""case "$*" in *"{when}"*)
+          : >"{tried}"; REAL -C "{self.repo}" switch -q team 2>/dev/null; {instead} ;; esac
+          exec REAL "$@"
+        """)
+        r = self.script("install", str(self.repo), "--lint", "true", "--test", "true", "--build", "true", **path)
+        self.assertTrue(tried.exists(), "브랜치를 바꿔 보지 못했다")
+        self.assertEqual([], [p.name for p in (self.repo / ".git").glob("*.lock")])
+        return r, self.git("branch", "--show-current").stdout.strip(), hook.read_text() if hook.exists() else ""
+
+    def test_hooks_of_a_branch_switched_to_meanwhile_are_not_replaced(self):
+        # 잠그기 전에 바뀌면 그 브랜치의 훅을 보고 멈춘다. 잠근 뒤에는 바꿀 수 없다.
+        with self.subTest("잠그기 전"):
+            r, branch, hook = self.install_while_switching("rev-parse --git-dir")
+            self.assertEqual((1, "team", "echo TEAM\n"), (r.returncode, branch, hook), r.stderr)
+        for when in ("config", "check-ignore", "ls-files"):
+            with self.subTest(when):
+                r, branch, hook = self.install_while_switching(when)
+                self.assertEqual((0, "main"), (r.returncode, branch), r.stderr)
+                self.assertIn("run.sh", hook)
+
+    def test_installing_stops_when_it_cannot_take_the_lock_git_uses(self):
+        for name, args in {
+            "git 폴더를 모른다": ("rev-parse --git-dir", "", "exit 128"),
+            "인덱스가 링크다": ("rev-parse --git-dir", "mv .git/index .git/data && ln -s data .git/index"),
+        }.items():
+            with self.subTest(name):
+                r, _, hook = self.install_while_switching(*args)
+                self.assertEqual(1, r.returncode, r.stdout)
+                self.assertIn("바꾼 것은 없다", r.stderr)
+                self.assertIn(hook, ("", "echo TEAM\n"))
+                self.assertFalse((self.repo / "index.lock").exists())
 
     def test_an_old_version_of_the_hooks_is_told(self):
         self.install()
