@@ -86,10 +86,9 @@ look_in() {
   added=""
   for case_blind in true false; do
     more="$(git -C "$folder" -c core.quotePath=false -c core.ignorecase=$case_blind ls-files --others --exclude-per-directory=.gitignore -- "$@" ':(exclude).claude' ':(exclude,glob)**/.DS_Store')" || stop "git 상태를 읽지 못했다"
-    added="$added${more:+$more
-}"
+    [ "$more" = "$added" ] || added="$added${added:+
+}$more"
   done
-  added="$(printf '%s' "$added" | sort -u)"
   changes="$changes$edited${added:+
 새 파일: $added}"
 }
