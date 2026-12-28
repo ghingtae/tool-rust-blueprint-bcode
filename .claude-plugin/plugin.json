@@ -7,7 +7,7 @@
   },
   "license": "MIT",
   "repository": "https://github.com/ghingtae/tool-rust-blueprint-bcode",
-  "homepage": "https://ghingtae.github.io/blueprint-book/",
+  "homepage": "https://ghingtae.github.io/frontend-react-blueprint-book/",
   "keywords": [
     "architecture",
     "clean-architecture",

@@ -39,7 +39,7 @@ class RepoDocs(unittest.TestCase):
 
     def test_first_pages_name_every_language(self):
         languages = {Path(p).name for p in TRACKED if p.startswith("Docs/languages/")} - {"index.md"}
-        for page in ("README.md", "Docs/index.md", "Docs/languages/index.md", "skills/mode/SKILL.md", "mkdocs.yml"):
+        for page in ("README.md", "Docs/index.md", "Docs/languages/index.md", "skills/mode/SKILL.md"):
             with self.subTest(page=page):
                 self.assertEqual(set(), {name for name in languages if name not in read(page)})
 
@@ -48,10 +48,6 @@ class RepoDocs(unittest.TestCase):
         for page in ("Docs/harness/index.md", "Docs/harness/install.md"):
             with self.subTest(page=page):
                 self.assertEqual(set(), {name for name in agents if f"`{name}`" not in read(page)})
-
-    def test_every_page_is_in_the_menu_of_the_book(self):
-        pages = {p.removeprefix("Docs/") for p in TRACKED if p.startswith("Docs/") and p.endswith(".md")}
-        self.assertEqual(pages, set(re.findall(r": ([\w/-]+\.md)$", read("mkdocs.yml"), re.MULTILINE)))
 
 
 if __name__ == "__main__":

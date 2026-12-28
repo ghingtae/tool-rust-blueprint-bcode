@@ -2,7 +2,7 @@
 
 팀의 모든 서비스(AI, 웹, 백엔드, 앱)가 같은 구조로 지어지게 하는 레포입니다. 두 가지가 들어 있습니다.
 
-- **blueprint**: 폴더 구조와 개발 규칙을 설명하는 전자책입니다. [읽으러 가기](https://ghingtae.github.io/blueprint-book/)
+- **blueprint**: 폴더 구조와 개발 규칙을 설명하는 전자책입니다. [읽으러 가기](https://ghingtae.github.io/frontend-react-blueprint-book/)
 - **bcode**(bluecode): AI와 사람이 그 구조를 지키게 하는 Claude Code 플러그인입니다.
 
 ## 설치
@@ -13,7 +13,7 @@ Claude Code 에서 한 줄을 입력합니다.
 /plugin install bcode --marketplace ghingtae/tool-rust-blueprint-bcode#stable
 ```
 
-`/plugin` 의 **Marketplaces** 탭에서 `blueprint` 의 자동 업데이트를 켜면 새 버전을 저절로 받습니다. 처음이면 `/bcode:help` 를 입력해 보세요. 쓸 수 있는 명령과 말하는 예가 나옵니다. 자세한 내용은 [bcode 설치와 사용](https://ghingtae.github.io/blueprint-book/harness/install/)에 있습니다.
+`/plugin` 의 **Marketplaces** 탭에서 `blueprint` 의 자동 업데이트를 켜면 새 버전을 저절로 받습니다. 처음이면 `/bcode:help` 를 입력해 보세요. 쓸 수 있는 명령과 말하는 예가 나옵니다. 자세한 내용은 [bcode 설치와 사용](https://ghingtae.github.io/frontend-react-blueprint-book/read/harness/install)에 있습니다.
 
 ## 하는 일
 
@@ -41,7 +41,7 @@ Claude Code 에서 한 줄을 입력합니다.
 | `templates/` | 다른 레포에 넣어 주는 설정, 커밋 전 검사, 배포 워크플로의 원본 |
 | `scripts/`, `launcher/` | 플러그인이 부르는 스크립트, 컴퓨터에 맞는 실행 파일을 고르는 런처 |
 | `tests/` | 언어별 위반 사례와 검사기, 훅, 문서의 테스트 |
-| `Docs/`, `Book/` | 전자책의 원본과, 그것을 공개 레포로 내보내는 도구 |
+| `Docs/` | 전자책의 원본과 이 코드의 문서 |
 | `Design/`, `Parity/` | 옛 Python 검사기를 Rust 로 옮긴 기록과, 구문을 똑같이 읽는지 견주는 도구 |
 | `.claude-plugin/`, `.githooks/`, `.github/` | 플러그인 정보, 이 레포의 커밋 전 검사, 재사용 PR 검사와 배포 |
 
@@ -55,6 +55,6 @@ sh scripts/git_hooks.sh on .                      # 커밋·푸시 전 검사를
 sh .githooks/run.sh pre-push                      # 구조, 문서, 린트, 테스트, 빌드
 ```
 
-문서는 `Docs/` 에서 고칩니다. `main` 에 들어가면 공개 레포 `ghingtae/blueprint-book` 으로 복사되어 사이트에 반영됩니다. 문서를 고치고 새 버전을 내보내는 방법은 [고치는 방법](Docs/contributing.md)에 있습니다.
+문서는 `Docs/` 에서 고칩니다. 책을 보여 주는 웹은 레포 `ghingtae/frontend-react-blueprint-book` 이고, 거기서 글을 가져와 배포해야 사이트에 나옵니다. 문서를 고치고 새 버전을 내보내는 방법은 [고치는 방법](Docs/contributing.md)에 있습니다.
 
 라이선스는 MIT 입니다.

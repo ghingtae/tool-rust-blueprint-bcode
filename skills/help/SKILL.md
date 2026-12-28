@@ -44,7 +44,7 @@ bcode 는 AI 가 우리 팀의 폴더 구조를 지키며 코드를 쓰게 합�
 - PR 을 합치기 전에 AI 가 직접 실행해 본 기록과 다른 AI 의 리뷰 기록이 있는지 봅니다. 없으면 합치지 않습니다. 이 확인을 거치지 않고 합치려 하면 사람에게 묻습니다. `archcheck.toml` 이 있는 레포에서 합니다.
 - PR 검사를 설정한 레포에서는 PR 에서도 구조를 검사합니다.
 
-**더 보기**: [설치와 사용](https://ghingtae.github.io/blueprint-book/harness/install/) · [규칙 목록](https://ghingtae.github.io/blueprint-book/harness/rules/) · [언어별 폴더 구조](https://ghingtae.github.io/blueprint-book/languages/)
+**더 보기**: [설치와 사용](https://ghingtae.github.io/frontend-react-blueprint-book/read/harness/install) · [규칙 목록](https://ghingtae.github.io/frontend-react-blueprint-book/read/harness/rules) · [언어별 폴더 구조](https://ghingtae.github.io/frontend-react-blueprint-book/read/languages/index)
 
 지금 레포에서 무엇부터 할지 궁금하면 "이 레포 상태 봐 줘"라고 말하세요.
 
