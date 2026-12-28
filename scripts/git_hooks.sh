@@ -285,6 +285,17 @@ put_back() {
   [ -z "$locked" ] || rm -f "$index.lock"
 }
 
+# git 이 쓰는 잠금을 쥔다. 설치하는 사이 git add, 브랜치 바꾸기, 다른 설치가 섞이지 않는다.
+# 레포를 보기 전에 부른다. 먼저 보면 그 사이 브랜치가 바뀌어, 거기 있는 훅을 묻지 않고 바꾼다.
+lock() {
+  [ -z "${GIT_INDEX_FILE:-}" ] || die "GIT_INDEX_FILE 이 설정돼 있다. 풀고 다시 한다. 바꾼 것은 없다"
+  index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
+  (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
+  new="" swapping="" added="" locked=1
+  trap put_back EXIT
+  trap 'exit 1' HUP INT TERM
+}
+
 setup() {
   mode="$1"
   shift
@@ -306,6 +317,7 @@ setup() {
     shift 2
   done
   top="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || die "$repo 는 git 레포가 아니다. git init 을 먼저 한다"
+  [ "$mode" = on ] || lock
   other="$(other_hooks "$top")"
   if [ -n "$other" ] && [ "$replace" = 0 ]; then
     die "이 레포는 이미 다른 훅을 쓴다($other). 그 훅이 하던 일을 --lint, --test, --build 로 옮기고 --replace 를 붙인다. 옛 훅은 지우지 않고 끄기만 한다"
@@ -331,14 +343,6 @@ setup() {
     *) die ".gitignore 가 훅을 무시하는지 확인하지 못했다. 바꾼 것은 없다" ;;
   esac
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
-  # 둘이 함께 설치하면 한쪽이 되돌리면서 다른 쪽이 만든 훅을 지운다.
-  [ -z "${GIT_INDEX_FILE:-}" ] || die "GIT_INDEX_FILE 이 설정돼 있다. 풀고 다시 한다. 바꾼 것은 없다"
-  # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
-  index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
-  (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
-  new="" swapping="" added="" locked=1
-  trap put_back EXIT
-  trap 'exit 1' HUP INT TERM
   can_switch_on "$top"
   same_letters
   turned_off "$top"
