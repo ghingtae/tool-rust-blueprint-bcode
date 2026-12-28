@@ -446,8 +446,8 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, self.commit().returncode)
         self.assertEqual([], list(hooks.glob(".new*")))
 
-    def install_while_switching(self, when, before="", instead='exec REAL "$@"'):
-        """설치가 부르는 git 의 인자에 when 이 있을 때마다, 먼저 팀의 훅이 있는 브랜치로 바꾸려 한다. (설치, 지금 브랜치, 훅의 내용)"""
+    def install_while_switching(self, when, before="", instead='exec REAL "$@"', switch="REAL"):
+        """설치가 git -C <레포> <when> 을 부를 때마다, 먼저 팀의 훅이 있는 브랜치로 바꾸려 한다. (설치, 지금 브랜치, 훅의 내용)"""
         self.setUp()
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "x")
@@ -461,8 +461,8 @@ class GitHooks(unittest.TestCase):
         if before:
             self.assertEqual(0, self.run_in("sh", "-c", before).returncode)
         tried = self.home / "tried"
-        path = self.stand_in("git", f"""case "$*" in *"{when}"*)
-          : >"{tried}"; REAL -C "{self.repo}" switch -q team 2>/dev/null; {instead} ;; esac
+        path = self.stand_in("git", f"""case "${{3-}} ${{4-}} " in "{when} "*)
+          : >"{tried}"; {switch} -C "{self.repo}" switch -q team 2>/dev/null; {instead} ;; esac
           exec REAL "$@"
         """)
         r = self.script("install", str(self.repo), "--lint", "true", "--test", "true", "--build", "true", **path)
@@ -480,6 +480,13 @@ class GitHooks(unittest.TestCase):
                 r, branch, hook = self.install_while_switching(when)
                 self.assertEqual((0, "main"), (r.returncode, branch), r.stderr)
                 self.assertIn("run.sh", hook)
+
+    def test_installing_stops_when_the_branch_changed_past_the_lock(self):
+        # 인덱스를 따로 쓰는 git 은 .git/index.lock 에 막히지 않는다.
+        r, branch, hook = self.install_while_switching("check-ignore", "cp .git/index .git/other", switch="GIT_INDEX_FILE=.git/other REAL")
+        self.assertEqual((1, "team", "echo TEAM\n"), (r.returncode, branch, hook), r.stderr)
+        self.assertEqual(["pre-commit"], [p.name for p in (self.repo / ".githooks").iterdir()])
+        self.assertEqual("", self.git("config", "core.hooksPath").stdout)
 
     def test_installing_stops_when_it_cannot_take_the_lock_git_uses(self):
         for name, args in {

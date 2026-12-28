@@ -290,6 +290,12 @@ put_back() {
   [ -z "$locked" ] || rm -f "$index.lock"
 }
 
+# 지금 브랜치와 커밋. 아직 커밋이 없으면 브랜치만 나온다.
+checked_out() {
+  git -C "$top" symbolic-ref -q HEAD
+  git -C "$top" rev-parse -q --verify HEAD
+}
+
 # git 이 쓰는 잠금을 쥔다. 설치하는 사이 git add, 브랜치 바꾸기, 다른 설치가 섞이지 않는다.
 # 레포를 보기 전에 부른다. 먼저 보면 그 사이 브랜치가 바뀌어, 거기 있는 훅을 묻지 않고 바꾼다.
 lock() {
@@ -301,6 +307,7 @@ lock() {
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
   new="" swapping="" added="" locked=1
   trap put_back EXIT
+  started="$(checked_out)"
   trap 'exit 1' HUP INT TERM
 }
 
@@ -401,6 +408,8 @@ setup() {
   # git add 는 사본에 하고 마지막에 바꿔 넣는다. 그 전에 멈추면 git add 해 둔 것이 그대로다.
   [ ! -f "$index" ] || cp -p "$index" "$new/index" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
   changing="$moved $made run.sh pre-commit pre-push pre-merge-commit"
+  # 인덱스를 따로 쓰는 git(GIT_INDEX_FILE)은 이 잠금에 막히지 않는다. 그 사이 브랜치가 바뀌었으면 앞에서 본 것이 맞지 않는다.
+  [ "$(checked_out)" = "$started" ] || die "설치하는 사이 브랜치나 커밋이 바뀌었다. 다시 한다. 바꾼 것은 없다"
   swapping=1
   if [ -n "$moved" ]; then
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
