@@ -69,7 +69,7 @@ roots() {
   LC_ALL=C awk '
     NR == 1 { sub(/^\357\273\277/, "") }
     function flush() { if (inside) { if (lang != "" && path != "") print lang, path; else strange = 1 } lang = ""; path = "" }
-    /^[ \t]*\[.*\\/ { strange = 1 }
+    /^[ \t]*\[[^]#]*\\/ { strange = 1 }
     /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); if (!inside && /root/ && !/^[ \t]*\[[ \t]*root[ \t]*\./) strange = 1; next }
     inside && /^[ \t]*(lang|path)[ \t]*=/ {
       key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
@@ -163,9 +163,17 @@ turned_off() {
   echo "더 필요한 것은 .githooks/ 로 옮긴다. commit-msg 나 Git LFS 의 훅은 --lint, --test, --build 로 옮길 수 없다."
 }
 
+# 훅의 자리를 쓰던 값으로 되돌린다. $1 레포
+restore_path() {
+  [ "$(git -C "$1" config --local core.hooksPath)" != "$path_before" ] || return 0
+  if [ -n "$path_before" ]; then git -C "$1" config core.hooksPath "$path_before"; else git -C "$1" config --unset core.hooksPath; fi ||
+    { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before:-없음}" >&2; return 1; }
+}
+
 switch_on() {
+  path_before="$(git -C "$1" config --local core.hooksPath)"
   git -C "$1" config core.hooksPath .githooks || die "git 설정을 바꾸지 못했다"
-  [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"
+  [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || { restore_path "$1"; die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"; }
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
 
@@ -177,10 +185,7 @@ put_back() {
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
     done
-    if [ "$(git -C "$top" config --local core.hooksPath)" != "$path_before" ]; then
-      if [ -n "$path_before" ]; then git -C "$top" config core.hooksPath "$path_before"; else git -C "$top" config --unset core.hooksPath; fi ||
-        { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before:-없음}" >&2; return; }
-    fi
+    restore_path "$top" || return
     echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
   fi
   [ -z "$new" ] || rm -rf "$new"
@@ -247,17 +252,26 @@ setup() {
   for name in $hook_files; do
     foreign "$top" "$name" && moved="$moved $name"
   done
+  # git add 한 내용이 폴더에 없으면(지웠거나 또 고쳤으면) 그것도 옮겨 둔다. 바꾸고 나면 어디에도 남지 않는다.
+  only_staged="$(git -C "$top" ls-files --deleted -- $(printf '.githooks/%s ' $hook_files))" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  if [ -n "$moved" ]; then
+    only_staged="$only_staged $(git -C "$top" diff-files --name-only --diff-filter=M -- $(printf '.githooks/%s ' $moved))" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  fi
   for name in $hook_files; do
     # 폴더가 있으면 mv 는 바꾸지 않고 그 안에 넣는다.
     case " $moved " in *" $name "*) ;; *) [ ! -d "$top/.githooks/$name" ] || die ".githooks/$name 자리에 폴더가 있다. 다른 곳으로 옮기고 다시 한다. 바꾼 것은 없다" ;; esac
   done
-  if [ -n "$moved" ]; then
+  if [ -n "$moved${only_staged# }" ]; then
     # 이 폴더는 worktree 들이 함께 쓴다. 할 때마다 새 폴더를 만들어 서로 덮어쓰지 않게 한다.
     old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" &&
       mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
     for name in $moved; do
       cp -pPR "$top/.githooks/$name" "$old/$name" || die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
     done
+    for name in $only_staged; do
+      git -C "$top" show ":$name" >"$old/${name#.githooks/}.staged" || die "git add 한 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
+    done
+    [ -z "${only_staged# }" ] || echo "git add 한 내용이 폴더와 달라 사본을 $old 에 두었다: $(echo $only_staged)"
   fi
   # 새 파일을 모두 만든 뒤에 한꺼번에 바꾼다. 만들다 멈추면 쓰던 훅이 그대로다.
   new="$(mktemp -d "$top/.githooks/.new.XXXXXX")" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
