@@ -251,6 +251,26 @@ class Delivery(unittest.TestCase):
         for action in ("check", "claim"):
             self.assert_stopped(self.run_it(action), "lib.swift")
 
+    def test_a_file_that_git_sees_as_new_only_when_ignoring_case_stops(self):
+        self.commit(".gitignore", "*.json\n!Config.json\n")
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / "config.json").write_text("{}")
+        self.assert_stopped(self.run_it("claim"), "config.json")
+
+    def test_a_file_that_does_not_go_out_is_ignored_inside_a_submodule_too(self):
+        lib = self.home / "lib"
+        self.git("init", "-q", str(lib))
+        (lib / "a.txt").write_text("x")
+        self.git("add", "-A", cwd=lib)
+        self.git("commit", "-q", "-m", "x", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
+        self.git("commit", "-q", "-m", "lib")
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / "lib/.DS_Store").write_text("x")
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / "lib/a.txt").write_text("y")
+        self.assert_stopped(self.run_it("claim"), "a.txt")
+
     def test_a_submodule_that_was_not_received_stops(self):
         lib = self.home / "lib"
         self.git("init", "-q", str(lib))

@@ -77,11 +77,19 @@ look_in() {
   # git 에게 바뀌어도 모른 척하라고 해 둔 파일이 있으면 무엇이 나가는지 알 수 없다.
   flags="$(git -C "$folder" -c core.quotePath=false ls-files -v)" && hidden="$(printf '%s\n' "$flags" | LC_ALL=C sed -n 's/^[a-zS] //p')" || stop "git 이 아는 파일을 읽지 못했다"
   [ -z "$hidden" ] || stop "git 이 바뀐 것을 알려 주지 않게 해 둔 파일이 있다. git sparse-checkout disable 이나 git update-index --no-assume-unchanged --no-skip-worktree 로 풀고 다시 한다: $folder: $hidden"
-  edited="$(git -C "$folder" status --porcelain --untracked-files=no --ignore-submodules=none -- "$@")" || stop "git 상태를 읽지 못했다"
+  # 서브모듈은 가리키는 커밋이 바뀌었는지만 본다. 그 안은 look_for_changes 가 따로 본다.
+  edited="$(git -C "$folder" status --porcelain --untracked-files=no --ignore-submodules=dirty -- "$@")" || stop "git 상태를 읽지 못했다"
   # 읽지 못한 폴더가 있으면 git 은 경고만 하고 성공한다.
   warned="$(git -C "$folder" ls-files --others --exclude-per-directory=.gitignore -- "$@" 2>&1 >/dev/null)" && [ -z "$warned" ] || stop "새 파일이 있는지 다 보지 못했다: $warned"
   # 팀의 .gitignore 만 따른다. 이 컴퓨터에서만 무시하는 파일도 앱에 들어갈 수 있다.
-  added="$(git -C "$folder" -c core.ignorecase=false ls-files --others --exclude-per-directory=.gitignore -- "$@" ':(exclude).claude' ':(exclude,glob)**/.DS_Store')" || stop "git 상태를 읽지 못했다"
+  # 대소문자를 가리는 것과 가리지 않는 것에 따라 .gitignore 가 다르게 읽힌다. 어느 한쪽에서라도 새 파일이면 센다.
+  added=""
+  for case_blind in true false; do
+    more="$(git -C "$folder" -c core.quotePath=false -c core.ignorecase=$case_blind ls-files --others --exclude-per-directory=.gitignore -- "$@" ':(exclude).claude' ':(exclude,glob)**/.DS_Store')" || stop "git 상태를 읽지 못했다"
+    added="$added${more:+$more
+}"
+  done
+  added="$(printf '%s' "$added" | sort -u)"
   changes="$changes$edited${added:+
 새 파일: $added}"
 }

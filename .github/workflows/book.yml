@@ -39,4 +39,5 @@ jobs:
       - if: steps.version.outputs.released == 'true'
         env:
           GH_TOKEN: ${{ secrets.BOOK_TOKEN }}
-        run: gh api "repos/$GITHUB_REPOSITORY_OWNER/frontend-react-blueprint-book/dispatches" -f event_type=book
+        # 확인한 커밋을 함께 보낸다. 그 사이 main 에 새 버전이 합쳐져도 그 글은 가져가지 않는다.
+        run: gh api "repos/$GITHUB_REPOSITORY_OWNER/frontend-react-blueprint-book/dispatches" -f event_type=book -f "client_payload[commit]=$(git rev-parse HEAD)"
