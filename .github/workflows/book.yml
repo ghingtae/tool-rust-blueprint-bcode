@@ -25,16 +25,17 @@ jobs:
           ref: main
       - id: version
         name: 글이 말하는 버전을 배포했는가
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="v$(jq --raw-output .version .claude-plugin/plugin.json)"
-          # 태그가 없으면 2, 묻지 못했으면 다른 값이다.
-          status=0
-          git ls-remote --exit-code --tags origin "refs/tags/$version" > /dev/null || status=$?
-          case "$status" in
-            0) echo "released=true" >> "$GITHUB_OUTPUT" ;;
-            2) echo "$version 을 아직 배포하지 않았다. 배포가 끝나면 알린다" ;;
-            *) echo "::error::배포 태그를 조회하지 못했다($status)"; exit 1 ;;
-          esac
+          # 태그는 실행 파일을 다 올리기 전에 생긴다. 공개된 Release 가 있어야 설치할 수 있다.
+          released="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')"
+          if grep -qxF "$version" <<< "$released"; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$version 을 아직 배포하지 않았다. 배포가 끝나면 알린다"
+          fi
       - if: steps.version.outputs.released == 'true'
         env:
           GH_TOKEN: ${{ secrets.BOOK_TOKEN }}

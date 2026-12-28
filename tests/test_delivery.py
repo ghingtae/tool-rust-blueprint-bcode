@@ -156,6 +156,16 @@ class Delivery(unittest.TestCase):
         said = {subprocess.run(["sh", "-c", f'{plain}plain "$1"', "sh", way], capture_output=True, text=True).stdout for way in ways}
         self.assertEqual({"github.com/a/b\n"}, said)
 
+    def test_a_script_inside_a_product_sees_the_shared_code(self):
+        inner = self.repo / "ios/scripts/delivery.sh"
+        inner.parent.mkdir(parents=True)
+        inner.write_text((self.repo / "scripts/delivery.sh").read_text(encoding="utf-8"), encoding="utf-8")
+        self.commit("shared.txt", "하나")
+        run = lambda: subprocess.run(["sh", str(inner), "claim"], cwd=inner.parent, capture_output=True, text=True)
+        self.assertEqual(0, run().returncode)
+        self.commit("shared.txt", "둘")
+        self.assertIn("버전을 올리고", run().stderr)
+
     def test_two_folders_that_differ_only_by_git_are_not_the_same(self):
         self.git("init", "-q", "--bare", str(self.home / "two.git"))
         self.git("init", "-q", "--bare", str(self.home / "two"))
@@ -200,14 +210,15 @@ class Delivery(unittest.TestCase):
         self.assert_stopped(self.run_it("claim"), "Local.swift")
 
     def test_a_branch_switched_while_reading_the_version_stops(self):
+        self.commit(".gitignore", "x/\n")
         self.git("switch", "-q", "-c", "other")
         self.commit("VERSION", "1.41.0\n")
         self.git("switch", "-q", "main")
         script = self.repo / "scripts/delivery.sh"
         text = script.read_text(encoding="utf-8").replace("  cat VERSION", "  cat VERSION && git switch -q other")
-        (self.repo / ".git/x").mkdir()
-        (self.repo / ".git/x/delivery.sh").write_text(text.replace('/.."', '/../.."'), encoding="utf-8")
-        r = subprocess.run(["sh", ".git/x/delivery.sh", "claim"], cwd=self.repo, env=self.env, capture_output=True, text=True)
+        (self.repo / "x").mkdir()
+        (self.repo / "x/delivery.sh").write_text(text, encoding="utf-8")
+        r = subprocess.run(["sh", "x/delivery.sh", "claim"], cwd=self.repo, env=self.env, capture_output=True, text=True)
         self.assert_stopped(r, "커밋이 바뀌었다")
         self.assertEqual("", self.git("tag", cwd=self.home / "remote.git"))
 
