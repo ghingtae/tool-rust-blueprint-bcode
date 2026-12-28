@@ -195,7 +195,7 @@ class GitHooks(unittest.TestCase):
         self.assertIn("'비밀 파일 검사' 에서 멈췄다", r.stderr)
         for path in paths:
             self.assertIn(path, r.stderr)
-        for way in ("git rm --cached", ".gitignore", "env.example"):
+        for way in (".gitignore", "env.example"):
             self.assertIn(way, r.stderr)
         self.assertNotIn("not-a-real-value", r.stdout + r.stderr)
 
@@ -597,10 +597,10 @@ class GitHooks(unittest.TestCase):
 
     def paste(self, stderr):
         """화면에 나온 명령을 글자 그대로, 하위 폴더에서 붙여 넣는다."""
-        commands = [line for line in stderr.splitlines() if line.startswith(("  git ", "  (export "))]
+        commands = [line for line in stderr.splitlines() if line.startswith("  sh ")]
         self.assertTrue(commands, stderr)
         (self.repo / "src").mkdir(exist_ok=True)
-        r = self.run_in("sh", "-e", "-c", "\n".join(commands), cwd=self.repo / "src")
+        r = self.run_in("sh", "-c", "\n".join(commands), cwd=self.repo / "src")
         self.assertEqual(0, r.returncode, "\n".join(commands) + r.stderr)
 
     def test_the_shown_commands_take_the_file_out_of_a_commit(self):
@@ -650,7 +650,7 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(1, r.returncode)
         self.paste(r.stderr)
         self.assertEqual("A  하던 일.txt", self.git("-c", "core.quotePath=false", "status", "--porcelain").stdout.splitlines()[0].replace('"', ""), "git add 해 둔 것은 그대로다")
-        self.assertFalse((self.repo / ".git/bcode-amend").exists())
+        self.assertFalse(list((self.repo / ".git").glob("bcode-*")))
         self.assertEqual("x", (self.repo / "a.secret").read_text())
         (self.repo / ".git/info/exclude").write_text("*.secret\n")
         self.assertEqual(0, self.git("stash", "-q", "-u").returncode)
@@ -687,35 +687,62 @@ class GitHooks(unittest.TestCase):
         (self.repo / "하던 일.txt").write_text("x")
         self.git("add", "하던 일.txt")
         shown = self.push().stderr
-        commands = "\n".join(line for line in shown.splitlines() if line.startswith(("  git ", "  (export ")))
+        commands = "\n".join(line for line in shown.splitlines() if line.startswith("  sh "))
         with (self.repo / ".githooks/commands.sh").open("a") as f:
             f.write("lint() { false; }\n")
         before = self.git("ls-files", "-s").stdout
         self.assertNotEqual(0, self.run_in("sh", "-c", commands).returncode)
         self.assertEqual(before, self.git("ls-files", "-s").stdout)
 
-    def test_the_shown_commands_bring_back_a_file_that_is_only_in_git(self):
+    def kept(self):
+        """take-out 이 둔 사본의 내용."""
+        return sorted(f.read_text() for f in (self.repo / ".git/bcode-kept").rglob("*") if f.is_file())
+
+    def test_what_is_only_in_git_is_kept_before_it_is_taken_out(self):
         self.commit_a_secret()
-        for staged in ("다른 값", "x", None):
-            for other in (False, True):
-                with self.subTest(staged=staged, other=other):
-                    self.git("reset", "-q", "--hard")
-                    secret = self.repo / "a.secret"
-                    if staged is None:
-                        self.git("rm", "-q", "--cached", "a.secret")
-                    else:
-                        secret.write_text(staged)
-                        self.git("add", "a.secret")
-                    secret.unlink()
-                    if other:
-                        (self.repo / "b.txt").write_text("x")
-                        self.git("add", "b.txt")
-                    head = self.git("rev-parse", "HEAD").stdout.strip()
-                    self.paste(self.push().stderr)
-                    self.assertEqual(staged or "x", secret.read_text())
-                    self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout)
-                    secret.unlink()
-                    self.git("reset", "-q", "--hard", head)
+        secret = self.repo / "a.secret"
+        for staged, left, kept in (("다른 값", None, ["x", "다른 값"]), ("x", None, ["x"]), (None, None, ["x"]), ("둘", "셋", ["x", "둘"]), ("둘", "둘", ["x"])):
+            with self.subTest(staged=staged, left=left):
+                self.git("reset", "-q", "--hard")
+                shutil.rmtree(self.repo / ".git/bcode-kept", ignore_errors=True)
+                if staged is None:
+                    self.git("rm", "-q", "--cached", "a.secret")
+                else:
+                    secret.write_text(staged)
+                    self.git("add", "a.secret")
+                secret.unlink()
+                if left:
+                    secret.write_text(left)
+                head = self.git("rev-parse", "HEAD").stdout.strip()
+                self.paste(self.push().stderr)
+                self.assertEqual(kept, self.kept())
+                self.assertEqual(left, secret.read_text() if secret.exists() else None)
+                self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout + self.git("ls-files").stdout)
+                secret.unlink(missing_ok=True)
+                self.git("reset", "-q", "--hard", head)
+
+    def test_a_staged_file_that_is_gone_from_the_folder_is_kept(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        (self.repo / "app").mkdir()
+        (self.repo / "app/a.secret").write_text("값")
+        self.git("add", "app/a.secret")
+        shutil.rmtree(self.repo / "app")
+        (self.repo / "app").write_text("다른 파일")
+        self.paste(self.git("commit", "-q", "-m", "x").stderr)
+        self.assertEqual(["값"], self.kept())
+        self.assertEqual("다른 파일", (self.repo / "app").read_text())
+
+    def test_the_shown_command_does_not_touch_another_branch(self):
+        self.commit_a_secret()
+        shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
+        for step in (("switch", "-q", "-c", "other"), ("commit", "-q", "--allow-empty", "-m", "x")):
+            self.without_hooks(*step)
+            before = self.git("rev-parse", "HEAD").stdout, self.git("ls-files", "-s").stdout
+            r = self.run_in("sh", "-c", shown)
+            self.assertEqual(1, r.returncode)
+            self.assertIn("바뀌었다", r.stderr)
+            self.assertEqual(before, (self.git("rev-parse", "HEAD").stdout, self.git("ls-files", "-s").stdout))
 
     def test_the_shown_commands_touch_only_the_named_file(self):
         self.commit_a_secret("app/i/a.secret")
@@ -739,10 +766,10 @@ class GitHooks(unittest.TestCase):
                 r = self.push(ref)
                 self.assertEqual(1, r.returncode)
                 self.assertIn("a.secret", r.stderr)
-                self.assertNotIn("  git ", r.stderr)
+                self.assertNotIn("  sh ", r.stderr)
         for ref in ("main", "HEAD", "HEAD:refs/heads/new"):
             with self.subTest(ref=ref):
-                self.assertIn("  git commit --amend", self.push(ref).stderr)
+                self.assertIn("  sh ", self.push(ref).stderr)
 
     def test_an_install_that_fails_at_the_end_puts_the_old_hooks_back(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
@@ -784,7 +811,7 @@ class GitHooks(unittest.TestCase):
         self.git("tag", "-a", "v1", "-m", "x")
         r = self.git("push", "-q", "origin", "main", "v1")
         self.assertEqual(1, r.returncode)
-        self.assertNotIn("  git ", r.stderr)
+        self.assertNotIn("  sh ", r.stderr)
 
     def test_an_install_that_cannot_turn_on_the_hooks_leaves_nothing_staged(self):
         (self.repo / ".githooks").mkdir()
@@ -1111,7 +1138,7 @@ class GitHooks(unittest.TestCase):
         self.commit_a_secret('"quote".secret')
         r = self.push()
         self.assertEqual(1, r.returncode)
-        self.assertNotIn("  git ", r.stderr)
+        self.assertNotIn("  sh ", r.stderr)
 
     def test_a_comment_after_a_root_may_hold_a_backslash(self):
         path = self.repo / "archcheck.toml"
@@ -1185,13 +1212,9 @@ class GitHooks(unittest.TestCase):
         secret.write_text("2")
         r = self.git("commit", "-q", "-m", "x")
         self.assertEqual(1, r.returncode)
-        self.assertIn("git 이 -f 를 붙이라고 하면", r.stderr)
-        command = next(line for line in r.stderr.splitlines() if line.startswith("  git rm "))
-        done = subprocess.run(["sh", "-c", command], cwd=self.repo, capture_output=True, text=True)
-        self.assertNotEqual(0, done.returncode, "git add 한 내용을 말없이 버리지 않는다")
-        done = subprocess.run(["sh", "-c", command.replace("--cached", "--cached -f")], cwd=self.repo, capture_output=True, text=True)
-        self.assertEqual(0, done.returncode, done.stderr)
+        self.paste(r.stderr)
         self.assertEqual("2", secret.read_text())
+        self.assertEqual(["1"], self.kept(), "git add 한 내용을 말없이 버리지 않는다")
 
     def test_a_name_the_hooks_would_refuse_is_refused_when_installing(self):
         copy = self.home / "copy"

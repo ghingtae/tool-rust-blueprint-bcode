@@ -106,14 +106,14 @@ impl RepoPort for GitRepo {
     }
 
     fn documents(&self, folder: &str) -> Result<Vec<String>, String> {
+        if self.git.reads_an_index() {
+            // 폴더에서 물으면 git 은 디스크의 표기로 찾는다. 대소문자만 다르게 적힌 폴더에서는 인덱스의 것이 나오지 않는다.
+            let below = format!("{folder}/");
+            let committed = self.git.committed(self.top.as_path())?;
+            return Ok(committed.into_iter().filter(|name| name.starts_with(&below)).collect());
+        }
         let dir = RawPath::new(self.at(folder)).on_disk().map_err(|e| e.to_string())?;
-        let names = if self.git.reads_an_index() {
-            self.committed(&dir)?
-        } else if is_dir(&dir)? {
-            files_in(&dir)?
-        } else {
-            Vec::new()
-        };
+        let names = if is_dir(&dir)? { files_in(&dir)? } else { Vec::new() };
         Ok(names.into_iter().map(|name| format!("{folder}/{name}")).collect())
     }
 
