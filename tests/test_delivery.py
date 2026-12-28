@@ -216,7 +216,7 @@ class Delivery(unittest.TestCase):
         for action in ("check", "claim"):
             self.assert_stopped(self.run_it(action), "lib.swift")
 
-    def test_files_where_a_submodule_should_be_stop(self):
+    def test_a_submodule_that_was_not_received_stops(self):
         lib = self.home / "lib"
         self.git("init", "-q", str(lib))
         self.git("commit", "-q", "--allow-empty", "-m", "하나", cwd=lib)
@@ -226,8 +226,6 @@ class Delivery(unittest.TestCase):
         self.git("push", "-q", "origin", "main")
         other = self.home / "other"
         self.git("clone", "-q", "-b", "main", (self.home / "remote.git").as_uri(), str(other))
-        self.assert_ok(self.run_it("claim", cwd=other))
-        (other / "내 lib/lib.js").write_text("2")
         for action in ("check", "claim"):
             self.assert_stopped(self.run_it(action, cwd=other), "내 lib")
 
@@ -253,6 +251,21 @@ class Delivery(unittest.TestCase):
         (tools / "git").chmod(0o755)
         self.assert_stopped(self.run_it("claim", PATH=f"{tools}:{self.env['PATH']}"), "커밋이 바뀌었다")
         self.assertEqual("", self.git("tag", cwd=self.home / "remote.git"))
+
+    def test_a_name_that_changed_only_its_case_is_seen(self):
+        self.commit("Profile.js", "x")
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / "Profile.js").rename(self.repo / "profile.js")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+        self.assert_stopped(self.run_it("claim"), "커밋하지 않은")
+
+    def test_a_branch_switched_while_asking_stops(self):
+        self.assert_ok(self.run_it("claim"))
+        self.git("switch", "-q", "-c", "other")
+        self.commit("app.txt", "다른 것")
+        self.git("switch", "-q", "main")
+        self.git("config", "remote.origin.uploadpack", f"git -C '{self.repo}' switch -q other && git-upload-pack")
+        self.assert_stopped(self.run_it("check"), "커밋이 바뀌었다")
 
     def test_a_tool_that_fails_is_not_an_answer(self):
         self.assert_ok(self.run_it("claim"))
