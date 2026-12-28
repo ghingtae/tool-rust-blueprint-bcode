@@ -28,26 +28,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - id: version
-        name: 글이 말하는 버전을 배포했는가
+          fetch-depth: 0
+      - name: 배포한 버전의 가장 새 글을 알린다
         env:
           GH_TOKEN: ${{ github.token }}
-          # 방금 배포를 끝낸 커밋. main 이 이미 다음 버전으로 넘어갔으면 이 커밋의 글을 알린다.
-          DEPLOYED: ${{ github.event.workflow_run.head_sha }}
+          BOOK_TOKEN: ${{ secrets.BOOK_TOKEN }}
         run: |
           # 태그는 실행 파일을 다 올리기 전에 생긴다. 공개된 Release 가 있어야 설치할 수 있다.
           released="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')"
-          for commit in HEAD $DEPLOYED; do
-            [ "$commit" = HEAD ] || { git fetch -q --depth=1 origin "$commit"; git checkout -q --detach "$commit"; }
-            version="v$(jq --raw-output .version .claude-plugin/plugin.json)"
+          # main 을 거슬러 올라가며 찾는다. 앞의 것은 아직 배포하지 않은 버전이고, 배포가 끝나면 이 워크플로가 다시 돈다.
+          for commit in $(git rev-list --first-parent HEAD); do
+            version="v$(git show "$commit:.claude-plugin/plugin.json" | jq --raw-output .version)"
             if grep -qxF "$version" <<< "$released"; then
-              echo "released=true" >> "$GITHUB_OUTPUT"
+              echo "$version 의 글 $commit 을 알린다"
+              # 이미 공개한 글이면 책 웹이 넘어간다. 커밋을 함께 보내 그 사이 합쳐진 새 버전의 글은 가져가지 않게 한다.
+              GH_TOKEN="$BOOK_TOKEN" gh api "repos/$GITHUB_REPOSITORY_OWNER/frontend-react-blueprint-book/dispatches" -f event_type=book -f "client_payload[commit]=$commit"
               exit 0
             fi
-            echo "$version 을 아직 배포하지 않았다. 배포가 끝나면 알린다"
+            echo "$version 은 아직 배포하지 않았다"
           done
-      - if: steps.version.outputs.released == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.BOOK_TOKEN }}
-        # 확인한 커밋을 함께 보낸다. 그 사이 main 에 새 버전이 합쳐져도 그 글은 가져가지 않는다.
-        run: gh api "repos/$GITHUB_REPOSITORY_OWNER/frontend-react-blueprint-book/dispatches" -f event_type=book -f "client_payload[commit]=$(git rev-parse HEAD)"
+          echo "::error::배포한 버전을 찾지 못했다"
+          exit 1
