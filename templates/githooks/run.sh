@@ -217,10 +217,19 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     last="$(git rev-parse HEAD | cut -c 1-10)"
     if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v -e "^$last [^\"]" >/dev/null; then
       # git add 해 둔 다른 것이 있으면 amend 가 그것까지 이 커밋에 넣어 올린다.
-      git diff-index --cached --ita-invisible-in-index --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop --index 로 되돌린다."
-      [ -n "$way" ] || way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
-$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")
-  git commit --amend --no-edit --allow-empty"
+      # stash 로 치웠다 되돌리면, 그 사이 커밋에서 뺀 파일 때문에 되돌리지 못할 수 있다. 커밋만 따로 고친다.
+      out="$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")"
+      fix="$out
+  git commit --amend --no-edit --allow-empty" kept=""
+      git diff-index --cached --ita-invisible-in-index --quiet HEAD -- || {
+        kept=" git add 해 둔 다른 변경은 그대로 남고 올라가지 않는다."
+        fix="  (export GIT_INDEX_FILE=\"\$(git rev-parse --absolute-git-dir)/bcode-amend\" && git read-tree HEAD &&
+$(printf '%s\n' "$out" | sed 's/$/ \&\&/')
+  git commit --amend --no-edit --allow-empty; rm -f \"\$GIT_INDEX_FILE\")
+$(printf '%s\n' "$out" | sed 's/rm --cached/rm --cached --ignore-unmatch/')"
+      }
+      way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.$kept
+$fix"
     else
       way="$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 위에 적힌 커밋을 고쳐야 한다. 익숙하지 않으면 여기서 멈추고 Claude 에게 이 화면을 보여 준다. 직접 하려면 git rebase -i 로 그 커밋에서 git rm --cached <파일> 을 한다. 태그는 지우고 고친 커밋에 다시 붙인다."
     fi
