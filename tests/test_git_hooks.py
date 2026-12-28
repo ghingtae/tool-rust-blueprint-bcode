@@ -721,6 +721,57 @@ class GitHooks(unittest.TestCase):
                 secret.unlink(missing_ok=True)
                 self.git("reset", "-q", "--hard", head)
 
+    def test_a_list_with_a_broken_byte_stops(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        names = self.repo / ".githooks/secret_names.txt"
+        names.write_bytes(names.read_bytes().replace(b".env\n", b".en\0\n", 1))
+        r = self.commit("b.txt")
+        self.assertEqual(1, r.returncode)
+        self.assertIn("확인하지 못했다", r.stderr)
+
+    def test_nothing_changes_while_another_git_is_working(self):
+        self.commit_a_secret()
+        shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
+        lock = self.repo / ".git/index.lock"
+        lock.touch()
+        before = self.git("rev-parse", "HEAD").stdout
+        self.assertEqual(1, self.run_in("sh", "-c", shown).returncode)
+        self.assertTrue(lock.exists(), "남의 잠금을 지우지 않는다")
+        self.assertEqual(before, self.git("rev-parse", "HEAD").stdout)
+        lock.unlink()
+        self.assertEqual(0, self.run_in("sh", "-c", shown).returncode)
+        self.assertFalse(lock.exists())
+
+    def test_nothing_can_be_added_while_the_commit_is_rewritten(self):
+        self.commit_a_secret()
+        with (self.repo / ".githooks/commands.sh").open("a") as f:
+            f.write("lint() { echo 새것 >b.txt; git add b.txt 2>/dev/null && echo added >../added; rm -f b.txt; }\n")
+        self.paste(self.push().stderr)
+        self.assertFalse((self.home / "added").exists())
+
+    def test_the_command_shown_for_a_commit_does_not_touch_another_branch(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        (self.repo / "a.secret").write_text("x")
+        self.git("add", "a.secret")
+        shown = [line for line in self.git("commit", "-q", "-m", "x").stderr.splitlines() if line.startswith("  sh ")][0]
+        self.git("switch", "-q", "-c", "other")
+        self.without_hooks("commit", "-q", "-m", "x")
+        self.assertEqual(1, self.run_in("sh", "-c", shown).returncode)
+        self.assertEqual("", self.git("diff", "--cached", "--name-only").stdout)
+
+    def test_no_command_is_shown_for_an_index_of_ones_own(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        (self.repo / "a.secret").write_text("x")
+        own = {"GIT_INDEX_FILE": str(self.home / "own-index")}
+        self.run_in("git", "read-tree", "HEAD", **own)
+        self.run_in("git", "add", "a.secret", **own)
+        r = self.run_in("git", "commit", "-q", "-m", "x", **own)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("따로 만든 인덱스", r.stderr)
+        self.assertNotIn("take-out", r.stderr)
+
     def test_a_staged_file_that_is_gone_from_the_folder_is_kept(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
         self.only_look_for_secret()

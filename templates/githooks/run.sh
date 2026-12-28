@@ -79,6 +79,8 @@ at_remote() {
 # git 의 비교 명령이 내는 것 가운데 새로 넣거나 고친 비밀 파일의 이름만 낸다.
 secrets() {
   [ -s "$names" ] || return 1
+  # 셸은 NUL 을 말없이 버려, 망가진 이름을 멀쩡한 이름으로 읽는다.
+  tr -d '\000' <"$names" | cmp -s - "$names" || return 1
   set -- "$@" --no-renames --no-abbrev --diff-filter=d "$shape" --
   count=$#
   # 마지막 줄에 줄바꿈이 없으면 read 는 읽고도 실패라고 한다. 편집기가 줄 끝에 붙인 CR 은 이름이 아니다.
@@ -135,13 +137,13 @@ quoted() {
   printf '%s\n' "$1" | sed -e "s/'/'\\\\''/g" -e "s/^/'/" -e "s/\$/'/"
 }
 
-# $1 의 파일들을 빼는 명령 한 줄. $2 브랜치와 $3 커밋이 있으면 그 커밋에서도 뺀다. 붙여 넣을 때는 상태가 달라졌을 수 있어, 판단은 모두 아래의 take-out 이 그때 한다.
+# $1 의 파일들을 빼는 명령 한 줄. $2 는 어디서 빼는가: staged 는 git add 해 둔 것, commit 은 마지막 커밋도. 붙여 넣을 때는 상태가 달라졌을 수 있어, 판단은 모두 아래의 take-out 이 그때 한다.
 take_out() {
   if printf '%s\n' "$1" | grep '^"' >/dev/null; then
     echo "  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)"
     return
   fi
-  printf '  sh "$(git rev-parse --show-toplevel)/.githooks/run.sh" take-out %s %s' "$(quoted "${2:-}")" "$(quoted "${3:-}")"
+  printf '  sh "$(git rev-parse --show-toplevel)/.githooks/run.sh" take-out %s %s %s' "$2" "$(quoted "$(git symbolic-ref -q HEAD || echo HEAD)")" "$(quoted "$(git rev-parse -q --verify HEAD)")"
   printf '%s\n' "$1" | sort -u | while IFS= read -r name; do printf ' %s' "$(quoted "$name")"; done
   echo
 }
@@ -153,18 +155,25 @@ not_taken() {
 
 # take_out 이 안내한 명령. 사람이 붙여 넣는다.
 if [ "$stage" = take-out ]; then
-  branch="$2" commit="$3"
-  shift 3
+  from_commit=""
+  [ "$2" != commit ] || from_commit=HEAD
+  branch="$3" commit="$4"
+  shift 4
   now="$(git symbolic-ref -q HEAD || echo HEAD)"
-  if [ -n "$commit" ] && { [ "$now" != "$branch" ] || [ "$(git rev-parse HEAD)" != "$commit" ]; }; then
-    not_taken "그 사이 브랜치나 커밋이 바뀌었다. 다시 올려서 새로 나온 명령을 쓴다"
+  if [ "$now" != "$branch" ] || [ "$(git rev-parse -q --verify HEAD)" != "$commit" ]; then
+    not_taken "그 사이 브랜치나 커밋이 바뀌었다. 다시 커밋하거나 올려서 새로 나온 명령을 쓴다"
   fi
   gitdir="$(git rev-parse --absolute-git-dir)" || exit 1
+  # 끝날 때까지 다른 git add 가 섞이지 않게 git 의 잠금을 쥔다. 잠그지 못하면 커밋도 고치지 않는다.
+  real="$gitdir/index" work="$gitdir/bcode-take-out.$$"
+  (set -C && : >"$real.lock") 2>/dev/null || not_taken "다른 git 이 이 레포를 고치고 있다. 끝나면 다시 붙여 넣는다. 도는 것이 없으면 $real.lock 을 지운다"
+  trap 'rm -f "$real.lock" "$work".*' EXIT
+  trap 'exit 1' HUP INT TERM
   # 폴더에 있는 파일은 건드리지 않는다. git 에만 있는 내용은 먼저 사본을 둔다.
   umask 077
   kept="" seen=""
   for name in "$@"; do
-    for from in ${commit:+HEAD} ""; do
+    for from in $from_commit ""; do
       id="$(git rev-parse -q --verify "$from:$name")"
       case $? in 0) ;; 1) continue ;; *) not_taken "git 이 $name 을 읽지 못했다" ;; esac
       case "$seen" in *"|$id $name|"*) continue ;; esac
@@ -178,18 +187,16 @@ if [ "$stage" = take-out ]; then
   count=$#
   for name in "$@"; do set -- "$@" ":(top,literal)$name"; done
   shift "$count"
-  if [ -n "$commit" ]; then
+  cp -p "$real" "$work.index" && GIT_INDEX_FILE="$work.index" git rm -q -f --cached --ignore-unmatch -- "$@" || not_taken "git add 해 둔 것에서 빼지 못했다"
+  if [ -n "$from_commit" ]; then
     # git add 해 둔 다른 것이 섞이지 않게, 따로 만든 인덱스에서 이 커밋만 고친다.
-    index="$gitdir/bcode-amend.$$"
-    trap 'rm -f "$index" "$index.lock"' EXIT
-    trap 'exit 1' HUP INT TERM
     (
-      export GIT_INDEX_FILE="$index"
+      export GIT_INDEX_FILE="$work.commit"
       git read-tree HEAD && git rm -q --cached -- "$@" && git commit -q --amend --no-edit --allow-empty
     ) || not_taken "커밋을 고치지 못했다"
   fi
-  git rm -q -f --cached --ignore-unmatch -- "$@" || { echo "bcode: git add 해 둔 것에서 빼지 못했다. 도는 git 이 있으면 끝난 뒤에 다시 커밋하거나 올려서 나온 명령을 쓴다." >&2; exit 1; }
-  echo "뺐다. 폴더에 있는 파일은 그대로다. 다시 $([ -n "$commit" ] && echo 올린다 || echo 커밋한다)."
+  mv -f "$work.index" "$real" || { echo "bcode: git add 해 둔 것에서 빼지 못했다. 다시 커밋하면 새 명령이 나온다." >&2; exit 1; }
+  echo "뺐다. 폴더에 있는 파일은 그대로다. 다시 $([ -n "$from_commit" ] && echo 올린다 || echo 커밋한다)."
   [ -z "$kept" ] || echo "폴더에 없거나 폴더의 것과 다른 내용의 사본을 $kept 에 두었다. 쓸 일이 없으면 지운다."
   exit 0
 fi
@@ -221,8 +228,13 @@ if [ "$stage" = pre-commit ]; then
     # grep 은 없으면 1, 고장 나면 2 이상이다.
     found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")" || [ $? -eq 1 ] || cannot_look
   done
-  stop_if_secret "$found" "커밋에서 빼려면 아래를 그대로 붙여 넣고 다시 커밋한다. 폴더에 있는 파일은 그대로 남는다.
-$(take_out "$found")"
+  way="커밋에서 빼려면 아래를 그대로 붙여 넣고 다시 커밋한다. 폴더에 있는 파일은 그대로 남는다.
+$(take_out "$found" staged)"
+  # git 이 스스로 만드는 인덱스는 .git 안에 있다. 다른 곳의 것이면 명령을 붙여 넣는 터미널은 그것을 모른다.
+  if [ -n "${GIT_INDEX_FILE:-}" ] && [ "$(cd "$(dirname "$GIT_INDEX_FILE")" && pwd -P)" != "$(cd "$(git rev-parse --git-dir)" && pwd -P)" ]; then
+    way="따로 만든 인덱스($GIT_INDEX_FILE)로 하는 커밋이다. 그 인덱스에서 이 파일을 빼고 다시 커밋한다."
+  fi
+  stop_if_secret "$found" "$way"
 fi
 
 # 원격의 커밋 가운데 이 컴퓨터에 없는 것이 있으면, 이미 올라간 것인지 알 수 없다. 한 번만 받는다. 브랜치와 태그는 바꾸지 않는다. PR 의 기록은 수천 개일 수 있어 받지 않는다.
@@ -276,7 +288,7 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     last="$(git rev-parse HEAD | cut -c 1-10)"
     if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v -e "^$last [^\"]" >/dev/null; then
       way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 폴더에 있는 파일과 git add 해 둔 다른 변경은 그대로 남고 올라가지 않는다.
-$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')" "$current" "$sha")"
+$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')" commit)"
     else
       way="$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 위에 적힌 커밋을 고쳐야 한다. 익숙하지 않으면 여기서 멈추고 Claude 에게 이 화면을 보여 준다. 직접 하려면 git rebase -i 로 그 커밋에서 git rm --cached <파일> 을 한다. 태그는 지우고 고친 커밋에 다시 붙인다."
     fi
