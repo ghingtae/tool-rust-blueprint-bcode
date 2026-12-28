@@ -87,6 +87,13 @@ nav:
       - 도구 안내: harness/index.md
       - 규칙 목록: harness/rules.md
       - 레포 이름과 워크플로: harness/conventions.md
+  - bcode 의 코드:
+      - 폴더 구조: structure.md
+      - 구조 검사: domains/structure.md
+      - 보호: domains/guard.md
+      - 문서: domains/docs.md
+      - 새 레포 만들기: domains/scaffold.md
+      - 새 버전 알림: domains/update.md
   - 고치는 방법: contributing.md
 
 validation:

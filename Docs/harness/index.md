@@ -1,6 +1,6 @@
 # 규칙을 지키게 하는 도구
 
-팀의 모든 서비스가 같은 클린 아키텍처를 쓰게 하는 Claude Code 플러그인 bcode 이다. 설치는 [bcode 설치와 사용](install.md)에 있다. 구조를 어긴 코드는 AI가 파일을 저장하는 순간 검사기가 알려 주고, CI에서 머지를 막는다. 근거와 설계는 개발 방법론 [1편(클린 아키텍처)](../methodology/01-clean-architecture.md)과 [5편(AI 하네스)](../methodology/05-ai-harness.md)에 있다.
+팀의 모든 서비스가 같은 클린 아키텍처를 쓰게 하는 Claude Code 플러그인 bcode 이다. 설치는 [bcode 설치와 사용](install.md)에 있다. 구조를 어긴 코드는 AI가 파일을 저장하는 순간 검사기가 알려 주고, 커밋과 빌드, PR에서 다시 막는다. 근거와 설계는 개발 방법론 [1편(클린 아키텍처)](../methodology/01-clean-architecture.md)과 [5편(AI 하네스)](../methodology/05-ai-harness.md)에 있다.
 
 ## 들어 있는 것
 
@@ -10,13 +10,15 @@
 | `bin/bcode` | 구조 검사기, 훅, 문서 만들기, 새 서비스 시작을 모두 하는 실행 파일. 소스는 `crates/` 에 있고 배포할 때 만들어 넣는다. TypeScript 는 Node.js 와 `typescript` 패키지로 읽는다 |
 | `hooks/hooks.json` | 언제 무엇을 부를지 적은 훅 목록. 비밀 파일과 생성 코드 수정 차단, 파일 저장과 셸 명령 뒤 구조 검사, 세션 시작 안내 |
 | `libraries/` | 구조를 어기면 빌드가 실패하게 하는 라이브러리. Vite, npm, Rust, Swift, Gradle, pytest 용이 있고 모두 `bin/` 의 실행 파일을 부른다 |
-| `agents/` | 읽기 전용 탐색 에이전트(`explorer`)와 구조 검토 에이전트(`arch-reviewer`) |
+| `agents/` | 읽기 전용 탐색 에이전트(`explorer`)와 구조 검토 에이전트(`arch-reviewer`), Codex 가 돌지 못할 때의 독립 리뷰어(`reviewer`) |
 | `scripts/git_hooks.sh`, `templates/githooks/` | 커밋·푸시 전 검사(pre-commit, pre-push)를 만들고 켠다 |
 | `skills/` | 판단이 필요한 절차. 진입점은 `mode` |
 | `scripts/evidence.sh` | 실행해서 확인한 것과 통과한 리뷰를 커밋의 내용에 묶어 남기고, 기록이 있을 때만 PR 을 합친다. 이것을 거치지 않고 합치려 하면 훅이 사람에게 묻는다 |
-| `templates/` | 새 서비스 설정 파일의 원본 |
+| `templates/` | 서비스 레포에 넣는 설정 파일과 배포 워크플로의 원본 |
 | `.github/workflows/arch.yml` | 서비스 레포가 부르는 재사용 CI 워크플로 |
-| `tests/` | 언어별 위반 사례와 검사기, 훅 테스트 |
+| `tests/` | 언어별 위반 사례와 검사기, 훅, 문서의 테스트 |
+
+소스의 폴더는 [bcode 의 폴더 구조](../structure.md)에, 업무 단위마다 하는 일과 규칙은 거기서 이어지는 문서에 있다. 이 레포도 자기 검사를 받으므로 문서가 코드와 달라지면 커밋이 막힌다.
 
 ## 검사하는 규칙
 

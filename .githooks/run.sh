@@ -1,6 +1,6 @@
 #!/bin/sh
 # bcode 가 만든 파일이다. 레포마다 다른 명령은 commands.sh 에 적는다.
-#   pre-commit: 비밀 파일 검사, 구조 검사, 린트, 테스트
+#   pre-commit: 비밀 파일 검사, 구조와 문서 검사, 린트, 테스트
 #   pre-push:   위의 것과 빌드
 # 손으로 돌려 볼 때: sh .githooks/run.sh pre-push
 stage="$1"

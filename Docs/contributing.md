@@ -8,7 +8,7 @@
 2. 고치고 **Commit changes**를 누릅니다.
 3. 원본 레포에 쓰기 권한이 있으면 몇 분 뒤 사이트에 반영됩니다. 권한이 없어 수정 제안(Pull Request)을 보냈다면, 관리자가 병합한 뒤에 반영됩니다.
 
-규칙 목록 페이지는 `rules/rules.toml`에서 자동으로 만들어집니다. 규칙을 바꾸려면 그 파일을 고치고, 그 규칙이 막는 위반 사례를 `tests/fixtures/`에 함께 넣습니다.
+폴더 구조 페이지(`Docs/structure.md`)는 `bin/bcode docs write` 가 소스에서 만듭니다. 손으로 고치지 않습니다. 규칙 목록 페이지는 `rules/rules.toml`에서 자동으로 만들어집니다. 규칙을 바꾸려면 그 파일을 고치고, 그 규칙이 막는 위반 사례를 `tests/fixtures/`에 함께 넣습니다.
 
 공개 레포 `blueprint-book`은 직접 고치지 않습니다. 다음 동기화 때 원본으로 덮어씁니다.
 
@@ -57,5 +57,7 @@ mkdocs serve
     git fetch origin --tags && \
     git push --no-follow-tags origin 'v<버전>^{}:refs/heads/stable'
     ```
+
+6. GitHub 레포 첫 화면의 설명(About)과 공개 범위가 지금과 맞는지 봅니다. 이 글은 레포 밖에 있어 검사가 보지 못합니다.
 
 문제가 있는 버전을 내보냈다면 `stable` 을 옛 커밋으로 되돌리지 않습니다. 고친 코드를 더 높은 버전으로 내보냅니다.
