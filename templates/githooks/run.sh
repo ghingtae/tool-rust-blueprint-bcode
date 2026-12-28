@@ -203,11 +203,12 @@ if [ "$stage" = take-out ]; then
       NR == 1 { print "tree " tree; next }
       /^gpgsig/ { signature = 1; next }
       signature && /^ / { next }
-      { signature = 0; print }' "$work.head" >"$work.new" && tail -c "+$(($(wc -c <"$work.head") + 1))" "$work.old" >>"$work.new" && new="$(git hash-object -t commit -w "$work.new")" &&
+      { signature = 0; print }' "$work.head" >"$work.new" && size="$(wc -c <"$work.head")" && [ "$size" -gt 0 ] && tail -c "+$((size + 1))" "$work.old" >>"$work.new" && new="$(git hash-object -t commit -w "$work.new")" &&
       # 커밋과 인덱스를 다 바꿀 때까지 멈추라는 신호를 받지 않는다.
       trap '' HUP INT TERM && git update-ref -m "bcode: 비밀 파일을 뺀다" "$branch" "$new" "$commit" || not_taken "커밋을 고치지 못했다"
   fi
-  if ! mv -f "$work.index" "$real"; then
+  # 같은 커밋에서 새 브랜치를 만드는 것(git switch -c)은 잠가도 막히지 않는다.
+  if [ "$(git symbolic-ref -q HEAD || echo HEAD)" != "$branch" ] || ! mv -f "$work.index" "$real"; then
     [ -z "$new" ] || git update-ref -m "bcode: 되돌린다" "$branch" "$commit" "$new" || { echo "bcode: 커밋은 고쳤지만 git add 해 둔 것에서 빼지 못했다. git status 로 확인한다. 고치기 전의 커밋은 $commit 이다." >&2; exit 1; }
     not_taken "git add 해 둔 것에서 빼지 못했다"
   fi
@@ -252,7 +253,7 @@ $(take_out "$found" staged "$current" "$head")"
     index | index.lock) ;;
     # 파일을 지정한 커밋은 폴더의 것을 다시 담는다. 빼고 같은 명령을 다시 쓰면 또 들어간다.
     next-index-*) way="$way
-다시 커밋할 때는 파일이나 폴더를 지정하지 않는다. 넣을 것만 git add 하고 git commit 만 쓴다." ;;
+다시 커밋할 때는 파일이나 폴더를 지정하지 않는다. 넣을 것만 git add 하고 git commit 만 쓴다. 이번에 넣지 않을 것이 이미 git add 되어 있으면 git restore --staged <파일> 로 먼저 뺀다(폴더의 파일은 그대로다)." ;;
     *) way="$own" ;;
   esac
   if [ -n "${GIT_INDEX_FILE:-}" ] && [ "$(cd "$(dirname "$GIT_INDEX_FILE")" && pwd -P)" != "$(cd "$(git rev-parse --git-dir)" && pwd -P)" ]; then

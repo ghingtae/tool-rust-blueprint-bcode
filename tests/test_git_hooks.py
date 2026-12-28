@@ -787,6 +787,29 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(1, len(shown), r.stderr)
         self.assertIn(looked, shown[0])
 
+    def test_a_branch_made_meanwhile_keeps_its_files(self):
+        for detached in (False, True):
+            with self.subTest(detached=detached):
+                self.setUp()
+                self.commit_a_secret()
+                if detached:
+                    self.git("switch", "-q", "--detach")
+                before = self.git("rev-parse", "HEAD").stdout
+                r = self.run_in("git", "push", "-q", "origin", "HEAD:refs/heads/main")
+                shown = [line for line in r.stderr.splitlines() if line.startswith("  sh ")][0]
+                path = self.stand_in("git", '[ "$1" != update-ref ] || [ -f ../made ] || { touch ../made; REAL switch -q -c next; }\nexec REAL "$@"\n')
+                self.assertEqual(1, self.run_in("sh", "-c", shown, **path).returncode)
+                self.assertEqual("refs/heads/next\n", self.git("symbolic-ref", "HEAD").stdout)
+                self.assertEqual([before] * 2, [self.git("rev-parse", name).stdout for name in ("main", "next")])
+                self.assertEqual("", self.git("diff", "--cached", "--name-only").stdout)
+
+    def test_a_broken_tool_does_not_spoil_the_message(self):
+        self.commit_a_secret()
+        shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
+        before = self.git("rev-parse", "HEAD").stdout
+        self.assertEqual(1, self.run_in("sh", "-c", shown, **self.stand_in("wc", "exit 1\n")).returncode)
+        self.assertEqual(before, self.git("rev-parse", "HEAD").stdout)
+
     def test_a_stop_signal_does_not_leave_it_half_done(self):
         self.commit_a_secret()
         shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
