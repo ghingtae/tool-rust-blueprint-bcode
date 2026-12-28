@@ -270,7 +270,7 @@ claude plugin update bcode@blueprint
 
 첫 줄을 빼면 새 버전이 있어도 "이미 최신"이라고 나옵니다. 둘째 줄은 컴퓨터에 받아 둔 목록만 보기 때문입니다.
 
-**v0.2.2 까지 설치한 컴퓨터는 한 번만 바꿉니다.** 예전 안내는 `#v0.2.2` 처럼 태그로 등록하거나 `#` 없이 등록했습니다. 태그는 새 버전으로 넘어가지 않고, `#` 이 없으면 배포 전의 `main` 을 받습니다.
+**v0.2.2 까지 설치한 컴퓨터는 한 번만 바꿉니다.** 예전 안내는 `#v0.2.2` 처럼 태그로 등록하거나 `#` 없이 등록했습니다. 태그는 새 버전으로 넘어가지 않고, `#` 이 없으면 배포 전의 코드(기본 브랜치)를 받습니다.
 
 1. 등록을 확인합니다. `claude plugin marketplace list --json` 에서 `blueprint` 의 `ref` 를 봅니다. `stable` 이면 3번과 4번을 건너뜁니다. 아니면 `claude plugin list` 에서 bcode 의 `Scope` 를 적어 둡니다.
 2. 서비스 레포의 `.claude/settings.json` 에 `blueprint` 가 있으면 `ref` 를 `stable` 로 바꾸고 `source` 옆에 `"autoUpdate": true` 를 더합니다. 레포마다 한 번이고, 사람이 고쳐 커밋합니다.

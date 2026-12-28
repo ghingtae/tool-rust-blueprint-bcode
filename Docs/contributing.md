@@ -4,9 +4,9 @@
 
 ## 바로 고치기
 
-1. [원본의 `Docs/` 폴더](https://github.com/ghingtae/tool-rust-blueprint-bcode/tree/main/Docs)에서 고칠 파일을 열고 연필 버튼을 누릅니다. 권한이 없으면 GitHub 가 내 계정으로 복사본(fork)을 만들고 수정 제안(Pull Request)을 보내게 해 줍니다.
+1. [원본의 `Docs/` 폴더](https://github.com/ghingtae/tool-rust-blueprint-bcode/tree/develop/Docs)에서 고칠 파일을 열고 연필 버튼을 누릅니다. 권한이 없으면 GitHub 가 내 계정으로 복사본(fork)을 만들고 수정 제안(Pull Request)을 보내게 해 줍니다.
 2. 고치고 **Commit changes**를 누릅니다.
-3. 원본에 병합되면 웹 레포에서 글을 가져옵니다. 웹을 배포하면 사이트에 나옵니다.
+3. 원본의 `develop`에 병합되면 웹 레포에서 글을 가져옵니다. 웹을 배포하면 사이트에 나옵니다.
 
     ```bash
     npm run content -- <원본 레포 경로>
@@ -34,13 +34,17 @@ npm run dev
 
 화면에 나온 주소를 브라우저에서 엽니다.
 
+## 브랜치
+
+작업은 `develop` 에서 `feature/<이름>` 을 따서 하고 `develop` 으로 PR 을 엽니다. `develop` 이 GitHub 의 기본 브랜치입니다. `main` 에는 내보낼 코드만 들어갑니다. `stable` 은 사람들이 설치하는 버전이고, 아래 순서로만 옮깁니다. 급한 수정만 `main` 에서 `hotfix/<이름>` 을 따고, `main` 에 합친 뒤 `develop` 에도 합칩니다.
+
 ## bcode 새 버전 내보내기
 
 `stable` 브랜치에 올라간 버전은 자동 업데이트를 켠 모든 사람에게 저절로 갑니다. 그래서 다음을 마친 뒤에만 올립니다.
 
-1. PR 에서 버전을 올립니다. `.claude-plugin/plugin.json` 의 `version`, `Cargo.toml` 과 `libraries/rust/Cargo.toml` 과 `package.json` 과 `pyproject.toml` 과 `libraries/gradle/bcode.gradle` 의 `version`, `templates/arch.yml`, `Docs/harness/install.md`, 1편의 CI 예제에 적힌 태그입니다.
-2. 독립 리뷰와 푸시 전 검사(`.githooks/pre-push`)를 통과하면 `main` 에 병합합니다. 푸시 전 검사에는 Python 3.12 가 필요합니다. 없으면 `uv python install 3.12` 로 설치합니다. Swift 와 Gradle 이 없는 컴퓨터에서는 그 라이브러리의 테스트를 건너뜁니다. 라이브러리를 고쳤으면 둘 다 있는 컴퓨터에서 돌립니다.
-3. 병합 커밋에 소스 태그를 붙여 올립니다. GitHub 가 여섯 장비용 실행 파일을 만들고, 소스와 맞는지 확인한 뒤 배포 태그 `v<버전>` 과 Release 를 냅니다. 이때까지는 아무에게도 가지 않습니다.
+1. `develop` 에서 `release/<버전>` 브랜치를 따고, 버전이 아직 옛 것이면 올립니다. `.claude-plugin/plugin.json` 의 `version`, `Cargo.toml` 과 `libraries/rust/Cargo.toml` 과 `package.json` 과 `pyproject.toml` 과 `libraries/gradle/bcode.gradle` 의 `version`, `templates/arch.yml`, `Docs/harness/install.md`, 1편의 CI 예제에 적힌 태그입니다.
+2. 독립 리뷰와 푸시 전 검사(`.githooks/pre-push`)를 통과하면 이 브랜치를 PR 로 `main` 에 병합합니다. 브랜치에 커밋을 더했으면 `develop` 에도 병합합니다. 푸시 전 검사에는 Python 3.12 가 필요합니다. 없으면 `uv python install 3.12` 로 설치합니다. Swift 와 Gradle 이 없는 컴퓨터에서는 그 라이브러리의 테스트를 건너뜁니다. 라이브러리를 고쳤으면 둘 다 있는 컴퓨터에서 돌립니다.
+3. `main` 의 병합 커밋에 소스 태그를 붙여 올립니다. GitHub 가 여섯 장비용 실행 파일을 만들고, 소스와 맞는지 확인한 뒤 배포 태그 `v<버전>` 과 Release 를 냅니다. 이때까지는 아무에게도 가지 않습니다.
 
     ```bash
     git fetch origin --tags && \
