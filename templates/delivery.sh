@@ -14,9 +14,8 @@ CDPATH= cd -- "$(dirname "$0")" || exit 1
 top="$(git rev-parse --show-toplevel)" && cd "$top" || exit 1
 # 이 컴퓨터에서만 다른 커밋으로 바꿔 보게 한 것(git replace)을 따르지 않는다.
 export GIT_NO_REPLACE_OBJECTS=1
-
-# 한 레포에서 여러 제품을 따로 내보낼 때만 적는다. 예: web/ 이면 태그가 web/v1.2.3 과 delivered/web/v1.2.3 이 된다.
-product=""
+# 견줄 자리의 이름을 적힌 그대로 읽는다. 대소문자를 가리지 않게 해 두면 docs/ 의 코드까지 문서로 본다.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 # 버전은 한 곳에만 적고 여기서 읽는다.
 read_version() {
@@ -144,7 +143,7 @@ set -- . ':(exclude)Docs' ':(exclude)README.md' ':(exclude)CLAUDE.md' ':(exclude
 commit="$(git rev-parse -q --verify HEAD)" || commit=""
 version="$(one_version)" || stop "버전을 읽지 못했다"
 printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && [ "$(printf '%s\n' "$version" | wc -l)" -eq 1 ] || stop "버전이 1.2.3 꼴 하나가 아니다: $version"
-tag="delivered/${product}v$version"
+tag="delivered/v$version"
 
 case "$action" in
   version) echo "$version" ;;
@@ -163,7 +162,7 @@ case "$action" in
     ;;
   claim)
     [ -n "$commit" ] || stop "아직 커밋이 없다. 커밋하고 다시 한다"
-    if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$GITHUB_REF_NAME" != "${product}v$version" ]; then
+    if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
       stop "태그는 $GITHUB_REF_NAME 인데 코드의 버전은 $version 이다"
     fi
     look_up

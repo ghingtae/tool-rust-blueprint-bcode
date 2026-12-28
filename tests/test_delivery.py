@@ -172,15 +172,14 @@ class Delivery(unittest.TestCase):
         self.assert_ok(r)
         self.assertEqual("1.40.0\n", r.stdout)
 
-    def test_products_have_their_own_tags(self):
-        script = self.repo / "scripts/delivery.sh"
-        text = script.read_text(encoding="utf-8")
-        for product in ("web/", "api/"):
-            script.write_text(text.replace('product=""', f'product="{product}"'), encoding="utf-8")
-            self.commit("a.txt", product)
-            self.assert_ok(self.run_it("claim", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME=f"{product}v1.40.0"))
-            self.assert_stopped(self.run_it("claim", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1.40.0"), "태그는")
-        self.assertEqual("delivered/api/v1.40.0\ndelivered/web/v1.40.0\n", self.git("tag", cwd=self.home / "remote.git"))
+    def test_code_in_a_folder_named_like_the_documents_is_compared(self):
+        (self.repo / "Docs").rmdir()
+        (self.repo / "docs/src").mkdir(parents=True)
+        self.commit("docs/src/app.js", "before")
+        self.assert_ok(self.run_it("claim"))
+        self.commit("docs/src/app.js", "after")
+        for action in ("check", "claim"):
+            self.assert_stopped(self.run_it(action, GIT_ICASE_PATHSPECS="1"), "이미 다른 코드로")
 
     def test_two_folders_that_differ_only_by_git_are_not_the_same(self):
         self.git("init", "-q", "--bare", str(self.home / "two.git"))
