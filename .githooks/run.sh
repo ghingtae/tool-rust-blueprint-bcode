@@ -2,9 +2,11 @@
 # bcode 가 만든 파일이다. 레포마다 다른 명령은 commands.sh 에 적는다.
 #   pre-commit: 비밀 파일 검사, 구조와 문서 검사, 린트, 테스트
 #   pre-push:   위의 것과 빌드
-# 손으로 돌려 볼 때: sh .githooks/run.sh pre-push
+# 손으로 돌려 볼 때: sh .githooks/run.sh pre-push (올릴 커밋을 몰라 비밀 파일은 보지 않는다)
 #   take-out:   비밀 파일을 git 에서 뺀다. 막혔을 때 화면에 나온 명령이 부른다
 stage="$1"
+# CDPATH 가 있으면 cd 가 옮겨 간 곳을 출력해 $( ) 로 받는 경로가 두 줄이 된다.
+unset CDPATH
 
 # 소스 루트에서 위로 올라가며 $2 가 있는 폴더를 찾아 나머지 명령을 거기서 돌린다. commands.sh 가 부른다.
 in_project() {
@@ -286,6 +288,10 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
   asked="" received="" address="$3"
   # amend 는 지금 브랜치만 옮긴다. 함께 올리는 태그와 다른 브랜치는 옛 커밋에 남는다.
   current="$(git symbolic-ref -q HEAD || echo HEAD)"
+  # Git LFS 처럼 레포에서 pre-push 에 더한 명령이 올릴 것을 먼저 읽으면 여기에는 아무것도 오지 않는다. 지금 브랜치를 올린다고 보고 검사한다.
+  if [ -z "$refs" ] && grep -Eqv '^(#.*|exec sh "\$\(dirname "\$0"\)/run\.sh" pre-push "\$@")?.?$' .githooks/pre-push; then
+    refs="$(git rev-parse HEAD) $current $current" || cannot_look
+  fi
   stays="$(printf '%s\n' "$refs" | while read -r sha ref from; do
     case "$sha" in (*[!0]*) ;; (*) continue ;; esac
     [ "$from" = HEAD ] || [ "$from" = "$current" ] || echo "$ref"

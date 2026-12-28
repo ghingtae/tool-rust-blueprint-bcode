@@ -55,6 +55,6 @@ sh scripts/git_hooks.sh on .                      # 커밋·푸시 전 검사를
 sh .githooks/run.sh pre-push                      # 구조, 문서, 린트, 테스트, 빌드
 ```
 
-문서는 `Docs/` 에서 고칩니다. 책을 보여 주는 웹은 레포 `ghingtae/frontend-react-blueprint-book` 이고, 거기서 글을 가져와 배포해야 사이트에 나옵니다. 문서를 고치고 새 버전을 내보내는 방법은 [고치는 방법](Docs/contributing.md)에 있습니다.
+문서는 `Docs/` 에서 고칩니다. 책을 보여 주는 웹은 레포 `ghingtae/frontend-react-blueprint-book` 입니다. 글이 `main` 에 올라가고 그 버전의 배포가 끝나면 사이트에 저절로 공개됩니다. 문서를 고치고 새 버전을 내보내는 방법은 [고치는 방법](Docs/contributing.md)에 있습니다.
 
 라이선스는 MIT 입니다.

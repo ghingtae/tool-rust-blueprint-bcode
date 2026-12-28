@@ -175,6 +175,18 @@ class Delivery(unittest.TestCase):
                 self.assert_ok(self.run_it("check"))
                 self.assert_ok(self.run_it("claim"))
 
+    def test_a_document_folder_that_holds_source_is_code(self):
+        for folder, path in (("Design", "Design/src"), ("Docs", "./Docs"), ("Design", "scripts/../Design/src"), ("Design", "design/src"), ("Design", None)):
+            with self.subTest(folder=folder, path=path):
+                self.setUp()
+                root = f'[[root]]\npath = "{path}"\nlang = "python"\n' if path else 'root = [{ path = "Design/src", lang = "python" }]\n'
+                (self.repo / "archcheck.toml").write_text('contexts = ["theme"]\n' + root)
+                (self.repo / folder).mkdir(exist_ok=True)
+                self.commit(f"{folder}/theme.js", "red")
+                self.assert_ok(self.run_it("claim"))
+                self.commit(f"{folder}/theme.js", "blue")
+                self.assert_stopped(self.run_it("check"), "버전을 올리고")
+
     def test_only_a_plain_version_is_taken(self):
         for version in ("1.040.0", "01.40.0", "1.40", "v1.40.0", "1.40.0-beta", "1.40.0\n1.41.0", ""):
             with self.subTest(version=version):

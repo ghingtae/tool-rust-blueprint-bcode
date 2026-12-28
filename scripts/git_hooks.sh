@@ -9,6 +9,8 @@
 #   git_hooks.sh notice      SessionStart 훅. 없거나 꺼져 있으면 알린다.
 #   git_hooks.sh structure   지금 폴더의 구조와 문서 검사. .githooks/run.sh 가 부른다.
 set -u
+# CDPATH 가 있으면 cd 가 옮겨 간 곳을 출력해 $( ) 로 받는 경로가 두 줄이 된다.
+unset CDPATH
 home="$(cd "$(dirname "$0")/.." && pwd)"
 nl='
 '
@@ -175,6 +177,11 @@ git_dir() {
   dir="$(git -C "$1" rev-parse "$2")" && [ -n "$dir" ] && (cd "$1" && cd "$dir" && pwd)
 }
 
+# 비밀 파일 검사가 없는 0.4.0 까지의 훅인가.
+outdated() {
+  ! grep -q 'secret_names\.txt' "$1/.githooks/run.sh"
+}
+
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
 can_switch_on() {
   scope="$(git -C "$1" config --show-scope core.hooksPath)"
@@ -269,12 +276,41 @@ keep_unsaved() {
   [ -z "$kept" ] || echo "커밋하지 않은 내용의 사본을 $old 에 두었다:$kept"
 }
 
+# 새로 만들 훅을 $hooks 에, 레포에서 고쳐 손대지 않을 훅을 $edited 에 둔다. Git LFS 처럼 commands.sh 로 옮길 수 없는 명령은 훅에 바로 넣는다.
+# 검사(run.sh)를 부르지 않게 고친 것은 그대로 두면 검사가 돌지 않는다. 사본을 두고 새로 만든다.
+keep_edited() {
+  hooks="" edited=""
+  for name in pre-commit pre-push pre-merge-commit; do
+    mine="$top/.githooks/$name"
+    if ours "$top" && [ -f "$mine" ] && [ ! -L "$mine" ]; then
+      # Windows 에서 받은 파일은 줄 끝에 CR 이 있다.
+      tr -d '\r' <"$mine" >"$new/mine" || die "쓰던 $name 을 읽지 못했다. 바꾼 것은 없다"
+      # pre-merge-commit 은 run.sh 에 pre-commit 을 시킨다.
+      stage="${name%pre-merge-commit}"
+      if cmp -s "$new/mine" "$new/$name"; then
+        :
+      elif grep -Eq "^[^#]*run\.sh[\"']? [\"']?${stage:-pre-commit}" "$new/mine"; then
+        edited="$edited $name"
+        echo "$name: 이 레포에서 고친 것이라 그대로 두었다."
+        continue
+      else
+        set_aside
+        cp -p "$mine" "$old/$name" || die "쓰던 $name 의 사본을 만들지 못했다. 바꾼 것은 없다"
+        echo "$name: 검사를 부르지 않아 새로 만들었다. 쓰던 것의 사본은 $old/$name 에 있다. 더 필요한 명령이 있으면 새 파일에 옮긴다."
+      fi
+    fi
+    hooks="$hooks $name"
+  done
+}
+
 # 바꾸다 멈추면 쓰던 훅으로 되돌린다. setup 이 끝날 때 늘 부른다.
 put_back() {
   if [ -n "$swapping" ]; then
     for name in $hook_files; do
       # 바꾸지 않은 파일은 그 사이 사용자가 고쳤을 수 있어 건드리지 않는다.
       case " $changing " in *" $name "*) ;; *) continue ;; esac
+      # 새 파일이 옮겨지지 않고 남아 있으면 바꾸지 못한 것이다.
+      [ ! -e "$new/$name" ] || [ ! -e "$top/.githooks/$name" ] || continue
       rm -rf "$top/.githooks/$name"
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
@@ -385,6 +421,7 @@ setup() {
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$new/$name" || die "$name 을 만들지 못했다. 바꾼 것은 없다"
   done
+  keep_edited
   printf '%s\n' "$list" >"$new/secret_names.txt" || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   chmod +x "$new/pre-commit" "$new/pre-push" "$new/pre-merge-commit" || die "실행 권한을 주지 못했다. 바꾼 것은 없다"
   made="secret_names.txt .gitattributes"
@@ -401,7 +438,7 @@ setup() {
     sh -n "$new/commands.sh" || die "명령을 셸이 읽지 못한다. --lint, --test, --build 를 본다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
-  keep_unsaved $made run.sh pre-commit pre-push pre-merge-commit
+  keep_unsaved $made run.sh $hooks
   mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
   for name in $hook_files; do
     [ -e "$top/.githooks/$name" ] || [ -L "$top/.githooks/$name" ] || continue
@@ -409,7 +446,8 @@ setup() {
   done
   # git add 는 사본에 하고 마지막에 바꿔 넣는다. 그 전에 멈추면 git add 해 둔 것이 그대로다.
   [ ! -f "$index" ] || cp -p "$index" "$new/index" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
-  changing="$moved $made run.sh pre-commit pre-push pre-merge-commit"
+  # 손댄 파일만 적는다. 아직 바꾸지 않은 파일은 그 사이 고쳤을 수 있어 되돌리지 않는다.
+  changing="$moved"
   # 인덱스를 따로 쓰는 git(GIT_INDEX_FILE)은 이 잠금에 막히지 않는다. 그 사이 브랜치가 바뀌었으면 앞에서 본 것이 맞지 않는다.
   now="$(checked_out)" && [ "$now" = "$started" ] || die "설치하는 사이 브랜치나 커밋이 바뀌었거나, 그대로인지 확인하지 못했다. 다시 한다. 바꾼 것은 없다"
   swapping=1
@@ -417,8 +455,20 @@ setup() {
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
     echo "옛 파일을 $old 로 옮겨 두었다:$moved"
   fi
-  for name in $made run.sh pre-commit pre-push pre-merge-commit; do
+  for name in $made run.sh $hooks; do
+    changing="$changing $name"
     mv -f "$new/$name" "$top/.githooks/$name" || die "$name 을 바꾸지 못했다. install 을 다시 돌린다"
+  done
+  # 손대지 않은 훅도 실행 권한은 있어야 돈다. 아직 git 에 없는 것만 새 파일처럼 넣고, 고치고 있는 내용은 git add 하지 않는다.
+  for name in $edited; do
+    chmod +x "$top/.githooks/$name" || die "$name 에 실행 권한을 주지 못했다"
+    tracked="$(git -C "$top" ls-files ".githooks/$name")" && empty="$(git -C "$top" diff-files --name-only --diff-filter=A -- ".githooks/$name")" || die "$name 을 git 이 아는지 확인하지 못했다"
+    if [ -z "$tracked" ] || [ -n "$empty" ]; then
+      hooks="$hooks $name"
+    else
+      # --chmod 는 폴더의 내용까지 넣는다. 있던 내용에 권한만 바꾼다.
+      staged="$(blob ":.githooks/$name")" && (cd "$top" && GIT_INDEX_FILE="$new/index" git update-index --cacheinfo "100755,$staged,.githooks/$name") || die "git add 를 하지 못했다"
+    fi
   done
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
   staged="run.sh $made"
@@ -430,11 +480,11 @@ setup() {
   (
     export GIT_INDEX_FILE="$new/index"
     # 바뀌어도 모른 척하라고 해 둔 파일은 git add 가 말없이 건너뛴다. 풀고 넣은 뒤 정말 들어갔는지 본다.
-    executable=".githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit"
+    executable="$([ -z "$hooks" ] || printf '.githooks/%s ' $hooks)"
     others="$(printf '.githooks/%s ' $staged)"
     cd "$top" && git ls-files -z -- $executable $others >"$new/marked" &&
       git update-index --no-assume-unchanged -z --stdin <"$new/marked" && git update-index --no-skip-worktree -z --stdin <"$new/marked" &&
-      git -c core.ignoreStat=false add --chmod=+x $executable && git -c core.ignoreStat=false add $others &&
+      { [ -z "$executable" ] || git -c core.ignoreStat=false add --chmod=+x $executable; } && git -c core.ignoreStat=false add $others &&
       git -c core.ignoreStat=false diff-files --quiet -- $executable $others
   ) || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
@@ -454,13 +504,14 @@ notice() {
   top="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -f "$top/archcheck.toml" ] || return 0
   if [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top" && runnable "$top"; then
-    # 0.4.0 까지의 훅에는 비밀 파일 검사가 없다.
-    grep -q 'secret_names\.txt' "$top/.githooks/run.sh" ||
+    ! outdated "$top" ||
       echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
     return 0
   fi
   [ -z "$(other_hooks "$top")" ] || return 0
-  if ours "$top"; then
+  if ours "$top" && outdated "$top"; then
+    echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있고, 옛 버전이라 켜도 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 알리고, 올려서 켜도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
+  elif ours "$top"; then
     echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있다. 사용자에게 알리고, 켜도 된다고 하면 다음을 실행한다: sh \"$home/scripts/git_hooks.sh\" on \"$top\""
   else
     echo "이 레포에는 커밋·푸시 전 검사가 없다. 사용자에게 한 번 알리고, 원하면 setup 스킬로 만든다."
