@@ -56,6 +56,7 @@ export GIT_NO_REPLACE_OBJECTS=1
 # 쓰지 않는 곳에서도 정하면 git 이 명령마다 경고를 낸다.
 [ -s "$(git rev-parse --git-path info/grafts)" ] && export GIT_GRAFT_FILE=/dev/null
 cr="$(printf '\r')"
+bom="$(printf '\357\273\277')"
 # git 이 이름만 내게 한다. 여기서 정하지 않으면 바깥의 같은 이름의 환경 변수가 들어온다.
 shape=--name-only
 
@@ -82,6 +83,9 @@ secrets() {
   # 마지막 줄에 줄바꿈이 없으면 read 는 읽고도 실패라고 한다. 편집기가 줄 끝에 붙인 CR 은 이름이 아니다.
   while IFS= read -r name || [ -n "$name" ]; do
     name="${name%"$cr"}"
+    name="${name#"$bom"}"
+    # 모르는 글자가 섞인 이름은 아무 파일도 잡지 못한다. 조용히 지나가지 않고 멈춘다.
+    case "$name" in *[!A-Za-z0-9_.*/-]*) return 1 ;; esac
     [ -z "$name" ] || set -- "$@" ":(top,icase,glob)$name"
   done <"$names"
   # 이름이 하나도 없으면 git 은 모든 파일을 낸다.
@@ -118,9 +122,16 @@ new_secrets() {
   esac
 }
 
+# $1 이유. 없으면 이름 목록이 망가진 것으로 본다.
 cannot_look() {
-  echo "bcode: 비밀 파일이 들어 있는지 확인하지 못했다. $names 가 없거나 비었으면 bcode 의 git_hooks.sh install 을 다시 돌려 만든다." >&2
+  echo "bcode: 비밀 파일이 들어 있는지 확인하지 못했다." >&2
+  echo "${1:-$names 가 없거나 망가졌을 수 있다. Claude 에게 '커밋 전 검사를 다시 설치해 줘'라고 말한다.}" >&2
   failed "비밀 파일 검사"
+}
+
+# 그대로 붙여 넣을 명령. 어느 폴더에서 해도 되게 :/ 로 적는다.
+take_out() {
+  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -- ':/&'|"
 }
 
 # $1 찾은 것, $2 빼는 법
@@ -133,6 +144,11 @@ stop_if_secret() {
   failed "비밀 파일 검사"
 }
 
+# git commit --amend 인가. git 은 훅에 알려 주지 않으므로 훅을 부른 git 의 명령을 본다. 볼 수 없는 컴퓨터(Windows 등)에서는 푸시할 때 잡는다.
+amending() {
+  ps -ww -o args= -p "$PPID" 2>/dev/null | grep -Eq ' --am(e|en|end)?( |$)'
+}
+
 if [ "$stage" = pre-commit ]; then
   # 커밋이 하나도 없으면 1, 알아보지 못하면 그보다 크다.
   base="$(git rev-parse -q --verify HEAD)"
@@ -141,27 +157,53 @@ if [ "$stage" = pre-commit ]; then
     1) base="$(git hash-object -t tree --stdin </dev/null)" || cannot_look ;;
     *) cannot_look ;;
   esac
+  parents=""
+  # 고쳐 쓰는 커밋은 마지막 커밋이 아니라 그 앞의 커밋과 견준다. 이력이 끊긴 커밋은 앞을 알 수 없어 그대로 둔다.
+  if amending && ! grep -qsx "$base" "$(git rev-parse --git-path shallow)"; then
+    parents="$(git rev-list --parents -n 1 HEAD)" || cannot_look
+    set -- $parents
+    shift
+    base="${1:-$(git hash-object -t tree --stdin </dev/null)}"
+    [ $# -eq 0 ] || shift
+    parents="$*"
+  fi
   found="$(secrets diff-index --cached --ita-invisible-in-index "$base")" || cannot_look
   # 병합하는 커밋이면 합치는 쪽에 이미 있던 파일은 뺀다. 저절로 하는 병합은 아직 MERGE_HEAD 가 없고 이름을 환경 변수로 준다.
-  for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null); do
+  for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null) $parents; do
     [ -n "$found" ] || break
     changed="$(secrets diff-index --cached --ita-invisible-in-index "$other")" || cannot_look
     # grep 은 없으면 1, 고장 나면 2 이상이다.
     found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")" || [ $? -eq 1 ] || cannot_look
   done
-  stop_if_secret "$found" "커밋에서 뺀다. 파일은 이 컴퓨터에 남는다: git rm --cached <파일>"
+  stop_if_secret "$found" "커밋에서 빼려면 아래를 그대로 붙여 넣고 다시 커밋한다. 파일은 이 컴퓨터에 남는다.
+$(take_out "$found")"
 fi
+
+# 원격의 커밋 가운데 이 컴퓨터에 없는 것이 있으면, 이미 올라간 것인지 알 수 없다. 한 번만 받는다. 브랜치와 태그는 바꾸지 않는다. PR 의 기록은 수천 개일 수 있어 받지 않는다.
+receive() {
+  [ -z "$received" ] || return 0
+  received=1
+  unseen="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' -e 'refs/pull/' -e 'refs/merge-requests/' | while read -r id name; do
+    git cat-file -e "$id" 2>/dev/null || echo "$name"
+  done)"
+  [ -n "$unseen" ] && at_remote "$address" fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head bcode-push-target: $unseen
+}
+
+# 원격의 브랜치와 태그에 아직 없는 커밋이면 그 이름을 낸다. PR 에만 있는 커밋은 검사받은 적이 없다.
+not_checked() {
+  printf '%s\n' "$checked" | git rev-list -n 1 --ignore-missing --stdin "$1"
+}
 
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
   # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽는다. 모르는 꼴은 ? 로 두어 막는다.
   refs="$(sed -e '/^$/d' -e 's/^.* \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\1 \2/' -e t -e 's/^/? /')" || cannot_look
-  asked=""
+  asked="" received="" address="$3"
   while read -r sha ref; do
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     if [ -z "$asked" ]; then
-      there="$(at_remote "$3" ls-remote bcode-push-target:)" || cannot_look
+      there="$(at_remote "$3" ls-remote bcode-push-target:)" || cannot_look "올릴 곳에 연결하지 못했다. 인터넷 연결과 로그인을 확인하고 다시 올린다."
       # git 에 바로 이어 주면 sed 의 실패가 사라진다.
       tips="$(printf '%s\n' "$there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p')" || cannot_look
       not_there="$(printf '%s\n' "$tips" | sed -n 's/^./^&/p')" || cannot_look
@@ -169,31 +211,43 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     fi
     found="$(new_secrets "$sha")" || cannot_look
     if [ -n "$found" ]; then
-      # 원격의 커밋 가운데 이 컴퓨터에 없는 것이 있으면, 이미 올라간 파일인지 알 수 없다. 받아서 다시 본다. 브랜치와 태그는 바꾸지 않는다. PR 의 기록은 수천 개일 수 있어 받지 않는다.
-      unseen="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' -e 'refs/pull/' -e 'refs/merge-requests/' | while read -r id name; do
-        git cat-file -e "$id" 2>/dev/null || echo "$name"
-      done)"
-      if [ -n "$unseen" ] && at_remote "$3" fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head bcode-push-target: $unseen; then
-        found="$(new_secrets "$sha")" || cannot_look
-      fi
+      receive && { found="$(new_secrets "$sha")" || cannot_look; }
     fi
     if [ -n "$found" ] && [ -s "$(git rev-parse --git-path shallow)" ]; then
       echo "bcode: 얕은 복제(--depth)라 원격에 이미 있는 기록인지 다 알 수 없다. 아래가 내가 넣은 것이 아니면 git fetch --unshallow 로 이력을 받고 다시 올린다." >&2
     fi
-    stop_if_secret "$found" "$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 마지막 커밋에서 넣었으면 그 브랜치에서 git rm --cached <파일> 뒤 git commit --amend 를 한다. 더 앞이면 git rebase -i 로 그 커밋을 고친다. 태그는 지우고 고친 커밋에 다시 붙인다."
+    [ -n "$found" ] || continue
+    last="$(git rev-parse HEAD | cut -c 1-10)"
+    if [ "$(git rev-parse "$sha^{}")" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v "^$last " >/dev/null; then
+      way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
+$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")
+  git commit --amend --no-edit --allow-empty"
+    else
+      way="$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 위에 적힌 커밋을 고쳐야 한다. 익숙하지 않으면 여기서 멈추고 Claude 에게 이 화면을 보여 준다. 직접 하려면 git rebase -i 로 그 커밋에서 git rm --cached <파일> 을 한다. 태그는 지우고 고친 커밋에 다시 붙인다."
+    fi
+    stop_if_secret "$found" "$way"
   done <<EOF || cannot_look
 $refs
 EOF
-  # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다.
+  # 폴더에만 있는 파일로 검사를 통과하면 깨진 커밋이 올라간다.
+  left="$(git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store')" || exit 1
+  # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다. 이 컴퓨터가 기억하는 origin/main 은 옛 주소의 것일 수 있어 원격이 방금 말한 것만 믿는다.
   fresh=0
   while read -r sha _; do
     case "$sha" in *[!0]*) ;; *) continue ;; esac
-    new="$(git rev-list -n 1 "$sha" --not --remotes="$2")" || cannot_look
+    checked="$(printf '%s\n' "$there" | sed -n -e 's|^\([0-9a-f]*\)[[:space:]]*refs/heads/.*|^\1|p' -e 's|^\([0-9a-f]*\)[[:space:]]*refs/tags/.*|^\1|p')" || cannot_look
+    new="$(not_checked "$sha")" || cannot_look
     [ -n "$new" ] || continue
-    # 원격에 태그로만 있는 커밋(배포 도구가 만든 것)과 주소로 하는 푸시는 원격에 물어야 안다. PR 에만 있는 커밋은 검사받은 적이 없다.
-    printf '%s\n' "$there" | grep -E "^$(git rev-parse "$sha^{commit}")[[:space:]]+refs/(heads|tags)/" >/dev/null && continue
+    same=1
+    [ "$(git rev-parse -q --verify "$sha^{tree}")" = "$(git rev-parse -q --verify "HEAD^{tree}")" ] || same=0
+    # 막기 전에, 원격에 이미 있는데 이 컴퓨터가 모르는 것은 아닌지 본다.
+    if [ "$same" = 0 ] || [ -n "$left" ]; then
+      receive
+      new="$(not_checked "$sha")" || cannot_look
+      [ -n "$new" ] || continue
+    fi
     fresh=1
-    if [ "$(git rev-parse -q --verify "$sha^{tree}")" != "$(git rev-parse -q --verify "HEAD^{tree}")" ]; then
+    if [ "$same" = 0 ]; then
       echo "bcode: 지금 꺼내 둔 커밋이 아닌 것을 올리려 해서 멈췄다. 검사는 지금 폴더에서 한다. 올릴 브랜치를 git switch 로 꺼내고, 하나씩 올린다." >&2
       exit 1
     fi
@@ -201,8 +255,6 @@ EOF
 $refs
 EOF
   [ "$fresh" = 0 ] && exit 0
-  # 폴더에만 있는 파일로 검사를 통과하면 깨진 커밋이 올라간다.
-  left="$(git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store')" || exit 1
   if [ -n "$left" ]; then
     echo "bcode: 커밋하지 않은 파일이 있어 멈췄다. 검사하는 것과 올라가는 것이 달라진다." >&2
     printf '%s\n' "$left" | head -n 10 >&2

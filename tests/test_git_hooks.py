@@ -404,6 +404,28 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(1, r.returncode, "규칙 파일이 없는 사본")
         self.assertEqual(before, {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()})
 
+    def test_a_folder_that_cannot_be_written_keeps_the_working_hooks(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        hooks = self.repo / ".githooks"
+        (hooks / "secret_names.txt").unlink()
+        (hooks / "run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\necho 옛 훅\n")
+        hooks.chmod(0o555)
+        try:
+            r = self.script("install", str(self.repo))
+        finally:
+            hooks.chmod(0o755)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("옛 훅", (hooks / "run.sh").read_text())
+        self.install()
+        self.assertEqual(0, self.commit().returncode)
+        self.assertEqual([], list(hooks.glob(".new*")))
+
+    def test_an_old_version_of_the_hooks_is_told(self):
+        self.install()
+        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+        (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
+        self.assertIn(" install ", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+
     def test_updating_old_hooks_keeps_a_file_that_had_the_name_of_the_list(self):
         self.install()
         run, names = self.repo / ".githooks/run.sh", self.repo / ".githooks/secret_names.txt"
@@ -530,15 +552,122 @@ class GitHooks(unittest.TestCase):
     def test_the_last_name_counts_without_a_newline_after_it(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
         names = self.repo / ".githooks/secret_names.txt"
-        for text in ("**/*.first\n**/*.secret", "**/*.first\r\n\r\n**/*.secret\r\n"):
+        for text in ("**/*.first\n**/*.secret", "**/*.first\r\n\r\n**/*.secret\r\n", "\ufeff**/*.secret\n**/*.first\n"):
             with self.subTest(text=text):
                 names.write_bytes(text.encode())
                 self.assert_stopped_by_secret(self.commit("a.secret"), "a.secret")
         self.git("rm", "-q", "-f", "a.secret")
-        names.write_bytes(b"\r\n")
-        r = self.commit("b.txt")
+        for bad in (b"\r\n", "**/*.한글\n**/*.b\n".encode(), "**/*.b\n".encode("utf-16")):
+            with self.subTest(bad=bad):
+                names.write_bytes(bad)
+                r = self.commit("b.txt")
+                self.assertEqual(1, r.returncode)
+                self.assertIn("확인하지 못했다", r.stderr)
+
+    def only_look_for_secret(self):
+        """시험하기 쉽게 *.secret 만 비밀 파일로 본다."""
+        (self.repo / ".githooks/secret_names.txt").write_text("**/*.secret\n")
+        self.without_hooks("commit", "-q", "-a", "-m", "목록")
+
+    def paste(self, stderr):
+        """화면에 나온 명령을 글자 그대로, 하위 폴더에서 붙여 넣는다."""
+        commands = [line for line in stderr.splitlines() if line.startswith("  git ")]
+        self.assertTrue(commands, stderr)
+        (self.repo / "src").mkdir(exist_ok=True)
+        for command in commands:
+            r = self.run_in("sh", "-c", command, cwd=self.repo / "src")
+            self.assertEqual(0, r.returncode, command + r.stderr)
+
+    def test_the_shown_commands_take_the_file_out_of_a_commit(self):
+        self.with_remote()
+        self.only_look_for_secret()
+        for name in ("it's 값.secret", "b.secret"):
+            (self.repo / name).write_text("x")
+        self.git("add", "-A")
+        self.git("mv", "a.txt", "c.txt")
+        r = self.git("commit", "-q", "-m", "x")
         self.assertEqual(1, r.returncode)
-        self.assertIn("확인하지 못했다", r.stderr)
+        self.paste(r.stderr)
+        r = self.git("commit", "-q", "-m", "x")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue((self.repo / "it's 값.secret").exists(), "파일은 남는다")
+        self.assertNotIn("secret\n", self.git("ls-files", "*.secret").stdout)
+
+    def test_the_shown_commands_take_the_file_out_of_the_last_commit(self):
+        self.with_remote()
+        self.only_look_for_secret()
+        (self.repo / "it's 값.secret").write_text("x")
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "x")
+        r = self.push()
+        self.assertEqual(1, r.returncode)
+        self.paste(r.stderr)
+        (self.repo / ".gitignore").write_text("*.secret\n")
+        self.git("add", ".gitignore")
+        self.assertEqual(0, self.git("commit", "-q", "-m", "무시").returncode)
+        r = self.push()
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_rewriting_the_last_commit_is_compared_with_the_one_before_it(self):
+        self.with_remote()
+        self.only_look_for_secret()
+        self.git("config", "alias.again", "commit --amend --no-edit")
+        (self.repo / "a.secret").write_text("x")
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "x")
+        for how in (("commit", "--amend", "-m", "y"), ("again",)):
+            with self.subTest(how=how):
+                r = self.git(*how)
+                self.assertEqual(1, r.returncode)
+                self.assertIn("a.secret", r.stderr)
+        self.assertEqual(0, self.commit("b.txt").returncode, "고쳐 쓰는 것이 아니면 이번에 넣은 것만 본다")
+        # 지운 것을 되돌려 고쳐 쓰면 넣은 것이 없다.
+        self.git("rm", "-q", "--cached", "a.secret")
+        self.assertEqual(0, self.git("commit", "-q", "-m", "뺌").returncode)
+        (self.repo / "note.txt").write_text("x")
+        self.git("add", "-A")
+        r = self.git("commit", "-q", "--amend", "-m", "되돌림")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_the_first_commit_can_be_rewritten(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.assertEqual(0, self.commit().returncode)
+        r = self.git("commit", "-q", "--amend", "-m", "y")
+        self.assertEqual(0, r.returncode, r.stderr)
+        (self.repo / ".githooks/secret_names.txt").write_text("**/a.txt\n")
+        self.assertEqual(1, self.git("commit", "-q", "--amend", "-m", "z").returncode)
+
+    def test_the_first_push_to_a_new_address_is_checked(self):
+        """이 컴퓨터가 기억하는 origin/main 은 옛 주소의 것이다."""
+        self.with_remote()
+        (self.home / "log").unlink(missing_ok=True)
+        self.git("init", "-q", "--bare", str(self.home / "empty.git"))
+        self.git("remote", "set-url", "origin", str(self.home / "empty.git"))
+        self.assertEqual(0, self.push().returncode)
+        self.assertEqual("B\n", (self.home / "log").read_text())
+
+    def test_a_tag_on_an_old_commit_can_be_pushed_by_address(self):
+        self.with_remote()
+        self.git("tag", "old")
+        remote, peer = str(self.home / "remote.git"), self.home / "peer"
+        self.git("clone", "-q", "-b", "main", remote, str(peer))
+        self.git("commit", "-q", "--allow-empty", "-m", "동료", cwd=peer)
+        self.assertEqual(0, self.git("push", "-q", "origin", "main", cwd=peer).returncode)
+        self.commit("b.txt")
+        (self.repo / "하던 일.txt").write_text("x")
+        r = self.push("old", remote)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_remote_that_cannot_be_reached_is_told_apart_from_a_broken_list(self):
+        self.with_remote()
+        sha = self.git("rev-parse", "HEAD").stdout.strip()
+        r = subprocess.run(
+            ["sh", ".githooks/run.sh", "pre-push", "origin", str(self.home / "없는 곳.git")],
+            input=f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n", cwd=self.repo, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(1, r.returncode)
+        self.assertIn("연결하지 못했다", r.stderr)
+        self.assertNotIn("다시 설치", r.stderr)
 
     def test_a_secret_file_is_looked_for_where_the_push_really_goes(self):
         """git 은 주소를 이미 바꿔서 훅에 준다. 그것을 다시 바꾸면 다른 원격을 보게 된다."""

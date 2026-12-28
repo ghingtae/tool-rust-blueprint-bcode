@@ -218,15 +218,17 @@ setup() {
     for name in $moved; do
       cp -pPR "$top/.githooks/$name" "$old/$name" || die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
     done
-    (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
-    echo "옛 파일을 $old 로 옮겨 두었다:$moved"
   fi
+  # 새 파일을 모두 만든 뒤에 한꺼번에 바꾼다. 만들다 멈추면 쓰던 훅이 그대로다.
+  new="$(mktemp -d "$top/.githooks/.new.XXXXXX")" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
+  trap 'rm -rf "$new"' EXIT
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
-    cp "$home/templates/githooks/$name" "$top/.githooks/$name" || die "$name 을 만들지 못했다"
+    cp "$home/templates/githooks/$name" "$new/$name" || die "$name 을 만들지 못했다. 바꾼 것은 없다"
   done
-  printf '%s\n' "$list" >"$top/.githooks/secret_names.txt" || die "비밀 파일의 이름 목록을 만들지 못했다"
-  chmod +x "$top/.githooks/pre-commit" "$top/.githooks/pre-push" "$top/.githooks/pre-merge-commit" || die "실행 권한을 주지 못했다"
-  if [ -f "$top/.githooks/commands.sh" ]; then
+  printf '%s\n' "$list" >"$new/secret_names.txt" || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
+  chmod +x "$new/pre-commit" "$new/pre-push" "$new/pre-merge-commit" || die "실행 권한을 주지 못했다. 바꾼 것은 없다"
+  made="secret_names.txt .gitattributes"
+  if [ -f "$top/.githooks/commands.sh" ] && ours "$top"; then
     echo "commands.sh 는 이미 있어 그대로 두었다."
   else
     {
@@ -235,8 +237,17 @@ setup() {
       render lint lint "$lint" "$found"
       render run_tests test "$test" "$found"
       render build build "$build" "$found"
-    } >"$top/.githooks/commands.sh" || die "commands.sh 를 만들지 못했다"
+    } >"$new/commands.sh" || die "commands.sh 를 만들지 못했다. 바꾼 것은 없다"
+    made="$made commands.sh"
   fi
+  if [ -n "$moved" ]; then
+    (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
+    echo "옛 파일을 $old 로 옮겨 두었다:$moved"
+  fi
+  for name in $made run.sh pre-commit pre-push pre-merge-commit; do
+    mv -f "$new/$name" "$top/.githooks/$name" || die "$name 을 바꾸지 못했다. install 을 다시 돌린다"
+  done
+  rm -rf "$new"
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
   git -C "$top" add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit &&
     git -C "$top" add .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes || die "git add 를 하지 못했다"
@@ -248,7 +259,12 @@ setup() {
 notice() {
   top="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -f "$top/archcheck.toml" ] || return 0
-  [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top" && return 0
+  if [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top"; then
+    # 0.4.0 까지의 훅에는 비밀 파일 검사가 없다.
+    grep -q 'secret_names\.txt' "$top/.githooks/run.sh" ||
+      echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
+    return 0
+  fi
   [ -z "$(other_hooks "$top")" ] || return 0
   if ours "$top"; then
     echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있다. 사용자에게 알리고, 켜도 된다고 하면 다음을 실행한다: sh \"$home/scripts/git_hooks.sh\" on \"$top\""
