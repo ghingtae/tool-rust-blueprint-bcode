@@ -177,11 +177,16 @@ can_switch_on() {
   case "$scope" in
     *"$(printf '\t').githooks") ;;
     local*)
-      # .git/config 가 불러오는(include) 다른 파일의 값은 거기에 새로 적어도 이긴다.
-      own="$(git -C "$1" config --local --no-includes --show-origin core.hooksPath)"
-      [ $? -le 1 ] || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
-      all="$(git -C "$1" config --local --includes --show-origin core.hooksPath)" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
-      [ "$own" = "$all" ] || die "git 설정이 불러오는 다른 파일이 훅의 자리를 정해 훅이 켜지지 않는다($all). 그 파일에서 hooksPath 를 지우고 다시 한다. 바꾼 것은 없다"
+      # .git/config 가 불러오는(include) 다른 파일의 값이, 새로 적은 것보다 뒤에 있어 이길 수 있다. 사본에 적어 본다.
+      shared="$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd)" && trial="$(mktemp "$shared/config.XXXXXX")" || die "git 설정의 사본을 만들지 못했다. 바꾼 것은 없다"
+      after="$(cp "$shared/config" "$trial" && git -C "$1" config -f "$trial" core.hooksPath .githooks && git -C "$1" config -f "$trial" --includes --show-origin core.hooksPath)"
+      code=$?
+      rm -f "$trial"
+      [ "$code" = 0 ] || die "git 설정을 바꿔 볼 수 없다. 바꾼 것은 없다"
+      case "$after" in
+        *"$(printf '\t').githooks") ;;
+        *) die "git 설정이 불러오는 다른 파일이 훅의 자리를 정해 훅이 켜지지 않는다($after). 그 파일에서 hooksPath 를 지우고 다시 한다. 바꾼 것은 없다" ;;
+      esac
       ;;
     worktree* | command*) die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다. 바꾼 것은 없다" ;;
   esac
