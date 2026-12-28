@@ -172,6 +172,14 @@ class Delivery(unittest.TestCase):
         self.assert_ok(r)
         self.assertEqual("1.40.0\n", r.stdout)
 
+    def test_another_folder_named_by_git_is_not_looked_at(self):
+        self.assert_ok(self.run_it("claim"))
+        old = self.home / "old"
+        self.git("worktree", "add", "-q", "--detach", str(old), "HEAD")
+        self.commit("app.js", "B")
+        for action in ("check", "claim"):
+            self.assert_stopped(self.run_it(action, GIT_WORK_TREE=str(old)), "이미 다른 코드로")
+
     def test_code_in_a_folder_named_like_the_documents_is_compared(self):
         (self.repo / "Docs").rmdir()
         (self.repo / "docs/src").mkdir(parents=True)

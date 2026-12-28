@@ -10,6 +10,8 @@
 set -u
 # CDPATH 가 있으면 같은 이름의 다른 폴더로 갈 수 있다.
 CDPATH= cd -- "$(dirname "$0")" || exit 1
+# 다른 폴더나 다른 인덱스를 보라고 해 둔 것을 따르지 않는다. 빌드는 이 폴더에서 돈다.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
 # 제품 폴더 안에 두어도 레포 전체를 본다. 버전을 찍는 명령도 레포의 맨 위에서 돈다.
 top="$(git rev-parse --show-toplevel)" && cd "$top" || exit 1
 # 이 컴퓨터에서만 다른 커밋으로 바꿔 보게 한 것(git replace)을 따르지 않는다.
