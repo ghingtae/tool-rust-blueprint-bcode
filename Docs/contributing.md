@@ -67,7 +67,7 @@ npm run dev
     git push --no-follow-tags origin 'v<버전>^{}:refs/heads/stable'
     ```
 
-6. 웹 레포에서 글을 가져와 배포합니다. 새 버전의 설명은 이때 사이트에 나옵니다.
+6. 책 사이트가 바뀌었는지 봅니다. `main` 에 글이 올라가면 `book` 워크플로가 [책 웹 레포](https://github.com/ghingtae/frontend-react-blueprint-book)에 알리고, 그쪽의 `content` 워크플로가 가져와 테스트하고 공개합니다. 그래서 새 설명은 5번보다 먼저 나옵니다. 실패하면 사이트는 옛 글 그대로입니다. 웹 레포에서 원인을 고치고 `content` 를 손으로 다시 실행합니다.
 7. GitHub 레포 첫 화면의 설명(About)과 공개 범위가 지금과 맞는지 봅니다. 이 글은 레포 밖에 있어 검사가 보지 못합니다.
 
 문제가 있는 버전을 내보냈다면 `stable` 을 옛 커밋으로 되돌리지 않습니다. 고친 코드를 더 높은 버전으로 내보냅니다.

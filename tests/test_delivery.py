@@ -116,6 +116,46 @@ class Delivery(unittest.TestCase):
         self.commit(".github/build.sh", "x")
         self.assert_stopped(self.run_it("claim"), "버전을 올리고")
 
+    def test_settings_on_this_computer_do_not_change_the_answer(self):
+        lib = self.home / "lib"
+        self.git("init", "-q", str(lib))
+        self.git("commit", "-q", "--allow-empty", "-m", "하나", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
+        self.git("config", "-f", ".gitmodules", "submodule.lib.ignore", "all")
+        self.commit("app.txt", "하나")
+        self.assert_ok(self.run_it("claim"))
+        with self.subTest("서브모듈"):
+            self.git("commit", "-q", "--allow-empty", "-m", "둘", cwd=self.repo / "lib")
+            self.git("add", "-f", "lib")
+            self.git("commit", "-q", "-m", "둘")
+            self.assert_stopped(self.run_it("check"), "버전을 올리고")
+            self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+        with self.subTest("replace"):
+            self.git("replace", "HEAD~", "HEAD")
+            self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+        with self.subTest("assume-unchanged"):
+            self.git("update-index", "--assume-unchanged", "app.txt")
+            for action in ("check", "claim"):
+                self.assert_stopped(self.run_it(action), "app.txt")
+
+    def test_a_version_is_looked_up_where_it_is_written(self):
+        self.git("init", "-q", "--bare", str(self.home / "fork.git"))
+        self.git("remote", "set-url", "--push", "origin", str(self.home / "fork.git"))
+        self.assert_stopped(self.run_it("claim"), "pushurl")
+
+    def test_a_check_that_changes_the_files_stops(self):
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text("#!/bin/sh\necho new >VERSION\n")
+        hook.chmod(0o755)
+        self.assert_stopped(self.run_it("claim"), "파일이 바뀌었다")
+
+    def test_asking_leaves_no_copy_of_what_is_not_committed(self):
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / "app.txt").write_text("아직 커밋하지 않은 것")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+        name = self.git("hash-object", "app.txt").strip()
+        self.assertNotEqual(0, subprocess.run(["git", "cat-file", "-e", name], cwd=self.repo, env=self.env, capture_output=True).returncode)
+
     def test_asking_changes_nothing(self):
         self.assert_ok(self.run_it("check"))
         self.assertEqual("1.40.0\n", self.run_it("version").stdout)
@@ -155,7 +195,7 @@ class Delivery(unittest.TestCase):
         # 물어본 뒤 적기 전에 동료가 먼저 적은 때를 흉내 낸다.
         script = self.repo / "scripts/delivery.sh"
         text = script.read_text(encoding="utf-8")
-        late = text.replace('  [ -n "$found" ] || return 1\n', '  [ -e "$HOME/asked" ] || { : >"$HOME/asked"; return 1; }\n', 1)
+        late = text.replace("    look_up\n    if [ -z \"$sent\" ]; then\n", "    sent=\n    if [ -z \"$sent\" ]; then\n", 1)
         self.assertNotEqual(text, late)
         self.commit("scripts/delivery.sh", late)
         self.assert_stopped(self.run_it("claim"), "버전을 올리고")

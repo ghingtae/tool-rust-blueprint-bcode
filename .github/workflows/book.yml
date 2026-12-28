@@ -1,0 +1,21 @@
+name: book
+
+# main 에 글이 올라가면 새 책 웹(frontend-react-blueprint-book)에 알린다. 가져와서 검사하고 공개하는 일은 그쪽의 content 워크플로가 한다.
+# BOOK_TOKEN: frontend-react-blueprint-book 에만 Contents 쓰기 권한이 있는 fine-grained 토큰.
+on:
+  push:
+    branches: [main]
+    paths: ["Docs/**", "rules/rules.toml"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tell:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.BOOK_TOKEN }}
+        run: gh api "repos/$GITHUB_REPOSITORY_OWNER/frontend-react-blueprint-book/dispatches" -f event_type=book
