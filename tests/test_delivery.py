@@ -147,6 +147,21 @@ class Delivery(unittest.TestCase):
         self.git("init", "-q", "--bare", str(self.home / "fork.git"))
         self.git("remote", "set-url", "--push", "origin", str(self.home / "fork.git"))
         self.assert_stopped(self.run_it("claim"), "pushurl")
+        self.assertEqual("", self.git("tag", cwd=self.home / "fork.git"))
+
+    def test_the_same_repository_by_another_address_is_the_same(self):
+        script = (self.repo / "scripts/delivery.sh").read_text(encoding="utf-8")
+        plain = re.search(r"plain\(\) \{\n.*?\n\}\n", script, re.S).group()
+        ways = ("https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@github.com/a/b", "https://x-access-token:t@github.com/a/b/")
+        said = {subprocess.run(["sh", "-c", f'{plain}plain "$1"', "sh", way], capture_output=True, text=True).stdout for way in ways}
+        self.assertEqual({"github.com/a/b\n"}, said)
+
+    def test_another_copy_named_by_the_shell_is_not_used(self):
+        self.assert_ok(self.run_it("claim"))
+        old = self.home / "old"
+        self.git("clone", "-q", str(self.repo), str(old))
+        self.commit("app.txt", "고침")
+        self.assert_stopped(self.run_it("claim", CDPATH=str(old)), "버전을 올리고")
 
     def test_a_check_that_changes_the_files_stops(self):
         hook = self.repo / ".git/hooks/pre-push"
