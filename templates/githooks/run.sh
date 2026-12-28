@@ -137,13 +137,13 @@ quoted() {
   printf '%s\n' "$1" | sed -e "s/'/'\\\\''/g" -e "s/^/'/" -e "s/\$/'/"
 }
 
-# $1 의 파일들을 빼는 명령 한 줄. $2 는 어디서 빼는가: staged 는 git add 해 둔 것, commit 은 마지막 커밋도. 붙여 넣을 때는 상태가 달라졌을 수 있어, 판단은 모두 아래의 take-out 이 그때 한다.
+# $1 의 파일들을 빼는 명령 한 줄. $2 는 어디서 빼는가: staged 는 git add 해 둔 것, commit 은 마지막 커밋도. $3 과 $4 는 검사한 브랜치와 커밋이다. 여기서 다시 읽으면 그 사이 바뀐 것을 가리킬 수 있다. 붙여 넣을 때는 상태가 달라졌을 수 있어, 판단은 모두 아래의 take-out 이 그때 한다.
 take_out() {
   if printf '%s\n' "$1" | grep '^"' >/dev/null; then
     echo "  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)"
     return
   fi
-  printf '  sh "$(git rev-parse --show-toplevel)/.githooks/run.sh" take-out %s %s %s' "$2" "$(quoted "$(git symbolic-ref -q HEAD || echo HEAD)")" "$(quoted "$(git rev-parse -q --verify HEAD)")"
+  printf '  sh "$(git rev-parse --show-toplevel)/.githooks/run.sh" take-out %s %s %s' "$2" "$(quoted "$3")" "$(quoted "$4")"
   printf '%s\n' "$1" | sort -u | while IFS= read -r name; do printf ' %s' "$(quoted "$name")"; done
   echo
 }
@@ -190,25 +190,22 @@ if [ "$stage" = take-out ]; then
       mkdir -p "$(dirname "$copy")" && git cat-file blob "$id" >"$copy" || not_taken "$name 의 사본을 만들지 못했다"
     done
   done
-  count=$#
-  for name in "$@"; do set -- "$@" ":(top,literal)$name"; done
-  shift "$count"
-  cp -p "$real" "$work.index" && GIT_INDEX_FILE="$work.index" git rm -q -f --cached --ignore-unmatch -- "$@" || not_taken "git add 해 둔 것에서 빼지 못했다"
+  cp -p "$real" "$work.index" && GIT_INDEX_FILE="$work.index" git update-index --force-remove -- "$@" || not_taken "git add 해 둔 것에서 빼지 못했다"
   new=""
   if [ -n "$from_commit" ]; then
     # 처음 본 그 커밋에서 파일만 뺀 커밋을 따로 만들고, 브랜치가 아직 그 커밋일 때만 바꾼다. --amend 는 그 사이 바뀐 커밋을 고칠 수 있다.
     # 작성자와 글은 그대로 옮긴다. 서명은 내용이 바뀌어 맞지 않으므로 뺀다.
     export GIT_INDEX_FILE="$work.commit"
-    git read-tree "$commit" && git rm -q --cached -- "$@" && tree="$(git write-tree)" || not_taken "커밋을 고치지 못했다"
+    git read-tree "$commit" && git update-index --force-remove -- "$@" && tree="$(git write-tree)" || not_taken "커밋을 고치지 못했다"
     unset GIT_INDEX_FILE
-    git cat-file commit "$commit" >"$work.old" && LC_ALL=C awk -v tree="$tree" '
-      body { print; next }
-      /^$/ { body = 1 }
+    # 빈 줄까지가 머리이고 그 뒤가 글이다. 글은 한 글자도 바꾸지 않는다.
+    git cat-file commit "$commit" >"$work.old" && LC_ALL=C sed '/^$/q' "$work.old" >"$work.head" && LC_ALL=C awk -v tree="$tree" '
       NR == 1 { print "tree " tree; next }
       /^gpgsig/ { signature = 1; next }
       signature && /^ / { next }
-      { signature = 0; print }' "$work.old" >"$work.new" && new="$(git hash-object -t commit -w "$work.new")" &&
-      git update-ref -m "bcode: 비밀 파일을 뺀다" "$branch" "$new" "$commit" || not_taken "커밋을 고치지 못했다"
+      { signature = 0; print }' "$work.head" >"$work.new" && tail -c "+$(($(wc -c <"$work.head") + 1))" "$work.old" >>"$work.new" && new="$(git hash-object -t commit -w "$work.new")" &&
+      # 커밋과 인덱스를 다 바꿀 때까지 멈추라는 신호를 받지 않는다.
+      trap '' HUP INT TERM && git update-ref -m "bcode: 비밀 파일을 뺀다" "$branch" "$new" "$commit" || not_taken "커밋을 고치지 못했다"
   fi
   if ! mv -f "$work.index" "$real"; then
     [ -z "$new" ] || git update-ref -m "bcode: 되돌린다" "$branch" "$commit" "$new" || { echo "bcode: 커밋은 고쳤지만 git add 해 둔 것에서 빼지 못했다. git status 로 확인한다. 고치기 전의 커밋은 $commit 이다." >&2; exit 1; }
@@ -232,9 +229,10 @@ stop_if_secret() {
 # 앞 커밋에 이미 든 것은 여기서 보지 않는다. git 은 커밋을 고쳐 쓰는 중인지(--amend) 알려 주지 않는다. 올릴 때 커밋마다 보므로 그때 막힌다.
 if [ "$stage" = pre-commit ]; then
   # 커밋이 하나도 없으면 1, 알아보지 못하면 그보다 크다.
-  base="$(git rev-parse -q --verify HEAD)"
+  current="$(git symbolic-ref -q HEAD || echo HEAD)"
+  head="$(git rev-parse -q --verify HEAD)"
   case $? in
-    0) ;;
+    0) base="$head" ;;
     1) base="$(git hash-object -t tree --stdin </dev/null)" || cannot_look ;;
     *) cannot_look ;;
   esac
@@ -247,7 +245,7 @@ if [ "$stage" = pre-commit ]; then
     found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")" || [ $? -eq 1 ] || cannot_look
   done
   way="커밋에서 빼려면 아래를 그대로 붙여 넣고 다시 커밋한다. 폴더에 있는 파일은 그대로 남는다.
-$(take_out "$found" staged)"
+$(take_out "$found" staged "$current" "$head")"
   own="따로 만든 인덱스(${GIT_INDEX_FILE:-})로 하는 커밋이다. 그 인덱스에서 이 파일을 빼고 다시 커밋한다."
   # 명령을 붙여 넣는 터미널은 git 이 기본으로 쓰는 인덱스만 안다.
   case "$(basename "${GIT_INDEX_FILE:-index}")" in
@@ -314,7 +312,7 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     last="$(git rev-parse HEAD | cut -c 1-10)"
     if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v -e "^$last [^\"]" >/dev/null; then
       way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 폴더에 있는 파일과 git add 해 둔 다른 변경은 그대로 남고 올라가지 않는다.
-$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')" commit)"
+$(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')" commit "$current" "$sha")"
     else
       way="$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 위에 적힌 커밋을 고쳐야 한다. 익숙하지 않으면 여기서 멈추고 Claude 에게 이 화면을 보여 준다. 직접 하려면 git rebase -i 로 그 커밋에서 git rm --cached <파일> 을 한다. 태그는 지우고 고친 커밋에 다시 붙인다."
     fi

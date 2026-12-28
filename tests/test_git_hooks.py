@@ -770,12 +770,38 @@ class GitHooks(unittest.TestCase):
         self.commit_a_secret()
         raw = self.git("cat-file", "commit", "HEAD").stdout
         head, message = raw.split("\n\n", 1)
-        signed = head + "\ngpgsig -----BEGIN\n abc\n \n -----END\n\n제목\n\ngpgsig 는 글에 있으면 남는다\n 들여쓴 줄\n"
+        signed = head + "\ngpgsig -----BEGIN\n abc\n \n -----END\n\n제목\n\ngpgsig 는 글에 있으면 남는다\n\n 들여쓴 줄"
         made = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.repo, input=signed, capture_output=True, text=True, check=True)
         self.git("update-ref", "HEAD", made.stdout.strip())
         self.paste(self.push().stderr)
         after = self.git("cat-file", "commit", "HEAD").stdout
-        self.assertEqual((head + "\n\n제목\n\ngpgsig 는 글에 있으면 남는다\n 들여쓴 줄\n").splitlines()[1:], after.splitlines()[1:])
+        self.assertEqual((head + "\n\n제목\n\ngpgsig 는 글에 있으면 남는다\n\n 들여쓴 줄").split("\n")[1:], after.split("\n")[1:])
+
+    def test_the_command_names_the_commit_that_was_looked_at(self):
+        self.commit_a_secret()
+        looked = self.git("rev-parse", "HEAD").stdout.strip()
+        # 안내할 이름을 만드는 바로 그때 다른 git 이 커밋을 옮긴다.
+        path = self.stand_in("sed", "[ \"$1\" != 's/^[0-9a-f]* //' ] || git reset -q --soft HEAD^\nexec REAL \"$@\"\n")
+        r = self.run_in("git", "push", "-q", "origin", "main", **path)
+        shown = [line for line in r.stderr.splitlines() if line.startswith("  sh ")]
+        self.assertEqual(1, len(shown), r.stderr)
+        self.assertIn(looked, shown[0])
+
+    def test_a_stop_signal_does_not_leave_it_half_done(self):
+        self.commit_a_secret()
+        shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
+        path = self.stand_in("git", 'REAL "$@"\nr=$?\n[ "$1" != update-ref ] || kill -TERM "$PPID"\nexit $r\n')
+        self.run_in("sh", "-c", shown, **path)
+        self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout + self.git("ls-files").stdout)
+
+    def test_a_file_git_was_told_to_skip_is_taken_out_too(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        (self.repo / "a.secret").write_text("x")
+        self.git("add", "a.secret")
+        self.git("update-index", "--skip-worktree", "a.secret")
+        self.paste(self.git("commit", "-q", "-m", "x").stderr)
+        self.assertEqual("", self.git("ls-files", "a.secret").stdout)
 
     def test_a_name_that_looks_like_a_merge_stage_is_kept(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
