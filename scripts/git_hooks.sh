@@ -176,8 +176,26 @@ can_switch_on() {
   [ $? -le 1 ] || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
   case "$scope" in
     *"$(printf '\t').githooks") ;;
+    local*)
+      # .git/config 가 불러오는(include) 다른 파일의 값은 거기에 새로 적어도 이긴다.
+      own="$(git -C "$1" config --local --no-includes --show-origin core.hooksPath)"
+      [ $? -le 1 ] || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
+      all="$(git -C "$1" config --local --includes --show-origin core.hooksPath)" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
+      [ "$own" = "$all" ] || die "git 설정이 불러오는 다른 파일이 훅의 자리를 정해 훅이 켜지지 않는다($all). 그 파일에서 hooksPath 를 지우고 다시 한다. 바꾼 것은 없다"
+      ;;
     worktree* | command*) die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다. 바꾼 것은 없다" ;;
   esac
+}
+
+# 넣을 파일과 대소문자만 다른 이름이 있으면 멈춘다. macOS 와 Windows 는 둘을 한 파일로 보아, 새 파일이 커밋에 들어가지 않는다.
+same_letters() {
+  known="$(git -C "$top" ls-files -- ':(top,icase).githooks')" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  here="$(cd "$top" && ls -A)" || die "$top 을 읽지 못했다. 바꾼 것은 없다"
+  inside=""
+  [ ! -d "$top/.githooks" ] || inside="$(cd "$top/.githooks" && ls -A | sed 's|^|.githooks/|')" || die ".githooks 를 읽지 못했다. 바꾼 것은 없다"
+  other="$(printf '%s\n' "$known" "$here" "$inside" | awk -F/ -v names=" $hook_files " '
+    tolower($1) == ".githooks" && ($1 != ".githooks" || ($2 != tolower($2) && index(names, " " tolower($2) " ")))' | sort -u)"
+  [ -z "$other" ] || die "대소문자만 다른 이름이 이미 있다($(echo $other)). git mv 로 모두 소문자로 바꿔 커밋하고 다시 한다. 바꾼 것은 없다"
 }
 
 switch_on() {
@@ -315,6 +333,7 @@ setup() {
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
   can_switch_on "$top"
+  same_letters
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   unmerged="$(git -C "$top" ls-files -u -- .githooks)" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"

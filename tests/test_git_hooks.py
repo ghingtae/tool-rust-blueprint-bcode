@@ -597,12 +597,11 @@ class GitHooks(unittest.TestCase):
 
     def paste(self, stderr):
         """화면에 나온 명령을 글자 그대로, 하위 폴더에서 붙여 넣는다."""
-        commands = [line for line in stderr.splitlines() if line.startswith("  git ")]
+        commands = [line for line in stderr.splitlines() if line.startswith(("  git ", "  (export "))]
         self.assertTrue(commands, stderr)
         (self.repo / "src").mkdir(exist_ok=True)
-        for command in commands:
-            r = self.run_in("sh", "-c", command, cwd=self.repo / "src")
-            self.assertEqual(0, r.returncode, command + r.stderr)
+        r = self.run_in("sh", "-e", "-c", "\n".join(commands), cwd=self.repo / "src")
+        self.assertEqual(0, r.returncode, "\n".join(commands) + r.stderr)
 
     def test_the_shown_commands_take_the_file_out_of_a_commit(self):
         self.with_remote()
@@ -649,10 +648,12 @@ class GitHooks(unittest.TestCase):
         self.git("add", "하던 일.txt")
         r = self.push()
         self.assertEqual(1, r.returncode)
-        self.assertNotIn("  git commit --amend", r.stderr)
-        self.assertIn("git stash", r.stderr)
-        self.assertEqual(0, self.git("stash", "-q").returncode)
-        self.paste(self.push().stderr)
+        self.paste(r.stderr)
+        self.assertEqual("A  하던 일.txt", self.git("-c", "core.quotePath=false", "status", "--porcelain").stdout.splitlines()[0].replace('"', ""), "git add 해 둔 것은 그대로다")
+        self.assertFalse((self.repo / ".git/bcode-amend").exists())
+        self.assertEqual("x", (self.repo / "a.secret").read_text())
+        (self.repo / ".git/info/exclude").write_text("*.secret\n")
+        self.assertEqual(0, self.git("stash", "-q", "-u").returncode)
         (self.repo / ".gitignore").write_text("*.secret\n")
         self.git("add", ".gitignore")
         self.git("commit", "-q", "-m", "무시")
@@ -660,6 +661,15 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, self.git("stash", "pop", "-q", "--index").returncode)
         self.assertTrue((self.repo / "하던 일.txt").exists())
         self.assertNotIn("txt", self.git("diff", "--name-only", "HEAD^", "origin/main").stdout)
+
+    def test_the_shown_commands_work_when_the_file_was_already_taken_out(self):
+        self.commit_a_secret()
+        (self.repo / "하던 일.txt").write_text("x")
+        self.git("add", "하던 일.txt")
+        self.git("rm", "-q", "--cached", "a.secret")
+        self.paste(self.push().stderr)
+        self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout + self.git("ls-files").stdout)
+        self.assertEqual(1, len(self.git("diff", "--cached", "--name-only").stdout.splitlines()))
 
     def test_the_shown_commands_touch_only_the_named_file(self):
         self.commit_a_secret("app/i/a.secret")
@@ -982,6 +992,27 @@ class GitHooks(unittest.TestCase):
         r = self.script("install", str(self.repo), "--replace")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual("x", self.backup("pre-commit/내 file.sh").read_text())
+
+    def test_a_path_from_an_included_file_is_not_called_on(self):
+        (self.repo / ".git/team.conf").write_text("[core]\nhooksPath = .team\n")
+        self.git("config", "include.path", "team.conf")
+        r = self.script("install", str(self.repo), "--replace")
+        self.assertEqual(1, r.returncode)
+        self.assertIn("team.conf", r.stderr)
+        self.assertNotIn("켰다", r.stdout)
+        self.assertFalse((self.repo / ".githooks").exists())
+
+    def test_a_name_that_differs_only_in_case_stops_the_install(self):
+        for name in (".githooks/Secret_Names.txt", ".GitHooks/run.sh"):
+            with self.subTest(name=name):
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text("old")
+                self.git("add", "-f", name)
+                self.without_hooks("commit", "-q", "-m", "x")
+                r = self.script("install", str(self.repo), "--replace")
+                self.assertEqual(1, r.returncode)
+                self.assertIn(name, r.stderr)
+                self.git("rm", "-rq", name)
 
     def test_an_unchanged_install_leaves_no_copies(self):
         self.install()
