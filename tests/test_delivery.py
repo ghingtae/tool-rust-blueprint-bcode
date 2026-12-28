@@ -84,6 +84,38 @@ class Delivery(unittest.TestCase):
         self.commit("Docs/run.md", "글")
         self.assert_ok(self.run_it("claim"))
 
+    def test_what_is_not_committed_yet_is_seen_when_asking(self):
+        """mode 는 커밋하기 전에 묻는다."""
+        self.assert_ok(self.run_it("claim"))
+        for change in ("고친 파일", "새 파일"):
+            with self.subTest(change=change):
+                file = self.repo / ("VERSION" if change == "고친 파일" else "app.txt")
+                file.write_text(file.read_text() + "\n" if file.exists() else "x")
+                before = self.git("status", "--porcelain"), self.git("ls-files", "-s")
+                self.assert_stopped(self.run_it("check"), "버전을 올리고")
+                self.assertEqual(before, (self.git("status", "--porcelain"), self.git("ls-files", "-s")))
+                self.git("checkout", "-q", ".")
+
+    def test_a_fetch_in_between_does_not_change_the_answer(self):
+        self.assert_ok(self.run_it("claim"))
+        self.commit("app.txt", "고침")
+        self.git("push", "-q", "origin", "main")
+        self.git("fetch", "-q", "origin", "main")
+        before = self.git("rev-parse", "FETCH_HEAD")
+        self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+        self.assertEqual(before, self.git("rev-parse", "FETCH_HEAD"))
+
+    def test_a_new_file_hidden_by_the_git_settings_stops(self):
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repo / "added.txt").write_text("x")
+        self.assert_stopped(self.run_it("claim"), "커밋하지 않은")
+
+    def test_a_build_script_beside_the_workflows_is_code(self):
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / ".github").mkdir()
+        self.commit(".github/build.sh", "x")
+        self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+
     def test_asking_changes_nothing(self):
         self.assert_ok(self.run_it("check"))
         self.assertEqual("1.40.0\n", self.run_it("version").stdout)
