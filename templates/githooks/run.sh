@@ -215,9 +215,9 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     [ -n "$found" ] || continue
     way=""
     last="$(git rev-parse HEAD | cut -c 1-10)"
-    if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v "^$last " >/dev/null; then
+    if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v -e "^$last [^\"]" >/dev/null; then
       # git add 해 둔 다른 것이 있으면 amend 가 그것까지 이 커밋에 넣어 올린다.
-      git diff-index --cached --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop 으로 되돌린다."
+      git diff-index --cached --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop --index 로 되돌린다."
       [ -n "$way" ] || way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
 $(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")
   git commit --amend --no-edit --allow-empty"

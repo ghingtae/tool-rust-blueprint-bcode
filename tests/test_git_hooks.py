@@ -631,7 +631,7 @@ class GitHooks(unittest.TestCase):
         self.git("add", ".gitignore")
         self.git("commit", "-q", "-m", "무시")
         self.assertEqual(0, self.push().returncode)
-        self.assertEqual(0, self.git("stash", "pop", "-q").returncode)
+        self.assertEqual(0, self.git("stash", "pop", "-q", "--index").returncode)
         self.assertTrue((self.repo / "하던 일.txt").exists())
         self.assertNotIn("txt", self.git("diff", "--name-only", "HEAD^", "origin/main").stdout)
 
@@ -799,6 +799,41 @@ class GitHooks(unittest.TestCase):
         self.git("add", "-N", ".githooks/commands.sh")
         self.install()
         self.assertIn("lint()", self.git("show", ":.githooks/commands.sh").stdout)
+
+    def test_turning_on_that_fails_leaves_other_worktrees_alone(self):
+        self.install()
+        self.commit()
+        self.git("config", "core.hooksPath", "legacy")
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", "local")
+        self.assertEqual(1, self.script("on", str(self.repo), "--replace").returncode)
+        self.assertEqual("legacy", self.git("config", "--local", "core.hooksPath").stdout.strip())
+
+    def test_what_is_only_staged_is_kept_aside(self):
+        for later in (None, "또 고침"):
+            with self.subTest(later=later):
+                (self.repo / ".githooks").mkdir(exist_ok=True)
+                mine = self.repo / ".githooks/secret_names.txt"
+                self.git("rm", "-rqf", "--cached", "--ignore-unmatch", ".githooks")
+                for file in mine.parent.iterdir():
+                    file.unlink()
+                mine.write_text("내 것")
+                self.git("add", "-A")
+                mine.unlink() if later is None else mine.write_text(later)
+                self.assertEqual(0, self.script("install", str(self.repo), "--replace").returncode)
+                self.assertIn("내 것", [f.read_text() for f in self.backups.glob("*/*.staged")])
+                subprocess.run(["rm", "-rf", str(self.backups)], check=True)
+
+    def test_a_name_that_cannot_be_pasted_is_not_followed_by_a_rewrite(self):
+        self.commit_a_secret('"quote".secret')
+        r = self.push()
+        self.assertEqual(1, r.returncode)
+        self.assertNotIn("  git ", r.stderr)
+
+    def test_a_comment_after_a_root_may_hold_a_backslash(self):
+        path = self.repo / "archcheck.toml"
+        path.write_text(path.read_text().replace("[[root]]", "[[root]] # C:\\work"))
+        self.install()
 
     def test_a_table_under_a_root_is_not_another_root(self):
         with (self.repo / "archcheck.toml").open("a") as f:
