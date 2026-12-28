@@ -481,7 +481,7 @@ Rust 저장소는 core도 crate로 나눌 수 있다. I/O 없는 공통 타입�
 
 검사 규칙은 매번 실행되는 곳이 있어야 지켜진다. 팀은 CI/CD 도구로 GitHub Actions를 쓴다. 워크플로 정의는 `.github/workflows/` 아래의 YAML 파일로 만들어 소스 저장소에 함께 커밋한다 [19]. 정의가 저장소에 있으면 모든 브랜치와 풀 리퀘스트에 같은 검사가 돌고, 워크플로도 다른 코드처럼 리뷰된다. 저장소 호스팅에 붙어 있는 관리형 서비스이므로 CI 서버를 따로 설치하고 운영할 필요가 없다.
 
-모든 저장소는 같은 단계 순서를 따른다. 정적 검사(린트와 타입 검사), 테스트, 빌드는 GitHub가 아니라 git 훅(pre-commit, pre-push)이 개발자의 컴퓨터에서 돌린다. 커밋할 때 린트와 테스트를, 푸시할 때 빌드까지 한다. 풀 리퀘스트에서는 9.1절의 의존 방향 검사, 문서 비교, Python의 실패 삼킴 검사, 8.4절의 계약 생성 비교처럼 팀 규칙을 보는 검사만 실행한다. 훅을 켜지 않은 컴퓨터에서 온 변경도 구조는 지키게 하기 위해서다. 개발 브랜치(`develop`)에 병합되면 개발 환경에 자동으로 배포한다. 운영 전 확인 환경(`stg`)과 운영 환경(`prod`)에는 사람이 워크플로를 직접 실행해 배포한다. 운영에는 저장소의 버전 태그(`v1.4.0`)만 나간다. GitHub의 환경(environment) 기능으로 `prod`에 승인자를 지정하면 실행한 뒤에도 승인이 날 때까지 멈추게 할 수 있다 [19]. 다만 비공개 저장소의 승인자 지정은 GitHub Enterprise에서만 되므로, 그 밖의 비공개 저장소에서는 직접 실행하는 것이 곧 승인이다. 파일 이름과 레포 이름의 규칙은 [레포 이름과 워크플로](../harness/conventions.md)에 있다.
+모든 저장소는 같은 단계 순서를 따른다. 정적 검사(린트와 타입 검사), 테스트, 빌드는 GitHub가 아니라 git 훅(pre-commit, pre-push)이 개발자의 컴퓨터에서 돌린다. 커밋할 때 린트와 테스트를, 푸시할 때 빌드까지 한다. 풀 리퀘스트에서는 9.1절의 의존 방향 검사, 문서 비교, Python의 실패 삼킴 검사, 8.4절의 계약 생성 비교처럼 팀 규칙을 보는 검사만 실행한다. 훅을 켜지 않은 컴퓨터에서 온 변경도 구조는 지키게 하기 위해서다. 개발 브랜치(`develop`)에 병합되면 개발 환경에 자동으로 배포한다. 운영 전 확인 환경(`stg`)과 운영 환경(`prod`)에는 사람이 워크플로를 직접 실행해 배포한다. 운영에는 저장소의 버전 태그(`v1.4.0`)만 나간다. 어느 환경이든 버전 하나에는 코드 하나만 나간다. 확인하는 사람이 받은 것이 바뀌면 운영에 내지 않았어도 버전을 올리며, TestFlight로 나가는 앱도 같다. GitHub의 환경(environment) 기능으로 `prod`에 승인자를 지정하면 실행한 뒤에도 승인이 날 때까지 멈추게 할 수 있다 [19]. 다만 비공개 저장소의 승인자 지정은 GitHub Enterprise에서만 되므로, 그 밖의 비공개 저장소에서는 직접 실행하는 것이 곧 승인이다. 파일 이름과 레포 이름의 규칙은 [레포 이름과 워크플로](../harness/conventions.md)에 있다.
 
 의존 방향 검사, 문서 비교, 실패 삼킴 검사(TypeScript와 Java의 빈 `catch`, Python의 Ruff `BLE001`·`S110`), 계약 생성 비교는 팀 공통 저장소의 재사용 워크플로가 맡는다. 각 저장소는 이 워크플로를 한 줄로 부르므로, 검사 규칙을 고치면 공통 저장소의 버전 하나만 올리면 된다(5편 6절).
 
@@ -494,10 +494,10 @@ on:
     branches: [main]
 jobs:
   arch:
-    uses: ghingtae/tool-rust-blueprint-bcode/.github/workflows/arch.yml@v0.4.1
+    uses: ghingtae/tool-rust-blueprint-bcode/.github/workflows/arch.yml@v0.5.0
     with:
       harness_repo: ghingtae/tool-rust-blueprint-bcode
-      harness_ref: v0.4.1
+      harness_ref: v0.5.0
       contract_generate: ./scripts/generate-contracts.sh
 ```
 

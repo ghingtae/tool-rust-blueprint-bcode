@@ -1,0 +1,146 @@
+"""버전 하나에 코드 하나만 나가는지 실제 git 으로 확인한다."""
+
+import os
+import re
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+HARNESS = Path(__file__).resolve().parents[1]
+
+
+class Delivery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+        self.env |= {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        self.env |= {f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        self.repo = self.home / "내 앱"
+        (self.repo / "scripts").mkdir(parents=True)
+        (self.repo / "Docs").mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("init", "-q", "--bare", str(self.home / "remote.git"))
+        self.git("remote", "add", "origin", (self.home / "remote.git").as_uri())
+        script = (HARNESS / "templates/delivery.sh").read_text(encoding="utf-8")
+        self.assertEqual(1, script.count("<버전을 찍는 명령>"))
+        (self.repo / "scripts/delivery.sh").write_text(script.replace("<버전을 찍는 명령>", "cat VERSION"), encoding="utf-8")
+        self.commit("VERSION", "1.40.0\n")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True, capture_output=True, text=True).stdout
+
+    def commit(self, name, text):
+        (self.repo / name).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", name)
+
+    def run_it(self, action, cwd=None, **env):
+        return subprocess.run(["sh", "scripts/delivery.sh", action], cwd=cwd or self.repo, env=self.env | env, capture_output=True, text=True)
+
+    def assert_ok(self, r):
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def assert_stopped(self, r, said):
+        self.assertEqual(1, r.returncode, r.stdout)
+        self.assertIn(said, r.stderr)
+
+    def test_changed_code_needs_a_new_version(self):
+        self.assert_ok(self.run_it("claim"))
+        self.commit("app.txt", "고침")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+        self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+        self.commit("VERSION", "1.40.1\n")
+        self.assert_ok(self.run_it("check"))
+        self.assert_ok(self.run_it("claim"))
+        self.assertEqual(["delivered/v1.40.0", "delivered/v1.40.1"], self.git("tag", cwd=self.home / "remote.git").split())
+
+    def test_the_same_code_goes_to_every_environment_with_one_version(self):
+        self.assert_ok(self.run_it("claim"))
+        self.assert_ok(self.run_it("claim"))
+        self.git("commit", "-q", "--allow-empty", "-m", "병합 커밋")
+        self.assert_ok(self.run_it("claim", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1.40.0"))
+
+    @unittest.skipIf(os.name == "nt", "러너(ubuntu)의 bash 로 도는 단계다")
+    def test_the_deploy_workflow_stops_or_hands_the_version_on(self):
+        steps = (HARNESS / "templates/workflows/_deploy.yml").read_text(encoding="utf-8")
+        step = textwrap.dedent(re.search(r"내보내도 되는가\n        run: \|\n((?: {10}.*\n)+)", steps).group(1))
+        files = {"GITHUB_ENV": str(self.home / "env"), "GITHUB_STEP_SUMMARY": str(self.home / "summary")}
+
+        def deploy(environment):
+            return subprocess.run(["bash", "-e", "-c", step], cwd=self.repo, env=self.env | files | {"ENVIRONMENT": environment}, capture_output=True, text=True)
+
+        self.assert_ok(deploy("dev"))
+        self.assertEqual("VERSION=1.40.0\n", (self.home / "env").read_text())
+        self.assertIn("dev 에 올리는 버전: 1.40.0 (", (self.home / "summary").read_text())
+        self.commit("app.txt", "고침")
+        self.assert_stopped(deploy("stg"), "버전을 올리고")
+
+    def test_documents_do_not_need_a_new_version(self):
+        self.assert_ok(self.run_it("claim"))
+        self.commit("Docs/run.md", "글")
+        self.assert_ok(self.run_it("claim"))
+
+    def test_asking_changes_nothing(self):
+        self.assert_ok(self.run_it("check"))
+        self.assertEqual("1.40.0\n", self.run_it("version").stdout)
+        self.assertEqual("", self.git("tag", cwd=self.home / "remote.git"))
+
+    def test_a_shallow_checkout_can_tell(self):
+        """GitHub 의 checkout 은 마지막 커밋만 받는다."""
+        self.assert_ok(self.run_it("claim"))
+        self.commit("app.txt", "고침")
+        self.git("push", "-q", "origin", "main")
+        runner = self.home / "runner"
+        self.git("clone", "-q", "--depth", "1", "-b", "main", (self.home / "remote.git").as_uri(), str(runner))
+        self.assert_stopped(self.run_it("claim", cwd=runner), "버전을 올리고")
+        self.commit("VERSION", "1.41.0\n")
+        self.git("push", "-q", "origin", "main")
+        self.git("fetch", "-q", "--depth", "1", "origin", "main", cwd=runner)
+        self.git("reset", "-q", "--hard", "FETCH_HEAD", cwd=runner)
+        self.assert_ok(self.run_it("claim", cwd=runner))
+
+    def test_the_history_on_this_computer_is_kept(self):
+        self.commit("app.txt", "하나")
+        self.assert_ok(self.run_it("claim"))
+        self.commit("Docs/run.md", "글")
+        before = self.git("rev-list", "HEAD")
+        self.assert_ok(self.run_it("check"))
+        self.assertEqual(before, self.git("rev-list", "HEAD"))
+        self.assertEqual("false\n", self.git("rev-parse", "--is-shallow-repository"))
+
+    def test_two_at_once_cannot_both_have_the_version(self):
+        other = self.home / "other"
+        self.git("push", "-q", "origin", "main")
+        self.git("clone", "-q", "-b", "main", (self.home / "remote.git").as_uri(), str(other))
+        (other / "app.txt").write_text("동료")
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-q", "-m", "동료", cwd=other)
+        self.assert_ok(self.run_it("claim", cwd=other))
+        # 물어본 뒤 적기 전에 동료가 먼저 적은 때를 흉내 낸다.
+        script = self.repo / "scripts/delivery.sh"
+        text = script.read_text(encoding="utf-8")
+        late = text.replace('  [ -n "$found" ] || return 1\n', '  [ -e "$HOME/asked" ] || { : >"$HOME/asked"; return 1; }\n', 1)
+        self.assertNotEqual(text, late)
+        self.commit("scripts/delivery.sh", late)
+        self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+
+    def test_what_cannot_be_known_stops(self):
+        (self.repo / "app.txt").write_text("커밋 전")
+        self.assert_stopped(self.run_it("claim"), "커밋하지 않은")
+        (self.repo / "app.txt").unlink()
+        self.assert_stopped(self.run_it("claim", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1.39.0"), "v1.39.0")
+        for wrong in ("1.40\n", "", "1.40.0\n1.41.0\n", "v1.40.0\n"):
+            with self.subTest(wrong=wrong):
+                self.commit("VERSION", wrong)
+                self.assert_stopped(self.run_it("claim"), "꼴 하나가 아니다")
+        self.commit("VERSION", "1.40.0\n")
+        self.git("remote", "set-url", "origin", (self.home / "없음.git").as_uri())
+        self.assert_stopped(self.run_it("check"), "물어보지 못했다")
+
+
+if __name__ == "__main__":
+    unittest.main()

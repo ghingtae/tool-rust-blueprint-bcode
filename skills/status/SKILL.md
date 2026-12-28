@@ -14,6 +14,7 @@ description: 하던 일이 지금 어디까지 왔는지, 돌고 있는 작업, 
 - 지금 브랜치와 커밋하지 않은 변경, 올리지 않은 커밋: `git status -sb`, `git log --oneline -5`
 - 열린 PR 과 검사 결과: `gh pr list --author @me --json number,title,url,baseRefName,mergeStateStatus,statusCheckRollup`
 - 최근 배포와 도는 워크플로: `gh run list --limit 5`
+- 버전이 있는 레포면 지금 버전과 마지막으로 내보낸 버전: `sh scripts/delivery.sh check`, `git ls-remote --tags --sort=-v:refname origin 'delivered/*'`
 - 지금 커밋의 동작 확인과 리뷰 기록: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/evidence.sh" show`
 - 이 대화에서 켠 백그라운드 작업과 에이전트
 
