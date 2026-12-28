@@ -165,16 +165,54 @@ turned_off() {
 
 # 훅의 자리를 쓰던 값으로 되돌린다. $1 레포
 restore_path() {
-  [ "$(git -C "$1" config --local core.hooksPath)" != "$path_before" ] || return 0
-  if [ -n "$path_before" ]; then git -C "$1" config core.hooksPath "$path_before"; else git -C "$1" config --unset core.hooksPath; fi ||
-    { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before:-없음}" >&2; return 1; }
+  # 빈 값도 값이다. 전역 설정을 끄려고 비워 둔 것일 수 있다.
+  [ "$(git -C "$1" config --local core.hooksPath; echo $?)" != "$path_before" ] || return 0
+  if [ "$path_before" = 1 ]; then git -C "$1" config --unset core.hooksPath; else git -C "$1" config core.hooksPath "${path_before%"$nl"0}"; fi ||
+    { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before%"$nl"0}" >&2; return 1; }
 }
 
 switch_on() {
-  path_before="$(git -C "$1" config --local core.hooksPath)"
+  path_before="$(git -C "$1" config --local core.hooksPath; echo $?)"
   git -C "$1" config core.hooksPath .githooks || die "git 설정을 바꾸지 못했다"
   [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || { restore_path "$1"; die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"; }
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
+}
+
+# 옛 파일을 둘 폴더 $old 를 처음 한 번 만든다. worktree 들이 함께 쓰는 자리라 할 때마다 새로 만들어 서로 덮어쓰지 않게 한다.
+set_aside() {
+  [ -z "$old" ] || return 0
+  old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" &&
+    mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
+}
+
+# 바꿀 파일 "$@" 에 마지막 커밋에도 새 파일에도 없는 내용이 있으면 사본을 둔다. 누가 만든 파일인지는 가리지 않는다.
+# 폴더의 것은 <이름>, git add 만 한 것은 <이름>.staged 다.
+keep_unsaved() {
+  git -C "$top" ls-files >/dev/null || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  kept=""
+  for name in "$@"; do
+    path=".githooks/$name"
+    last="$(git -C "$top" rev-parse -q --verify "HEAD:$path")"
+    case " $moved " in
+      *" $name "*) ;;
+      *)
+        if [ -L "$top/$path" ] || { [ -f "$top/$path" ] && ! cmp -s "$top/$path" "$new/$name" && ! { [ -n "$last" ] && git -C "$top" cat-file blob "$last" | cmp -s - "$top/$path"; }; }; then
+          set_aside
+          cp -pPR "$top/$path" "$old/$name" || die "쓰던 $name 의 사본을 만들지 못했다. 바꾼 것은 없다"
+          kept="$kept $name"
+        fi
+        ;;
+    esac
+    staged="$(git -C "$top" rev-parse -q --verify ":$path")"
+    # git add -N 만 한 파일은 내용이 비어 있다.
+    if [ -z "$staged" ] || [ "$staged" = "$last" ] || [ "$(git -C "$top" cat-file -s "$staged")" = 0 ]; then continue; fi
+    git -C "$top" cat-file blob "$staged" >"$new/staged" || die "git add 한 $name 을 읽지 못했다. 바꾼 것은 없다"
+    if cmp -s "$new/staged" "$new/$name" || { [ ! -L "$top/$path" ] && cmp -s "$new/staged" "$top/$path"; }; then continue; fi
+    set_aside
+    cp "$new/staged" "$old/$name.staged" || die "git add 한 $name 의 사본을 만들지 못했다. 바꾼 것은 없다"
+    kept="$kept $name.staged"
+  done
+  [ -z "$kept" ] || echo "커밋하지 않은 내용의 사본을 $old 에 두었다:$kept"
 }
 
 # 바꾸다 멈추면 쓰던 훅으로 되돌린다. setup 이 끝날 때 늘 부른다.
@@ -242,7 +280,7 @@ setup() {
   index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
   new="" swapping="" locked=1
-  path_before="$(git -C "$top" config --local core.hooksPath)"
+  path_before="$(git -C "$top" config --local core.hooksPath; echo $?)"
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
   turned_off "$top"
@@ -252,27 +290,15 @@ setup() {
   for name in $hook_files; do
     foreign "$top" "$name" && moved="$moved $name"
   done
-  # git add 한 내용이 폴더에 없으면(지웠거나 또 고쳤으면) 그것도 옮겨 둔다. 바꾸고 나면 어디에도 남지 않는다.
-  only_staged="$(git -C "$top" ls-files --deleted -- $(printf '.githooks/%s ' $hook_files))" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
-  if [ -n "$moved" ]; then
-    only_staged="$only_staged $(git -C "$top" diff-files --name-only --diff-filter=M -- $(printf '.githooks/%s ' $moved))" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
-  fi
   for name in $hook_files; do
     # 폴더가 있으면 mv 는 바꾸지 않고 그 안에 넣는다.
     case " $moved " in *" $name "*) ;; *) [ ! -d "$top/.githooks/$name" ] || die ".githooks/$name 자리에 폴더가 있다. 다른 곳으로 옮기고 다시 한다. 바꾼 것은 없다" ;; esac
   done
-  if [ -n "$moved${only_staged# }" ]; then
-    # 이 폴더는 worktree 들이 함께 쓴다. 할 때마다 새 폴더를 만들어 서로 덮어쓰지 않게 한다.
-    old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" &&
-      mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
-    for name in $moved; do
-      cp -pPR "$top/.githooks/$name" "$old/$name" || die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
-    done
-    for name in $only_staged; do
-      git -C "$top" show ":$name" >"$old/${name#.githooks/}.staged" || die "git add 한 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
-    done
-    [ -z "${only_staged# }" ] || echo "git add 한 내용이 폴더와 달라 사본을 $old 에 두었다: $(echo $only_staged)"
-  fi
+  old=""
+  for name in $moved; do
+    set_aside "$name"
+    cp -pPR "$top/.githooks/$name" "$old/$name" || die "옛 $name 을 옮기지 못했다. 쓰던 훅은 그대로다"
+  done
   # 새 파일을 모두 만든 뒤에 한꺼번에 바꾼다. 만들다 멈추면 쓰던 훅이 그대로다.
   new="$(mktemp -d "$top/.githooks/.new.XXXXXX")" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
@@ -294,6 +320,7 @@ setup() {
     sh -n "$new/commands.sh" || die "명령을 셸이 읽지 못한다. --lint, --test, --build 를 본다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
+  keep_unsaved $made run.sh pre-commit pre-push pre-merge-commit
   mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
   for name in $hook_files; do
     [ -e "$top/.githooks/$name" ] || [ -L "$top/.githooks/$name" ] || continue

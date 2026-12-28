@@ -70,12 +70,18 @@ impl RepoPort for GitRepo {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.to_lowercase() == "docs" && top.join(name).is_dir())
             .collect();
+        if self.git.reads_an_index() {
+            let committed = self.git.committed(top)?;
+            let folders = committed.iter().filter_map(|name| name.split_once('/')).map(|(folder, _)| folder);
+            found.extend(folders.filter(|name| name.to_lowercase() == "docs").map(str::to_owned));
+        }
         found.sort();
         Ok(found.into_iter().next().unwrap_or_else(|| "Docs".to_owned()))
     }
 
     fn committed(&self, folder: &DiskDir) -> Result<Vec<String>, String> {
-        if !is_dir(folder)? {
+        // 만들고 있는 커밋에는 있고 작업 폴더에서만 치운 폴더도 커밋된다.
+        if !self.git.reads_an_index() && !is_dir(folder)? {
             return Ok(Vec::new());
         }
         if self.git.in_a_repo(folder.as_path())? {
@@ -87,7 +93,7 @@ impl RepoPort for GitRepo {
     }
 
     fn left_out(&self, folder: &DiskDir) -> Result<Vec<String>, String> {
-        if !is_dir(folder)? || !self.git.in_a_repo(folder.as_path())? {
+        if (!self.git.reads_an_index() && !is_dir(folder)?) || !self.git.in_a_repo(folder.as_path())? {
             return Ok(Vec::new());
         }
         let named = self.git.named(folder.as_path())?;

@@ -173,6 +173,19 @@ class GitHooks(unittest.TestCase):
         r = self.git("commit", "-q", "-a", "-m", "모두")
         self.assertEqual(0, r.returncode, r.stderr)
 
+    def test_a_document_missing_only_from_the_folder_is_still_checked(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.assertEqual(0, self.run_in(str(HARNESS / "bin/bcode"), "docs", "write").returncode)
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+        page = self.repo / "Docs/structure.md"
+        page.write_text(page.read_text() + "손으로 고침\n")
+        self.git("add", "Docs")
+        (self.repo / "Docs").rename(self.repo.parent / "moved-docs")
+        r = self.git("commit", "-q", "-m", "폴더를 치움")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("structure.md 이 코드와 다르다", r.stderr)
+
     SECRET = "FAKE_KEY=not-a-real-value"
 
     def assert_stopped_by_secret(self, r, *paths):
@@ -823,6 +836,45 @@ class GitHooks(unittest.TestCase):
                 self.assertEqual(0, self.script("install", str(self.repo), "--replace").returncode)
                 self.assertIn("내 것", [f.read_text() for f in self.backups.glob("*/*.staged")])
                 subprocess.run(["rm", "-rf", str(self.backups)], check=True)
+
+    def test_a_hook_changed_by_hand_is_kept_aside(self):
+        self.install()
+        self.commit()
+        hook = self.repo / ".githooks/pre-push"
+        ours = hook.read_text()
+        hook.write_text("mine")
+        self.install()
+        self.assertEqual("mine", self.backup("pre-push").read_text())
+        hook.write_text("added")
+        self.git("add", ".githooks/pre-push")
+        hook.write_text(ours)
+        self.install()
+        self.assertEqual("added", self.backup("pre-push.staged").read_text())
+
+    def test_an_unchanged_install_leaves_no_copies(self):
+        self.install()
+        self.install()
+        self.commit()
+        self.install()
+        self.assertFalse(self.backups.exists())
+
+    def test_what_was_added_before_it_became_a_link_is_kept_aside(self):
+        self.install()
+        names = self.repo / ".githooks/secret_names.txt"
+        names.write_text("mine")
+        self.git("add", ".githooks/secret_names.txt")
+        names.unlink()
+        names.symlink_to("../archcheck.toml")
+        self.assertEqual(0, self.script("install", str(self.repo), "--replace").returncode)
+        self.assertEqual("mine", self.backup("secret_names.txt.staged").read_text())
+
+    def test_an_emptied_hooks_path_is_put_back_empty(self):
+        self.commit()
+        self.git("config", "core.hooksPath", "")
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", "local")
+        self.assertEqual(1, self.script("install", str(self.repo), "--replace").returncode)
+        self.assertEqual((0, "\n"), (lambda r: (r.returncode, r.stdout))(self.git("config", "--local", "core.hooksPath")))
 
     def test_a_name_that_cannot_be_pasted_is_not_followed_by_a_rewrite(self):
         self.commit_a_secret('"quote".secret')
