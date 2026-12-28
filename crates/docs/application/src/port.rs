@@ -8,11 +8,13 @@ use core_platform::{DiskDir, DiskFile};
 use core_types::{ContextName, Lang, Segments};
 use docs_domain::Json;
 
-/// 레포의 파일. 커밋되는 것만 본다. 이 컴퓨터에만 있는 파일로 통과하면 CI 에서 실패한다.
+/// 레포의 파일. 소스는 늘 커밋되는 것만 본다. 이 컴퓨터에만 있는 파일로 통과하면 CI 에서 실패한다.
+/// 문서는 커밋 전 검사일 때 커밋에 들어갈 것을, 그 밖에는 작업 폴더를 본다.
 ///
 /// 실패는 이유를 적은 문장이다.
 pub trait RepoPort {
     /// 문서 폴더의 이름. 대소문자가 다른 `docs` 가 있으면 그것이고, 없으면 `Docs` 다.
+    /// 커밋 전 검사에서는 커밋에 들어갈 이름이 작업 폴더의 이름보다 먼저다. 여럿이면 이름 순으로 첫째다.
     fn docs_folder(&self) -> Result<String, String>;
 
     /// `folder` 아래에서 커밋에 들어가는 파일. `folder` 기준 경로를 이름 순으로 돌려준다.
@@ -27,7 +29,7 @@ pub trait RepoPort {
     /// 문서의 바이트. 파일이 없으면 `None` 이다.
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String>;
 
-    /// 그 자리에 무엇이든 있는가.
+    /// 작업 폴더의 그 자리에 무엇이든 있는가.
     fn exists(&self, path: &str) -> Result<bool, String>;
 
     fn write(&self, path: &str, text: &str) -> Result<(), String>;

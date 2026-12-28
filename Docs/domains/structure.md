@@ -18,7 +18,7 @@
 
 | 규칙 | 어기면 | 코드 |
 |---|---|---|
-| 파일은 정해진 자리에만 두고, 컨텍스트는 선언한 것만 쓴다 | A01, A02 | `crates/structure/domain/src/place.rs` |
+| 파일은 정해진 자리에만 두고, 컨텍스트는 선언한 것만 쓴다 | A01, A02 | `crates/structure/domain/src/place.rs`, `crates/structure/application/src/check.rs` |
 | 의존은 안쪽으로만 향하고, 컨텍스트끼리와 inbound·outbound 끼리는 서로 모른다 | A03, A04, A05, A06, A07 | `crates/structure/domain/src/judge.rs` |
 | domain 은 표준 라이브러리와 허락한 순수 라이브러리만 쓴다 | A08 | `crates/structure/domain/src/judge.rs` |
 | 설정에 모르는 키, 틀린 이름, 겹친 루트가 있으면 검사하지 않고 실패한다 | A11 | `crates/structure/domain/src/config.rs` |

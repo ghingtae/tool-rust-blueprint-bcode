@@ -523,6 +523,46 @@ class GitHooks(unittest.TestCase):
         (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
         self.assertIn(" install ", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
 
+    def test_updating_keeps_commands_the_repo_added_to_a_hook(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        hook = self.repo / ".githooks/pre-push"
+        mine = hook.read_text().replace("exec sh", "echo TEAM >&2\nexec sh")
+        hook.write_text(mine)
+        self.commit()
+        self.assertIn("pre-push: 이 레포에서 고친 것", self.install().stdout)
+        self.assertEqual(mine, hook.read_text())
+        self.assertEqual("", self.git("status", "--porcelain").stdout)
+
+    def test_updating_replaces_a_hook_that_no_longer_checks_and_keeps_a_copy(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        hook = self.repo / ".githooks/pre-push"
+        made = hook.read_text()
+        hook.write_text('#!/bin/sh\n# exec sh "$(dirname "$0")/run.sh" pre-push\necho TEAM\n')
+        self.commit()
+        self.assertIn("검사를 부르지 않아", self.install().stdout)
+        self.assertEqual(made, hook.read_text())
+        self.assertIn("echo TEAM", self.backup("pre-push").read_text())
+
+    def test_putting_back_does_not_touch_a_hook_that_was_not_replaced_yet(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.commit()
+        hook = self.repo / ".githooks/pre-push"
+        path = self.stand_in("mv", f'case "$*" in *"/before/"*) ;; *".new."*"/secret_names.txt "*) echo "# EDIT" >>"{hook}"; exit 1 ;; esac\nexec REAL "$@"\n')
+        r = self.script("install", str(self.repo), **path)
+        self.assertIn("쓰던 훅으로 되돌렸다", r.stderr)
+        self.assertIn("# EDIT", hook.read_text())
+
+    def test_cdpath_does_not_confuse_where_git_is(self):
+        self.assertEqual(0, self.script("install", ".", CDPATH=".").returncode)
+
+    def test_a_fresh_clone_of_old_hooks_is_told_to_update_not_just_turn_on(self):
+        self.install()
+        self.git("config", "--unset", "core.hooksPath")
+        (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
+        told = self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout
+        self.assertIn(" install ", told)
+        self.assertNotIn(".sh\" on ", told)
+
     def test_updating_old_hooks_keeps_a_file_that_had_the_name_of_the_list(self):
         self.install()
         run, names = self.repo / ".githooks/run.sh", self.repo / ".githooks/secret_names.txt"
