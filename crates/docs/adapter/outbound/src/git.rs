@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 pub(crate) struct Git {
@@ -37,6 +37,17 @@ impl Git {
         self.run(folder, &["show", &format!(":./{path}")]).map(Some)
     }
 
+    /// `folder` 기준의 이름. 작업 폴더에 없는 폴더에서는 git 을 돌릴 수 없으므로 있는 윗폴더에서 묻고 추린다.
+    fn names_under(&self, folder: &Path, args: &[&str]) -> Result<BTreeSet<String>, String> {
+        let (from, rest) = nearest(folder);
+        let found = names(&self.run(&from, args)?);
+        Ok(found
+            .iter()
+            .filter_map(|name| name.strip_prefix(&rest))
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// 표준 출력. git 이 실패하면 오류다.
     fn run(&self, folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         answered(self.output(folder, args)?)
@@ -45,7 +56,12 @@ impl Git {
     fn output(&self, folder: &Path, args: &[&str]) -> Result<Output, String> {
         let mut command = Command::new("git");
         // 까닭을 글로 가리므로 번역되지 않게 한다.
-        command.env("LC_ALL", "C").arg("-C").arg(folder).args(args).stdin(Stdio::null());
+        command
+            .env("LC_ALL", "C")
+            .arg("-C")
+            .arg(nearest(folder).0)
+            .args(args)
+            .stdin(Stdio::null());
         if let Some(index) = &self.index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -67,14 +83,24 @@ impl Git {
             nothing.trim_end(),
             "-z",
         ];
-        self.run(folder, &args).map(|found| names(&found))
+        self.names_under(folder, &args)
     }
 
     /// `folder` 아래에서 git 이 아는 이름과, 모르지만 무시하지도 않는 이름.
     pub(crate) fn named(&self, folder: &Path) -> Result<BTreeSet<String>, String> {
-        let found = self.run(folder, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
-        Ok(names(&found))
+        self.names_under(folder, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
     }
+}
+
+/// 작업 폴더에 있는 가장 가까운 윗폴더와, 거기서 `folder` 까지의 경로(`a/b/`).
+fn nearest(folder: &Path) -> (PathBuf, String) {
+    let from = folder.ancestors().find(|parent| parent.is_dir()).unwrap_or(folder);
+    let rest = folder.strip_prefix(from).unwrap_or(Path::new(""));
+    let rest = rest
+        .components()
+        .map(|part| format!("{}/", part.as_os_str().to_string_lossy()))
+        .collect();
+    (from.to_path_buf(), rest)
 }
 
 fn answered(output: Output) -> Result<Vec<u8>, String> {
