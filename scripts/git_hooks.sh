@@ -170,28 +170,18 @@ turned_off() {
   echo "더 필요한 것은 .githooks/ 로 옮긴다. commit-msg 나 Git LFS 의 훅은 --lint, --test, --build 로 옮길 수 없다."
 }
 
-# 훅의 자리. "값<줄바꿈>0" 이고, 정하지 않았으면 1 이다. 빈 값과 없음을 가린다.
-read_path() {
-  git -C "$1" config --local core.hooksPath
-  code=$?
-  echo "$code"
-  [ "$code" -le 1 ]
-}
-
-# 훅의 자리를 쓰던 값으로 되돌린다. $1 레포
-restore_path() {
-  # 빈 값도 값이다. 전역 설정을 끄려고 비워 둔 것일 수 있다.
-  [ "$(read_path "$1")" != "$path_before" ] || return 0
-  if [ "$path_before" = 1 ]; then git -C "$1" config --unset core.hooksPath; else git -C "$1" config core.hooksPath "${path_before%"$nl"0}"; fi ||
-    { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before%"$nl"0}" >&2; return 1; }
+# 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
+can_switch_on() {
+  scope="$(git -C "$1" config --show-scope core.hooksPath)"
+  [ $? -le 1 ] || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
+  case "$scope" in
+    *"$(printf '\t').githooks") ;;
+    worktree* | command*) die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다. 바꾼 것은 없다" ;;
+  esac
 }
 
 switch_on() {
-  runnable "$1" || (cd "$1/.githooks" && chmod +x pre-commit pre-push pre-merge-commit) && runnable "$1" || die "훅에 실행 권한을 주지 못했다. install 을 다시 돌린다"
-  path_before="$(read_path "$1")" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
   git -C "$1" config core.hooksPath .githooks || die "git 설정을 바꾸지 못했다"
-  switched=1
-  [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || { restore_path "$1"; die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"; }
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
 
@@ -224,7 +214,7 @@ keep_unsaved() {
     last="$(blob "HEAD:$path")" || exit 1
     # 같은 이름의 폴더로 git add 해 둔 것. 파일로 바꾸면 인덱스에서 사라진다.
     inside="$(git -C "$top" ls-files -- "$path/")" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
-    if [ -n "$inside" ] && ! git -C "$top" diff-files --quiet -- "$path/"; then
+    if [ -n "$inside" ]; then
       set_aside
       (cd "$top" && git ls-files -z -- "$path/" >"$new/inside" && git checkout-index -z --stdin --prefix="$old/staged/" <"$new/inside") || die "git add 한 $name/ 의 사본을 만들지 못했다. 바꾼 것은 없다"
       kept="$kept staged/$path/"
@@ -259,8 +249,11 @@ put_back() {
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
     done
-    # 바꾸기 전에 멈췄으면 그대로 둔다. 함께 쓰는 설정이라 그 사이 다른 worktree 가 켰을 수 있다.
-    [ -z "$switched" ] || restore_path "$top" || return
+    # 잠금을 쥔 채라 그 사이 다른 git 이 바꾼 것은 없다.
+    if [ -n "$added" ]; then
+      if [ -f "$new/before/index" ]; then mv -f "$new/before/index" "$index"; else rm -f "$index"; fi ||
+        { echo "git_hooks: git add 해 둔 것을 되돌리지 못했다. 사본은 $new/before/index 에 있다" >&2; return; }
+    fi
     echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
   fi
   [ -z "$new" ] || rm -rf "$new"
@@ -294,6 +287,8 @@ setup() {
   fi
   if [ "$mode" = on ]; then
     ours "$top" || die "$top 에 bcode 의 .githooks/ 가 없다. install 을 쓴다"
+    can_switch_on "$top"
+    runnable "$top" || (cd "$top/.githooks" && chmod +x pre-commit pre-push pre-merge-commit) && runnable "$top" || die "훅에 실행 권한을 주지 못했다. install 을 다시 돌린다"
     turned_off "$top"
     switch_on "$top"
     return
@@ -316,9 +311,10 @@ setup() {
   # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
   index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
-  new="" swapping="" switched="" locked=1
+  new="" swapping="" added="" locked=1
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
+  can_switch_on "$top"
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   unmerged="$(git -C "$top" ls-files -u -- .githooks)" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
@@ -390,13 +386,17 @@ setup() {
       git update-index --no-assume-unchanged -z --stdin <"$new/marked" && git update-index --no-skip-worktree -z --stdin <"$new/marked" &&
       git -c core.ignoreStat=false add --chmod=+x $executable && git -c core.ignoreStat=false add $others &&
       git -c core.ignoreStat=false diff-files --quiet -- $executable $others
-  ) && mv -f "$new/index" "$index.lock" || die "git add 를 하지 못했다"
+  ) || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
-  switch_on "$top"
-  # 여기서부터는 끊기지 않는다. 바꿔 넣고 나면 잠금은 다른 git 의 것일 수 있다.
+  # 여기서부터는 끊기지 않는다. 켜는 것이 마지막이라, 실패하면 앞의 것만 되돌리면 된다.
   trap '' HUP INT TERM
-  mv -f "$index.lock" "$index" || die "git add 를 하지 못했다"
-  swapping="" locked=""
+  [ ! -f "$index" ] || cp -p "$index" "$new/before/index" || die "git 인덱스를 읽지 못했다"
+  mv -f "$new/index" "$index" || die "git add 를 하지 못했다"
+  added=1
+  switch_on "$top"
+  swapping=""
+  rm -f "$index.lock"
+  locked=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
 }
 

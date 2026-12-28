@@ -217,7 +217,7 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     last="$(git rev-parse HEAD | cut -c 1-10)"
     if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v -e "^$last [^\"]" >/dev/null; then
       # git add 해 둔 다른 것이 있으면 amend 가 그것까지 이 커밋에 넣어 올린다.
-      git diff-index --cached --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop --index 로 되돌린다."
+      git diff-index --cached --ita-invisible-in-index --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop --index 로 되돌린다."
       [ -n "$way" ] || way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
 $(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")
   git commit --amend --no-edit --allow-empty"
@@ -228,8 +228,6 @@ $(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")
   done <<EOF || cannot_look
 $refs
 EOF
-  # 폴더에만 있는 파일로 검사를 통과하면 깨진 커밋이 올라간다.
-  left="$(git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store')" || exit 1
   # 브랜치를 지우거나, 이미 올린 커밋에 태그를 붙이는 푸시는 새로 검사할 코드가 없다. 이 컴퓨터가 기억하는 origin/main 은 옛 주소의 것일 수 있어 원격이 방금 말한 것만 믿는다.
   fresh=0
   while read -r sha _; do
@@ -250,6 +248,8 @@ EOF
 $refs
 EOF
   [ "$fresh" = 0 ] && exit 0
+  # 폴더에만 있는 파일로 검사를 통과하면 깨진 커밋이 올라간다.
+  left="$(git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store')" || exit 1
   if [ -n "$left" ]; then
     echo "bcode: 커밋하지 않은 파일이 있어 멈췄다. 검사하는 것과 올라가는 것이 달라진다." >&2
     printf '%s\n' "$left" | head -n 10 >&2

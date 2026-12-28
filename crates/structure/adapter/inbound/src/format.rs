@@ -27,10 +27,11 @@ impl Format {
             return violation.to_string();
         }
         let text = violation.rule.text();
-        let line = violation.line.map(|line| format!(":{line}")).unwrap_or_default();
+        // 파일의 자리가 문제면 줄이 없다. 도구는 줄이 없으면 오류로 알아보지 못한다.
+        let line = violation.line.map_or_else(|| "1".to_owned(), |line| line.to_string());
         let detail = one_line(&violation.detail);
         format!(
-            "{}{line}: error: [{}] {}. {detail}\n  규칙: {} (근거: {})\n  고치는 법: {}",
+            "{}:{line}: error: [{}] {}. {detail}\n  규칙: {} (근거: {})\n  고치는 법: {}",
             file.display().to_string().replace(['\n', '\r'], " "),
             violation.rule,
             text.title,

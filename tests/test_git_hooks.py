@@ -884,6 +884,7 @@ class GitHooks(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / "lint.sh").write_text("added")
         self.git("add", ".githooks")
+        self.git("update-index", "--assume-unchanged", ".githooks/pre-commit/lint.sh")
         (folder / "lint.sh").unlink()
         folder.rmdir()
         self.install()
@@ -910,7 +911,7 @@ class GitHooks(unittest.TestCase):
         real = shutil.which("git")
         bin_dir = self.repo.parent / "bin"
         bin_dir.mkdir()
-        for broken in ("rev-parse -q --verify :.githooks/run.sh", "config --local core.hooksPath"):
+        for broken in ("rev-parse -q --verify :.githooks/run.sh", "config --show-scope core.hooksPath"):
             with self.subTest(broken):
                 (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *"{broken}"*) exit 128 ;; esac\nexec "{real}" "$@"\n')
                 (bin_dir / "git").chmod(0o755)
@@ -942,6 +943,29 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(1, self.script("install", str(self.repo), PATH=f"{bin_dir}:{self.env['PATH']}").returncode)
         self.assertTrue((peer / ".githooks/pre-commit").exists())
         self.assertEqual(".githooks\n", self.git("config", "core.hooksPath", cwd=peer).stdout)
+
+    def test_a_failed_install_does_not_touch_the_shared_setting(self):
+        self.git("config", "core.hooksPath", "legacy")
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", "local")
+        real, bin_dir, said = shutil.which("git"), self.home / "bin", self.home / "said"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *"core.hooksPath .githooks"*) echo x >>"{said}" ;; esac\nexec "{real}" "$@"\n')
+        (bin_dir / "git").chmod(0o755)
+        r = self.script("install", str(self.repo), "--replace", PATH=f"{bin_dir}:{self.env['PATH']}")
+        self.assertEqual(1, r.returncode)
+        self.assertFalse(said.exists(), "바꿨다가 되돌리지 않는다")
+        self.assertFalse((self.repo / ".githooks").exists())
+
+    def test_an_install_stopped_right_after_turning_on_is_finished(self):
+        self.git("config", "core.hooksPath", "legacy")
+        real, bin_dir = shutil.which("git"), self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *"core.hooksPath .githooks"*) "{real}" "$@"; kill -TERM $PPID; exit 0 ;; esac\nexec "{real}" "$@"\n')
+        (bin_dir / "git").chmod(0o755)
+        self.assertEqual(0, self.script("install", str(self.repo), "--replace", PATH=f"{bin_dir}:{self.env['PATH']}").returncode)
+        self.assertTrue((self.repo / ".githooks/pre-commit").exists())
+        self.assertIn(".githooks/run.sh", self.git("ls-files").stdout)
 
     def test_a_file_added_as_the_hooks_folder_is_kept_aside(self):
         (self.repo / ".githooks").write_text("added")

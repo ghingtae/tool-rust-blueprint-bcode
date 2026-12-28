@@ -232,7 +232,7 @@ fn a_build_tool_gets_one_error_line_with_the_place_for_each_violation() -> Check
             here.join("src/ordering/domain/주문 서.py").display()
         ),
         format!(
-            "{}: error: [A01] 파일은 정해진 자리에만 둔다. 'ordering/etc' 는 계층 자리가 아니다",
+            "{}:1: error: [A01] 파일은 정해진 자리에만 둔다. 'ordering/etc' 는 계층 자리가 아니다",
             here.join("src/ordering/etc/a.py").display()
         ),
     ];
@@ -242,7 +242,7 @@ fn a_build_tool_gets_one_error_line_with_the_place_for_each_violation() -> Check
     // 설정이 틀렸거나 없어도 이유가 오류로 나온다. 설정 파일의 이름이 달라도 그 파일을 가리킨다.
     fs::write(repo.join("other.toml"), format!("nope = 1\n{config}"))?;
     let broken = bcode(&repo, &["--format", "build", "--config", "other.toml"])?;
-    let place = format!("{}: error: [A11] ", here.join("other.toml").display());
+    let place = format!("{}:1: error: [A11] ", here.join("other.toml").display());
     assert_eq!(Some(1), broken.status.code());
     assert!(
         errors(&broken).iter().any(|line| line.starts_with(&place) && line.contains("nope")),
