@@ -276,24 +276,30 @@ keep_unsaved() {
   [ -z "$kept" ] || echo "커밋하지 않은 내용의 사본을 $old 에 두었다:$kept"
 }
 
-# 레포에서 고친 훅 "$@" 를 살린다. Git LFS 처럼 commands.sh 로 옮길 수 없는 명령은 여기에 넣는다.
-# 검사(run.sh)를 부르지 않게 고친 것은 살리면 검사가 돌지 않는다. 사본을 두고 새로 만든다.
+# 새로 만들 훅을 $hooks 에, 레포에서 고쳐 손대지 않을 훅을 $edited 에 둔다. Git LFS 처럼 commands.sh 로 옮길 수 없는 명령은 훅에 바로 넣는다.
+# 검사(run.sh)를 부르지 않게 고친 것은 그대로 두면 검사가 돌지 않는다. 사본을 두고 새로 만든다.
 keep_edited() {
-  ours "$top" || return 0
-  for name in "$@"; do
+  hooks="" edited=""
+  for name in pre-commit pre-push pre-merge-commit; do
     mine="$top/.githooks/$name"
-    [ -f "$mine" ] && [ ! -L "$mine" ] || continue
-    # Windows 에서 받은 파일은 줄 끝에 CR 이 있다.
-    tr -d '\r' <"$mine" >"$new/mine" || die "쓰던 $name 을 읽지 못했다. 바꾼 것은 없다"
-    if cmp -s "$new/mine" "$new/$name"; then continue; fi
-    if grep -Eq "^[^#]*run\.sh[\"']? $name" "$new/mine"; then
-      cp "$mine" "$new/$name" || die "쓰던 $name 을 복사하지 못했다. 바꾼 것은 없다"
-      echo "$name: 이 레포에서 고친 것이라 그대로 두었다."
-    else
-      set_aside
-      cp -p "$mine" "$old/$name" || die "쓰던 $name 의 사본을 만들지 못했다. 바꾼 것은 없다"
-      echo "$name: 검사를 부르지 않아 새로 만들었다. 쓰던 것의 사본은 $old/$name 에 있다. 더 필요한 명령이 있으면 새 파일에 옮긴다."
+    if ours "$top" && [ -f "$mine" ] && [ ! -L "$mine" ]; then
+      # Windows 에서 받은 파일은 줄 끝에 CR 이 있다.
+      tr -d '\r' <"$mine" >"$new/mine" || die "쓰던 $name 을 읽지 못했다. 바꾼 것은 없다"
+      # pre-merge-commit 은 run.sh 에 pre-commit 을 시킨다.
+      stage="${name%pre-merge-commit}"
+      if cmp -s "$new/mine" "$new/$name"; then
+        :
+      elif grep -Eq "^[^#]*run\.sh[\"']? ${stage:-pre-commit}" "$new/mine"; then
+        edited="$edited $name"
+        echo "$name: 이 레포에서 고친 것이라 그대로 두었다."
+        continue
+      else
+        set_aside
+        cp -p "$mine" "$old/$name" || die "쓰던 $name 의 사본을 만들지 못했다. 바꾼 것은 없다"
+        echo "$name: 검사를 부르지 않아 새로 만들었다. 쓰던 것의 사본은 $old/$name 에 있다. 더 필요한 명령이 있으면 새 파일에 옮긴다."
+      fi
     fi
+    hooks="$hooks $name"
   done
 }
 
@@ -303,6 +309,8 @@ put_back() {
     for name in $hook_files; do
       # 바꾸지 않은 파일은 그 사이 사용자가 고쳤을 수 있어 건드리지 않는다.
       case " $changing " in *" $name "*) ;; *) continue ;; esac
+      # 새 파일이 옮겨지지 않고 남아 있으면 바꾸지 못한 것이다.
+      [ ! -e "$new/$name" ] || [ ! -e "$top/.githooks/$name" ] || continue
       rm -rf "$top/.githooks/$name"
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
@@ -413,7 +421,7 @@ setup() {
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$new/$name" || die "$name 을 만들지 못했다. 바꾼 것은 없다"
   done
-  keep_edited pre-commit pre-push pre-merge-commit
+  keep_edited
   printf '%s\n' "$list" >"$new/secret_names.txt" || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   chmod +x "$new/pre-commit" "$new/pre-push" "$new/pre-merge-commit" || die "실행 권한을 주지 못했다. 바꾼 것은 없다"
   made="secret_names.txt .gitattributes"
@@ -430,7 +438,7 @@ setup() {
     sh -n "$new/commands.sh" || die "명령을 셸이 읽지 못한다. --lint, --test, --build 를 본다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
-  keep_unsaved $made run.sh pre-commit pre-push pre-merge-commit
+  keep_unsaved $made run.sh $hooks
   mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
   for name in $hook_files; do
     [ -e "$top/.githooks/$name" ] || [ -L "$top/.githooks/$name" ] || continue
@@ -447,9 +455,20 @@ setup() {
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
     echo "옛 파일을 $old 로 옮겨 두었다:$moved"
   fi
-  for name in $made run.sh pre-commit pre-push pre-merge-commit; do
+  for name in $made run.sh $hooks; do
     changing="$changing $name"
     mv -f "$new/$name" "$top/.githooks/$name" || die "$name 을 바꾸지 못했다. install 을 다시 돌린다"
+  done
+  # 손대지 않은 훅도 실행 권한은 있어야 돈다. 아직 git 에 없는 것만 새 파일처럼 넣고, 고치고 있는 내용은 git add 하지 않는다.
+  for name in $edited; do
+    chmod +x "$top/.githooks/$name" || die "$name 에 실행 권한을 주지 못했다"
+    tracked="$(git -C "$top" ls-files ".githooks/$name")" && empty="$(git -C "$top" diff-files --name-only --diff-filter=A -- ".githooks/$name")" || die "$name 을 git 이 아는지 확인하지 못했다"
+    if [ -z "$tracked" ] || [ -n "$empty" ]; then
+      hooks="$hooks $name"
+    else
+      # --chmod 는 폴더의 내용까지 넣는다. 있던 내용에 권한만 바꾼다.
+      staged="$(blob ":.githooks/$name")" && (cd "$top" && GIT_INDEX_FILE="$new/index" git update-index --cacheinfo "100755,$staged,.githooks/$name") || die "git add 를 하지 못했다"
+    fi
   done
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
   staged="run.sh $made"
@@ -461,11 +480,11 @@ setup() {
   (
     export GIT_INDEX_FILE="$new/index"
     # 바뀌어도 모른 척하라고 해 둔 파일은 git add 가 말없이 건너뛴다. 풀고 넣은 뒤 정말 들어갔는지 본다.
-    executable=".githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit"
+    executable="$([ -z "$hooks" ] || printf '.githooks/%s ' $hooks)"
     others="$(printf '.githooks/%s ' $staged)"
     cd "$top" && git ls-files -z -- $executable $others >"$new/marked" &&
       git update-index --no-assume-unchanged -z --stdin <"$new/marked" && git update-index --no-skip-worktree -z --stdin <"$new/marked" &&
-      git -c core.ignoreStat=false add --chmod=+x $executable && git -c core.ignoreStat=false add $others &&
+      { [ -z "$executable" ] || git -c core.ignoreStat=false add --chmod=+x $executable; } && git -c core.ignoreStat=false add $others &&
       git -c core.ignoreStat=false diff-files --quiet -- $executable $others
   ) || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"

@@ -176,10 +176,11 @@ class Delivery(unittest.TestCase):
                 self.assert_ok(self.run_it("claim"))
 
     def test_a_document_folder_that_holds_source_is_code(self):
-        for folder in ("Design", "Docs"):
-            with self.subTest(folder):
+        for folder, path in (("Design", "Design/src"), ("Docs", "./Docs"), ("Design", "scripts/../Design/src"), ("Design", None)):
+            with self.subTest(folder=folder, path=path):
                 self.setUp()
-                (self.repo / "archcheck.toml").write_text(f'contexts = ["theme"]\n[[root]]\npath = "{folder}/src"\nlang = "typescript"\n')
+                root = f'[[root]]\npath = "{path}"\nlang = "python"\n' if path else 'root = [{ path = "Design/src", lang = "python" }]\n'
+                (self.repo / "archcheck.toml").write_text('contexts = ["theme"]\n' + root)
                 (self.repo / folder).mkdir(exist_ok=True)
                 self.commit(f"{folder}/theme.js", "red")
                 self.assert_ok(self.run_it("claim"))

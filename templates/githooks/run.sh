@@ -288,6 +288,10 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
   asked="" received="" address="$3"
   # amend 는 지금 브랜치만 옮긴다. 함께 올리는 태그와 다른 브랜치는 옛 커밋에 남는다.
   current="$(git symbolic-ref -q HEAD || echo HEAD)"
+  # Git LFS 처럼 레포에서 pre-push 에 더한 명령이 올릴 것을 먼저 읽으면 여기에는 아무것도 오지 않는다. 지금 브랜치를 올린다고 보고 검사한다.
+  if [ -z "$refs" ] && grep -Eqv '^(#.*|exec sh "\$\(dirname "\$0"\)/run\.sh" pre-push "\$@")?.?$' .githooks/pre-push; then
+    refs="$(git rev-parse HEAD) $current $current" || cannot_look
+  fi
   stays="$(printf '%s\n' "$refs" | while read -r sha ref from; do
     case "$sha" in (*[!0]*) ;; (*) continue ;; esac
     [ "$from" = HEAD ] || [ "$from" = "$current" ] || echo "$ref"

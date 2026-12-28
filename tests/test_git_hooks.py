@@ -525,13 +525,32 @@ class GitHooks(unittest.TestCase):
 
     def test_updating_keeps_commands_the_repo_added_to_a_hook(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
-        hook = self.repo / ".githooks/pre-push"
-        mine = hook.read_text().replace("exec sh", "echo TEAM >&2\nexec sh")
-        hook.write_text(mine)
+        hooks = [self.repo / ".githooks" / name for name in ("pre-commit", "pre-push", "pre-merge-commit")]
+        for hook in hooks:
+            hook.write_text(hook.read_text().replace("exec sh", "echo TEAM >&2\nexec sh"))
         self.commit()
-        self.assertIn("pre-push: 이 레포에서 고친 것", self.install().stdout)
-        self.assertEqual(mine, hook.read_text())
-        self.assertEqual("", self.git("status", "--porcelain").stdout)
+        # 아직 git add 하지 않은 것은 그대로 둔다.
+        hooks[1].write_text(hooks[1].read_text() + "# 나만\n")
+        mine = [hook.read_text() for hook in hooks]
+        self.assertEqual(3, self.install().stdout.count("이 레포에서 고친 것"))
+        self.assertEqual(mine, [hook.read_text() for hook in hooks])
+        self.assertEqual(" M .githooks/pre-push\n", self.git("status", "--porcelain").stdout)
+
+    def test_a_command_that_reads_what_is_pushed_first_does_not_skip_the_checks(self):
+        self.with_remote()
+        commands = self.repo / ".githooks/commands.sh"
+        commands.write_text(commands.read_text().replace("echo B >> ../log", "echo BUILD >&2; false"))
+        hook = self.repo / ".githooks/pre-push"
+        hook.write_text(hook.read_text().replace("exec sh", "cat >/dev/null\nexec sh"))
+        self.commit("b.txt")
+        r = self.push()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("BUILD", r.stderr)
+        # 올릴 것이 없으면 전처럼 지나간다.
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        r = self.push()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("BUILD", r.stderr)
 
     def test_updating_replaces_a_hook_that_no_longer_checks_and_keeps_a_copy(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
@@ -547,10 +566,14 @@ class GitHooks(unittest.TestCase):
         self.install("--lint", "true", "--test", "true", "--build", "true")
         self.commit()
         hook = self.repo / ".githooks/pre-push"
-        path = self.stand_in("mv", f'case "$*" in *"/before/"*) ;; *".new."*"/secret_names.txt "*) echo "# EDIT" >>"{hook}"; exit 1 ;; esac\nexec REAL "$@"\n')
-        r = self.script("install", str(self.repo), **path)
-        self.assertIn("쓰던 훅으로 되돌렸다", r.stderr)
-        self.assertIn("# EDIT", hook.read_text())
+        for at in ("secret_names.txt", "pre-push"):
+            with self.subTest(at):
+                self.git("checkout", "-q", "--", ".githooks")
+                shutil.rmtree(self.home / "stand-in-mv", ignore_errors=True)
+                path = self.stand_in("mv", f'case "$*" in *"/before/"*) ;; *".new."*"/{at} "*) echo "# EDIT" >>"{hook}"; exit 1 ;; esac\nexec REAL "$@"\n')
+                r = self.script("install", str(self.repo), **path)
+                self.assertIn("쓰던 훅으로 되돌렸다", r.stderr)
+                self.assertIn("# EDIT", hook.read_text())
 
     def test_cdpath_does_not_confuse_where_git_is(self):
         self.assertEqual(0, self.script("install", ".", CDPATH=".").returncode)
