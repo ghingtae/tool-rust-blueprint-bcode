@@ -71,8 +71,12 @@ roots() {
     /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); if (!inside && /root/) strange = 1; next }
     inside && /^[ \t]*(lang|path)[ \t]*=/ {
       key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
-      value = $0; sub(/^[^=]*=[ \t]*["\047]/, "", value); sub(/["\047].*/, "", value)
-      if (value ~ /\\/) strange = 1
+      value = $0; sub(/^[^=]*=[ \t]*/, "", value)
+      quote = substr(value, 1, 1); value = substr(value, 2); end = index(value, quote)
+      # 뒤에 남은 것이 설명이 아니거나, 셸이 다르게 읽을 글자가 있으면 읽지 못한 것이다.
+      if (quote !~ /["\047]/ || !end || substr(value, end + 1) !~ /^[ \t\r]*(#.*)?$/) strange = 1
+      value = substr(value, 1, end - 1)
+      if (value ~ /[\\"$`]/) strange = 1
       if (key == "lang") lang = value; else path = value
     }
     END { flush(); exit strange }
@@ -162,11 +166,6 @@ switch_on() {
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
 
-# git 인덱스에 든 훅. $1 레포
-staged_hooks() {
-  (cd "$1" && git ls-files -s -- $(printf '.githooks/%s ' $hook_files))
-}
-
 # 바꾸다 멈추면 쓰던 훅으로 되돌린다. setup 이 끝날 때 늘 부른다.
 put_back() {
   if [ -n "$swapping" ]; then
@@ -175,14 +174,10 @@ put_back() {
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
     done
-    if [ "$(staged_hooks "$top")" != "$staged" ]; then
-      (cd "$top" && git rm -qf --cached --ignore-unmatch -- $(printf '.githooks/%s ' $hook_files) && printf '%s\n' "$staged" | sed '/^$/d' | git update-index --index-info) ||
-        echo "git_hooks: git add 한 것을 되돌리지 못했다. git status 로 .githooks/ 를 본다" >&2
-    fi
     echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
   fi
   [ -z "$new" ] || rm -rf "$new"
-  rmdir "$lock"
+  rm -f "$index.lock"
 }
 
 setup() {
@@ -230,8 +225,9 @@ setup() {
   esac
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   # 둘이 함께 설치하면 한쪽이 되돌리면서 다른 쪽이 만든 훅을 지운다.
-  lock="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/bcode-install.lock"
-  mkdir "$lock" 2>/dev/null || die "다른 설치가 돌고 있다. 끝나면 다시 한다. 도는 것이 없으면 $lock 폴더를 지운다. 바꾼 것은 없다"
+  # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
+  index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
+  (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
   new="" swapping=""
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
@@ -275,7 +271,8 @@ setup() {
     [ -e "$top/.githooks/$name" ] || [ -L "$top/.githooks/$name" ] || continue
     cp -pPR "$top/.githooks/$name" "$new/before/$name" || die "쓰던 $name 을 복사하지 못했다. 바꾼 것은 없다"
   done
-  staged="$(staged_hooks "$top")" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  # git add 는 사본에 하고 마지막에 바꿔 넣는다. 그 전에 멈추면 git add 해 둔 것이 그대로다.
+  [ ! -f "$index" ] || cp -p "$index" "$new/index" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
   swapping=1
   if [ -n "$moved" ]; then
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
@@ -285,10 +282,16 @@ setup() {
     mv -f "$new/$name" "$top/.githooks/$name" || die "$name 을 바꾸지 못했다. install 을 다시 돌린다"
   done
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
-  git -C "$top" add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit &&
-    git -C "$top" add .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes || die "git add 를 하지 못했다"
+  staged="run.sh $made"
+  # 쓰던 commands.sh 에 아직 git add 하지 않은 변경이 있으면 그대로 둔다.
+  git -C "$top" ls-files --error-unmatch .githooks/commands.sh >/dev/null 2>&1 || staged="run.sh commands.sh secret_names.txt .gitattributes"
+  (
+    export GIT_INDEX_FILE="$new/index"
+    cd "$top" && git add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit && git add $(printf '.githooks/%s ' $staged)
+  ) && mv -f "$new/index" "$index.lock" || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
   switch_on "$top"
+  mv -f "$index.lock" "$index" || die "git add 를 하지 못했다"
   swapping=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
 }

@@ -131,7 +131,7 @@ cannot_look() {
 
 # 그대로 붙여 넣을 명령. 어느 폴더에서 해도 되고, 이름의 * 나 [ 를 무늬로 읽지 않게 적는다.
 take_out() {
-  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -- ':(top,literal)&'|"
+  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -f -- ':(top,literal)&'|"
 }
 
 # $1 찾은 것, $2 빼는 법
@@ -233,16 +233,12 @@ EOF
     checked="$(printf '%s\n' "$there" | sed -n -e 's|^\([0-9a-f]*\)[[:space:]]*refs/heads/.*|^\1|p' -e 's|^\([0-9a-f]*\)[[:space:]]*refs/tags/.*|^\1|p')" || cannot_look
     new="$(not_checked "$sha")" || cannot_look
     [ -n "$new" ] || continue
-    same=1
-    [ "$(git rev-parse -q --verify "$sha^{tree}")" = "$(git rev-parse -q --verify "HEAD^{tree}")" ] || same=0
-    # 막기 전에, 원격에 이미 있는데 이 컴퓨터가 모르는 것은 아닌지 본다.
-    if [ "$same" = 0 ] || [ -n "$left" ]; then
-      receive
-      new="$(not_checked "$sha")" || cannot_look
-      [ -n "$new" ] || continue
-    fi
+    # 원격에 이미 있는데 이 컴퓨터가 모르는 것은 아닌지 본다.
+    receive
+    new="$(not_checked "$sha")" || cannot_look
+    [ -n "$new" ] || continue
     fresh=1
-    if [ "$same" = 0 ]; then
+    if [ "$(git rev-parse -q --verify "$sha^{tree}")" != "$(git rev-parse -q --verify "HEAD^{tree}")" ]; then
       echo "bcode: 지금 꺼내 둔 커밋이 아닌 것을 올리려 해서 멈췄다. 검사는 지금 폴더에서 한다. 올릴 브랜치를 git switch 로 꺼내고, 하나씩 올린다." >&2
       exit 1
     fi

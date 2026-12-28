@@ -709,6 +709,8 @@ class GitHooks(unittest.TestCase):
         (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
         self.git("add", "-A")
         (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n# 고치던 것\n")
+        (self.repo / ".githooks/pre-push").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
+        self.git("add", "-N", ".githooks/pre-push")
         before = self.git("status", "--porcelain").stdout, self.git("ls-files", "-s").stdout
         lock = self.repo / ".git/config.lock"
         lock.write_text("")
@@ -717,19 +719,62 @@ class GitHooks(unittest.TestCase):
         lock.unlink()
         self.install()
 
-    def test_two_installs_do_not_run_together(self):
+    def test_an_install_does_not_run_while_git_is_changing_the_repo(self):
         self.install()
         before = {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()}
-        lock = self.repo / ".git/bcode-install.lock"
-        lock.mkdir()
+        lock = self.repo / ".git/index.lock"
+        lock.write_text("")
         r = self.script("install", str(self.repo))
         self.assertEqual(1, r.returncode)
-        self.assertIn(str(lock.name), r.stderr)
+        self.assertIn("index.lock", r.stderr)
         self.assertTrue(lock.exists(), "남의 잠금을 지우지 않는다")
         self.assertEqual(before, {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()})
-        lock.rmdir()
+        lock.unlink()
         self.install()
         self.assertFalse(lock.exists())
+
+    def test_an_update_leaves_what_was_not_staged_in_the_commands(self):
+        self.install()
+        commands = self.repo / ".githooks/commands.sh"
+        for line in ("# staged\n", "# local only\n"):
+            commands.write_text(commands.read_text() + line)
+            if line == "# staged\n":
+                self.git("add", ".githooks/commands.sh")
+        self.install()
+        staged = self.git("show", ":.githooks/commands.sh").stdout
+        self.assertIn("# staged", staged)
+        self.assertNotIn("# local only", staged)
+
+    def test_an_apostrophe_in_a_root_is_part_of_the_path(self):
+        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "dev\'s app"  # 설명\nlang = "python"\n')
+        self.install()
+        self.assertIn('in_project "dev\'s app" ', (self.repo / ".githooks/commands.sh").read_text())
+
+    def test_a_tag_on_a_commit_that_a_colleague_built_on_is_not_checked_again(self):
+        self.with_remote()
+        built = (self.home / "log").read_text()
+        peer = self.home / "peer"
+        self.git("clone", "-q", "-b", "main", str(self.home / "remote.git"), str(peer))
+        self.git("commit", "-q", "--allow-empty", "-m", "동료", cwd=peer)
+        self.assertEqual(0, self.git("push", "-q", "origin", "main", cwd=peer).returncode)
+        self.git("tag", "old")
+        r = self.push("old")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(built, (self.home / "log").read_text())
+
+    def test_the_command_to_take_out_works_when_the_file_was_edited_again(self):
+        self.with_remote()
+        self.only_look_for_secret()
+        secret = self.repo / "a.secret"
+        secret.write_text("1")
+        self.git("add", "a.secret")
+        secret.write_text("2")
+        r = self.git("commit", "-q", "-m", "x")
+        self.assertEqual(1, r.returncode)
+        command = next(line for line in r.stderr.splitlines() if line.startswith("  git rm "))
+        done = subprocess.run(["sh", "-c", command], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual("2", secret.read_text())
 
     def test_a_name_the_hooks_would_refuse_is_refused_when_installing(self):
         copy = self.home / "copy"
