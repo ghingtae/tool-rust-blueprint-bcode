@@ -72,6 +72,7 @@ roots() {
     inside && /^[ \t]*(lang|path)[ \t]*=/ {
       key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
       value = $0; sub(/^[^=]*=[ \t]*["\047]/, "", value); sub(/["\047].*/, "", value)
+      if (value ~ /\\/) strange = 1
       if (key == "lang") lang = value; else path = value
     }
     END { flush(); exit strange }
@@ -161,6 +162,11 @@ switch_on() {
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
 
+# git 인덱스에 든 훅. $1 레포
+staged_hooks() {
+  (cd "$1" && git ls-files -s -- $(printf '.githooks/%s ' $hook_files))
+}
+
 # 바꾸다 멈추면 쓰던 훅으로 되돌린다. setup 이 끝날 때 늘 부른다.
 put_back() {
   if [ -n "$swapping" ]; then
@@ -169,9 +175,14 @@ put_back() {
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
     done
+    if [ "$(staged_hooks "$top")" != "$staged" ]; then
+      (cd "$top" && git rm -qf --cached --ignore-unmatch -- $(printf '.githooks/%s ' $hook_files) && printf '%s\n' "$staged" | sed '/^$/d' | git update-index --index-info) ||
+        echo "git_hooks: git add 한 것을 되돌리지 못했다. git status 로 .githooks/ 를 본다" >&2
+    fi
     echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
   fi
-  rm -rf "$new"
+  [ -z "$new" ] || rm -rf "$new"
+  rmdir "$lock"
 }
 
 setup() {
@@ -218,6 +229,12 @@ setup() {
     *) die ".gitignore 가 훅을 무시하는지 확인하지 못했다. 바꾼 것은 없다" ;;
   esac
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
+  # 둘이 함께 설치하면 한쪽이 되돌리면서 다른 쪽이 만든 훅을 지운다.
+  lock="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/bcode-install.lock"
+  mkdir "$lock" 2>/dev/null || die "다른 설치가 돌고 있다. 끝나면 다시 한다. 도는 것이 없으면 $lock 폴더를 지운다. 바꾼 것은 없다"
+  new="" swapping=""
+  trap put_back EXIT
+  trap 'exit 1' HUP INT TERM
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   # 옛 파일은 커밋에 섞이거나 푸시를 막지 않게 작업 폴더 밖에 둔다. 모두 복사한 뒤에야 지운다. 그 전에 멈추면 쓰던 훅이 그대로다.
@@ -235,9 +252,6 @@ setup() {
   fi
   # 새 파일을 모두 만든 뒤에 한꺼번에 바꾼다. 만들다 멈추면 쓰던 훅이 그대로다.
   new="$(mktemp -d "$top/.githooks/.new.XXXXXX")" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
-  swapping=""
-  trap put_back EXIT
-  trap 'exit 1' HUP INT TERM
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$new/$name" || die "$name 을 만들지 못했다. 바꾼 것은 없다"
   done
@@ -261,6 +275,7 @@ setup() {
     [ -e "$top/.githooks/$name" ] || [ -L "$top/.githooks/$name" ] || continue
     cp -pPR "$top/.githooks/$name" "$new/before/$name" || die "쓰던 $name 을 복사하지 못했다. 바꾼 것은 없다"
   done
+  staged="$(staged_hooks "$top")" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
   swapping=1
   if [ -n "$moved" ]; then
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"

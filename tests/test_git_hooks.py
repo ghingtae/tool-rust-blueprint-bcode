@@ -6,7 +6,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -663,30 +662,6 @@ class GitHooks(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.assertIn("  git commit --amend", self.push(ref).stderr)
 
-    def test_a_message_about_rewriting_is_not_rewriting(self):
-        self.commit_a_secret()
-        time.sleep(1.1)  # 고쳐 쓰는 커밋은 쓴 때가 앞 커밋과 같다.
-        (self.repo / "guide.md").write_text("x")
-        self.git("add", "guide.md")
-        r = self.git("commit", "-q", "-m", "document git commit --amend usage")
-        self.assertEqual(0, r.returncode, r.stderr)
-
-    def test_rewriting_with_a_new_date_is_still_rewriting(self):
-        self.commit_a_secret()
-        time.sleep(1.1)
-        for how in ("--reset-author", "--date=now"):
-            with self.subTest(how=how):
-                self.assertEqual(1, self.git("commit", "-q", "--amend", "-m", "y", how).returncode)
-
-    def test_rewriting_is_noticed_where_the_calling_command_cannot_be_seen(self):
-        self.commit_a_secret()
-        tools = self.home / "tools"
-        tools.mkdir()
-        (tools / "ps").write_text("#!/bin/sh\nexit 1\n")
-        (tools / "ps").chmod(0o755)
-        path = f"{tools}{os.pathsep}{self.env['PATH']}"
-        self.assertEqual(1, self.git("commit", "-q", "--amend", "-m", "y", PATH=path).returncode)
-
     def test_an_install_that_fails_at_the_end_puts_the_old_hooks_back(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
         hooks = self.repo / ".githooks"
@@ -706,6 +681,56 @@ class GitHooks(unittest.TestCase):
         self.install()
         self.assertTrue((hooks / "secret_names.txt").exists())
 
+    def test_a_secret_that_stays_when_the_last_commit_is_rewritten_is_stopped_when_pushed(self):
+        self.commit_a_secret()
+        self.assertEqual(0, self.git("commit", "-q", "--amend", "-m", "y").returncode)
+        r = self.push()
+        self.assertEqual(1, r.returncode)
+        self.assertIn("a.secret", r.stderr)
+
+    def test_a_secret_put_back_is_stopped_however_the_commit_is_made(self):
+        self.commit_a_secret()
+        self.git("rm", "-q", "--cached", "a.secret")
+        self.assertEqual(0, self.git("commit", "-q", "-m", "뺌").returncode)
+        self.git("add", "a.secret")
+        for how in (("-m", "x"), ("-C", "HEAD"), ("--amend", "--no-edit")):
+            with self.subTest(how=how):
+                self.assertEqual(1, self.git("commit", "-q", *how).returncode)
+
+    def test_a_tag_pushed_with_the_branch_is_not_left_behind(self):
+        self.commit_a_secret()
+        self.git("tag", "-a", "v1", "-m", "x")
+        r = self.git("push", "-q", "origin", "main", "v1")
+        self.assertEqual(1, r.returncode)
+        self.assertNotIn("  git ", r.stderr)
+
+    def test_an_install_that_cannot_turn_on_the_hooks_leaves_nothing_staged(self):
+        (self.repo / ".githooks").mkdir()
+        (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
+        self.git("add", "-A")
+        (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n# 고치던 것\n")
+        before = self.git("status", "--porcelain").stdout, self.git("ls-files", "-s").stdout
+        lock = self.repo / ".git/config.lock"
+        lock.write_text("")
+        self.assertEqual(1, self.script("install", str(self.repo)).returncode)
+        self.assertEqual(before, (self.git("status", "--porcelain").stdout, self.git("ls-files", "-s").stdout))
+        lock.unlink()
+        self.install()
+
+    def test_two_installs_do_not_run_together(self):
+        self.install()
+        before = {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()}
+        lock = self.repo / ".git/bcode-install.lock"
+        lock.mkdir()
+        r = self.script("install", str(self.repo))
+        self.assertEqual(1, r.returncode)
+        self.assertIn(str(lock.name), r.stderr)
+        self.assertTrue(lock.exists(), "남의 잠금을 지우지 않는다")
+        self.assertEqual(before, {f.name: f.read_bytes() for f in (self.repo / ".githooks").iterdir()})
+        lock.rmdir()
+        self.install()
+        self.assertFalse(lock.exists())
+
     def test_a_name_the_hooks_would_refuse_is_refused_when_installing(self):
         copy = self.home / "copy"
         for part in ("scripts/git_hooks.sh", "templates/githooks", "rules"):
@@ -718,41 +743,12 @@ class GitHooks(unittest.TestCase):
     def test_a_root_written_in_a_way_we_do_not_read_is_refused(self):
         config = self.repo / "archcheck.toml"
         good = '[[root]]\npath = "src"\nlang = "typescript"\n'
-        for other in ('[[root]]\n"path" = "api"\nlang = "python"\n', '[["root"]]\npath = "api"\nlang = "python"\n'):
+        for other in ('[[root]]\n"path" = "api"\nlang = "python"\n', '[["root"]]\npath = "api"\nlang = "python"\n', '[[root]]\npath = "w\\u0065b"\nlang = "python"\n'):
             with self.subTest(other=other):
                 config.write_text(good + other)
                 self.assertEqual(2, len(tomllib.loads(config.read_text())["root"]))
                 self.assertEqual(1, self.script("install", str(self.repo)).returncode)
                 self.assertFalse((self.repo / ".githooks").exists())
-
-    def test_rewriting_the_last_commit_is_compared_with_the_one_before_it(self):
-        self.with_remote()
-        self.only_look_for_secret()
-        self.git("config", "alias.again", "commit --amend --no-edit")
-        (self.repo / "a.secret").write_text("x")
-        self.git("add", "-A")
-        self.without_hooks("commit", "-q", "-m", "x")
-        for how in (("commit", "--amend", "-m", "y"), ("again",)):
-            with self.subTest(how=how):
-                r = self.git(*how)
-                self.assertEqual(1, r.returncode)
-                self.assertIn("a.secret", r.stderr)
-        self.assertEqual(0, self.commit("b.txt").returncode, "고쳐 쓰는 것이 아니면 이번에 넣은 것만 본다")
-        # 지운 것을 되돌려 고쳐 쓰면 넣은 것이 없다.
-        self.git("rm", "-q", "--cached", "a.secret")
-        self.assertEqual(0, self.git("commit", "-q", "-m", "뺌").returncode)
-        (self.repo / "note.txt").write_text("x")
-        self.git("add", "-A")
-        r = self.git("commit", "-q", "--amend", "-m", "되돌림")
-        self.assertEqual(0, r.returncode, r.stderr)
-
-    def test_the_first_commit_can_be_rewritten(self):
-        self.install("--lint", "true", "--test", "true", "--build", "true")
-        self.assertEqual(0, self.commit().returncode)
-        r = self.git("commit", "-q", "--amend", "-m", "y")
-        self.assertEqual(0, r.returncode, r.stderr)
-        (self.repo / ".githooks/secret_names.txt").write_text("**/a.txt\n")
-        self.assertEqual(1, self.git("commit", "-q", "--amend", "-m", "z").returncode)
 
     def test_the_first_push_to_a_new_address_is_checked(self):
         """이 컴퓨터가 기억하는 origin/main 은 옛 주소의 것이다."""

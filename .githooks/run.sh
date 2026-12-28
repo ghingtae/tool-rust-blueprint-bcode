@@ -144,17 +144,7 @@ stop_if_secret() {
   failed "비밀 파일 검사"
 }
 
-# git commit --amend 인가. git 은 훅에 알려 주지 않는다. 고쳐 쓰는 커밋은 쓴 때를 앞 커밋에서 물려받으므로 그것을 본다.
-# 우연히 같을 수도 있고 쓴 때를 새로 정하는 옵션도 있어, 볼 수 있으면 훅을 부른 git 의 명령도 본다. Windows 에서는 볼 수 없다.
-amending() {
-  said="$(ps -ww -o args= -p "$PPID" 2>/dev/null)"
-  if [ -n "$said" ]; then
-    printf '%s\n' "$said" | grep -Eq ' --am(e|en|end)?( |$)' || return 1
-    printf '%s\n' "$said" | grep -Eq ' --(res|da)' && return 0
-  fi
-  [ "${GIT_AUTHOR_DATE:-}" = "@$(git -c log.showSignature=false log -1 --format=%ad --date=raw)" ]
-}
-
+# 앞 커밋에 이미 든 것은 여기서 보지 않는다. git 은 커밋을 고쳐 쓰는 중인지(--amend) 알려 주지 않는다. 올릴 때 커밋마다 보므로 그때 막힌다.
 if [ "$stage" = pre-commit ]; then
   # 커밋이 하나도 없으면 1, 알아보지 못하면 그보다 크다.
   base="$(git rev-parse -q --verify HEAD)"
@@ -163,19 +153,9 @@ if [ "$stage" = pre-commit ]; then
     1) base="$(git hash-object -t tree --stdin </dev/null)" || cannot_look ;;
     *) cannot_look ;;
   esac
-  parents=""
-  # 고쳐 쓰는 커밋은 마지막 커밋이 아니라 그 앞의 커밋과 견준다. 이력이 끊긴 커밋은 앞을 알 수 없어 그대로 둔다.
-  if amending && ! grep -qsx "$base" "$(git rev-parse --git-path shallow)"; then
-    parents="$(git rev-list --parents -n 1 HEAD)" || cannot_look
-    set -- $parents
-    shift
-    base="${1:-$(git hash-object -t tree --stdin </dev/null)}"
-    [ $# -eq 0 ] || shift
-    parents="$*"
-  fi
   found="$(secrets diff-index --cached --ita-invisible-in-index "$base")" || cannot_look
   # 병합하는 커밋이면 합치는 쪽에 이미 있던 파일은 뺀다. 저절로 하는 병합은 아직 MERGE_HEAD 가 없고 이름을 환경 변수로 준다.
-  for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null) $parents; do
+  for other in $(env | sed -n 's/^GITHEAD_\([0-9a-f]*\)=.*/\1/p') $(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null); do
     [ -n "$found" ] || break
     changed="$(secrets diff-index --cached --ita-invisible-in-index "$other")" || cannot_look
     # grep 은 없으면 1, 고장 나면 2 이상이다.
@@ -205,6 +185,12 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
   # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽고 맨 뒤로 옮긴다. 모르는 꼴은 ? 로 두어 막는다.
   refs="$(sed -e '/^$/d' -e 's/^\(.*\) \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\2 \3 \1/' -e t -e 's/^/? /')" || cannot_look
   asked="" received="" address="$3"
+  # amend 는 지금 브랜치만 옮긴다. 함께 올리는 태그와 다른 브랜치는 옛 커밋에 남는다.
+  current="$(git symbolic-ref -q HEAD || echo HEAD)"
+  stays="$(printf '%s\n' "$refs" | while read -r sha ref from; do
+    case "$sha" in (*[!0]*) ;; (*) continue ;; esac
+    [ "$from" = HEAD ] || [ "$from" = "$current" ] || echo "$ref"
+  done)"
   while read -r sha ref from; do
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
@@ -225,10 +211,7 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     [ -n "$found" ] || continue
     way=""
     last="$(git rev-parse HEAD | cut -c 1-10)"
-    # amend 는 지금 브랜치만 옮긴다. 태그와 다른 브랜치는 옛 커밋에 남는다.
-    moves=0
-    case "$from" in HEAD | "$(git symbolic-ref -q HEAD || echo HEAD)") moves=1 ;; esac
-    if [ "$moves" = 1 ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v "^$last " >/dev/null; then
+    if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v "^$last " >/dev/null; then
       # git add 해 둔 다른 것이 있으면 amend 가 그것까지 이 커밋에 넣어 올린다.
       git diff-index --cached --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop 으로 되돌린다."
       [ -n "$way" ] || way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
