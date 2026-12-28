@@ -671,6 +671,17 @@ class GitHooks(unittest.TestCase):
         self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout + self.git("ls-files").stdout)
         self.assertEqual(1, len(self.git("diff", "--cached", "--name-only").stdout.splitlines()))
 
+    def test_the_shown_commands_do_not_send_what_was_added_after_they_were_shown(self):
+        self.commit_a_secret()
+        shown = self.push().stderr
+        (self.repo / "a.secret").write_text("다시 고침")
+        (self.repo / "b.txt").write_text("x")
+        self.git("add", "b.txt")
+        self.paste(shown)
+        self.assertEqual("다시 고침", (self.repo / "a.secret").read_text())
+        self.assertEqual("A  b.txt\n?? a.secret\n", self.git("status", "--porcelain").stdout)
+        self.assertNotIn("b.txt", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout)
+
     def test_the_shown_commands_leave_everything_when_the_amend_fails(self):
         self.commit_a_secret()
         (self.repo / "하던 일.txt").write_text("x")
@@ -831,6 +842,19 @@ class GitHooks(unittest.TestCase):
                 self.assertEqual(1, r.returncode)
                 self.assertEqual(before or "", self.git("config", "core.hooksPath").stdout.strip())
                 self.assertFalse((self.repo / ".git/index.lock").exists())
+
+    def test_a_failed_install_keeps_commands_saved_meanwhile(self):
+        self.install()
+        self.commit()
+        self.git("config", "core.hooksPath", "legacy")
+        commands = self.repo / ".githooks/commands.sh"
+        real, tools = shutil.which("git"), self.home / "tools"
+        tools.mkdir()
+        (tools / "git").write_text(f'#!/bin/sh\ncase "$*" in *" config core.hooksPath .githooks") echo "# 새로 적음" >>"{commands}"; exit 1 ;; esac\nexec "{real}" "$@"\n')
+        (tools / "git").chmod(0o755)
+        r = self.script("install", str(self.repo), "--replace", PATH=f"{tools}{os.pathsep}{self.env['PATH']}")
+        self.assertEqual(1, r.returncode)
+        self.assertIn("# 새로 적음", commands.read_text())
 
     def test_an_install_does_not_remove_a_lock_taken_after_it(self):
         tools = self.home / "tools"

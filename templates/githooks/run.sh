@@ -228,22 +228,15 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     way=""
     last="$(git rev-parse HEAD | cut -c 1-10)"
     if [ -z "$stays" ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v -e "^$last [^\"]" >/dev/null; then
-      # git add 해 둔 다른 것이 있으면 amend 가 그것까지 이 커밋에 넣어 올린다.
-      # stash 로 치웠다 되돌리면, 그 사이 커밋에서 뺀 파일 때문에 되돌리지 못할 수 있다. 커밋만 따로 고친다.
+      # 안내를 붙여 넣기 전에 다른 것을 git add 할 수도 있다. 따로 만든 인덱스에서 이 커밋만 고친다.
       names="$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')"
       out="$(take_out "$names")"
-      fix="$out
-  git commit --amend --no-edit --allow-empty" kept=""
-      git diff-index --cached --ita-invisible-in-index --quiet HEAD -- || {
-        kept=" git add 해 둔 다른 변경은 그대로 남고 올라가지 않는다."
-        fix="  (export GIT_INDEX_FILE=\"\$(git rev-parse --absolute-git-dir)/bcode-amend\" && git read-tree HEAD &&
+      way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 지금 폴더에 있는 파일과 git add 해 둔 다른 변경은 그대로 남고 올라가지 않는다.
+$(bring_back "$names")
+  (export GIT_INDEX_FILE=\"\$(git rev-parse --absolute-git-dir)/bcode-amend\" && git read-tree HEAD &&
 $(printf '%s\n' "$out" | sed 's/$/ \&\&/')
   git commit --amend --no-edit --allow-empty; ok=\$?; rm -f \"\$GIT_INDEX_FILE\"; exit \$ok) &&
-$(printf '%s\n' "$out" | sed -e 's/rm --cached/rm --cached --ignore-unmatch/' -e '$!s/$/ \&\&/')"
-      }
-      way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.$kept
-$(bring_back "$names")
-$fix"
+$(printf '%s\n' "$out" | sed -e 's/rm --cached/rm -f --cached --ignore-unmatch/' -e '$!s/$/ \&\&/')"
     else
       way="$ref 에 담긴 기록이라 지우는 커밋을 더해도 남는다. 위에 적힌 커밋을 고쳐야 한다. 익숙하지 않으면 여기서 멈추고 Claude 에게 이 화면을 보여 준다. 직접 하려면 git rebase -i 로 그 커밋에서 git rm --cached <파일> 을 한다. 태그는 지우고 고친 커밋에 다시 붙인다."
     fi

@@ -268,6 +268,8 @@ keep_unsaved() {
 put_back() {
   if [ -n "$swapping" ]; then
     for name in $hook_files; do
+      # 바꾸지 않은 파일은 그 사이 사용자가 고쳤을 수 있어 건드리지 않는다.
+      case " $changing " in *" $name "*) ;; *) continue ;; esac
       rm -rf "$top/.githooks/$name"
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
@@ -386,6 +388,7 @@ setup() {
   done
   # git add 는 사본에 하고 마지막에 바꿔 넣는다. 그 전에 멈추면 git add 해 둔 것이 그대로다.
   [ ! -f "$index" ] || cp -p "$index" "$new/index" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  changing="$moved $made run.sh pre-commit pre-push pre-merge-commit"
   swapping=1
   if [ -n "$moved" ]; then
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
