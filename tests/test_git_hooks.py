@@ -764,13 +764,65 @@ class GitHooks(unittest.TestCase):
         self.install("--lint", "true", "--test", "true", "--build", "true")
         self.only_look_for_secret()
         (self.repo / "a.secret").write_text("x")
-        own = {"GIT_INDEX_FILE": str(self.home / "own-index")}
-        self.run_in("git", "read-tree", "HEAD", **own)
-        self.run_in("git", "add", "a.secret", **own)
-        r = self.run_in("git", "commit", "-q", "-m", "x", **own)
+        for index in (self.home / "own-index", self.repo / ".git/own-index"):
+            with self.subTest(index=index.name):
+                own = {"GIT_INDEX_FILE": str(index)}
+                self.run_in("git", "read-tree", "HEAD", **own)
+                self.run_in("git", "add", "a.secret", **own)
+                r = self.run_in("git", "commit", "-q", "-m", "x", **own)
+                self.assertEqual(1, r.returncode)
+                self.assertIn("따로 만든 인덱스", r.stderr)
+                self.assertNotIn("take-out", r.stderr)
+        self.git("add", "a.secret")
+        shown = [line for line in self.git("commit", "-q", "-m", "x").stderr.splitlines() if line.startswith("  sh ")][0]
+        self.assertEqual(1, self.run_in("sh", "-c", shown, **own).returncode)
+        self.assertIn("a.secret", self.git("diff", "--cached", "--name-only").stdout)
+
+    def test_a_commit_of_named_files_can_be_finished_as_told(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        for name in ("app/a.secret", "app/a.txt"):
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            (self.repo / name).write_text("1")
+        self.git("add", "app")
+        self.without_hooks("commit", "-q", "-m", "x")
+        (self.repo / "app/a.secret").write_text("2")
+        (self.repo / "app/a.txt").write_text("2")
+        r = self.git("commit", "-q", "-m", "y", "--", "app")
         self.assertEqual(1, r.returncode)
-        self.assertIn("따로 만든 인덱스", r.stderr)
-        self.assertNotIn("take-out", r.stderr)
+        self.assertIn("지정하지 않는다", r.stderr)
+        self.paste(r.stderr)
+        self.git("add", "app/a.txt")
+        r = self.git("commit", "-q", "-m", "y")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("2", self.git("show", "HEAD:app/a.txt").stdout)
+        self.assertEqual("2", (self.repo / "app/a.secret").read_text())
+
+    def test_a_conflict_is_left_for_a_person(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        secret = self.repo / "a.secret"
+        def keep(text):
+            secret.write_text(text)
+            self.git("add", "a.secret")
+            self.without_hooks("commit", "-q", "-m", text)
+        keep("1")
+        self.git("branch", "other")
+        keep("2")
+        self.git("switch", "-q", "other")
+        keep("3")
+        secret.write_text("4")
+        self.git("add", "a.secret")
+        shown = [line for line in self.git("commit", "-q", "-m", "x").stderr.splitlines() if line.startswith("  sh ")][0]
+        self.git("restore", "--staged", "--worktree", "a.secret")
+        self.assertNotEqual(0, self.git("merge", "-").returncode)
+        before = self.git("ls-files", "-u").stdout
+        self.assertNotEqual("", before)
+        r = self.run_in("sh", "-c", shown)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("충돌", r.stderr)
+        self.assertEqual(before, self.git("ls-files", "-u").stdout)
+        self.assertFalse((self.repo / ".git/index.lock").exists())
 
     def test_a_staged_file_that_is_gone_from_the_folder_is_kept(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
