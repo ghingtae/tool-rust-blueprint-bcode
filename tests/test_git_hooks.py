@@ -671,6 +671,41 @@ class GitHooks(unittest.TestCase):
         self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout + self.git("ls-files").stdout)
         self.assertEqual(1, len(self.git("diff", "--cached", "--name-only").stdout.splitlines()))
 
+    def test_the_shown_commands_leave_everything_when_the_amend_fails(self):
+        self.commit_a_secret()
+        (self.repo / "하던 일.txt").write_text("x")
+        self.git("add", "하던 일.txt")
+        shown = self.push().stderr
+        commands = "\n".join(line for line in shown.splitlines() if line.startswith(("  git ", "  (export ")))
+        with (self.repo / ".githooks/commands.sh").open("a") as f:
+            f.write("lint() { false; }\n")
+        before = self.git("ls-files", "-s").stdout
+        self.assertNotEqual(0, self.run_in("sh", "-c", commands).returncode)
+        self.assertEqual(before, self.git("ls-files", "-s").stdout)
+
+    def test_the_shown_commands_bring_back_a_file_that_is_only_in_git(self):
+        self.commit_a_secret()
+        for staged in ("다른 값", "x", None):
+            for other in (False, True):
+                with self.subTest(staged=staged, other=other):
+                    self.git("reset", "-q", "--hard")
+                    secret = self.repo / "a.secret"
+                    if staged is None:
+                        self.git("rm", "-q", "--cached", "a.secret")
+                    else:
+                        secret.write_text(staged)
+                        self.git("add", "a.secret")
+                    secret.unlink()
+                    if other:
+                        (self.repo / "b.txt").write_text("x")
+                        self.git("add", "b.txt")
+                    head = self.git("rev-parse", "HEAD").stdout.strip()
+                    self.paste(self.push().stderr)
+                    self.assertEqual(staged or "x", secret.read_text())
+                    self.assertNotIn("a.secret", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout)
+                    secret.unlink()
+                    self.git("reset", "-q", "--hard", head)
+
     def test_the_shown_commands_touch_only_the_named_file(self):
         self.commit_a_secret("app/i/a.secret")
         self.git("push", "-q", "--no-verify", "origin", "main")
@@ -971,7 +1006,7 @@ class GitHooks(unittest.TestCase):
         self.git("config", "core.hooksPath", "legacy")
         real, bin_dir = shutil.which("git"), self.home / "bin"
         bin_dir.mkdir()
-        (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *"core.hooksPath .githooks"*) "{real}" "$@"; kill -TERM $PPID; exit 0 ;; esac\nexec "{real}" "$@"\n')
+        (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *" config core.hooksPath .githooks"*) "{real}" "$@"; kill -TERM $PPID; exit 0 ;; esac\nexec "{real}" "$@"\n')
         (bin_dir / "git").chmod(0o755)
         self.assertEqual(0, self.script("install", str(self.repo), "--replace", PATH=f"{bin_dir}:{self.env['PATH']}").returncode)
         self.assertTrue((self.repo / ".githooks/pre-commit").exists())
@@ -1001,6 +1036,15 @@ class GitHooks(unittest.TestCase):
         self.assertIn("team.conf", r.stderr)
         self.assertNotIn("켰다", r.stdout)
         self.assertFalse((self.repo / ".githooks").exists())
+
+    def test_an_included_path_that_loses_does_not_stop_the_install(self):
+        (self.repo / ".git/team.conf").write_text("[core]\nhooksPath = .team\n")
+        config = self.repo / ".git/config"
+        config.write_text("[include]\npath = team.conf\n" + config.read_text())
+        r = self.script("install", str(self.repo), "--replace")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(".githooks", self.git("config", "core.hooksPath").stdout.strip())
+        self.assertEqual([], list((self.repo / ".git").glob("config.*")))
 
     def test_a_name_that_differs_only_in_case_stops_the_install(self):
         for name in (".githooks/Secret_Names.txt", ".GitHooks/run.sh"):
