@@ -163,16 +163,24 @@ turned_off() {
   echo "더 필요한 것은 .githooks/ 로 옮긴다. commit-msg 나 Git LFS 의 훅은 --lint, --test, --build 로 옮길 수 없다."
 }
 
+# 훅의 자리. "값<줄바꿈>0" 이고, 정하지 않았으면 1 이다. 빈 값과 없음을 가린다.
+read_path() {
+  git -C "$1" config --local core.hooksPath
+  code=$?
+  echo "$code"
+  [ "$code" -le 1 ]
+}
+
 # 훅의 자리를 쓰던 값으로 되돌린다. $1 레포
 restore_path() {
   # 빈 값도 값이다. 전역 설정을 끄려고 비워 둔 것일 수 있다.
-  [ "$(git -C "$1" config --local core.hooksPath; echo $?)" != "$path_before" ] || return 0
+  [ "$(read_path "$1")" != "$path_before" ] || return 0
   if [ "$path_before" = 1 ]; then git -C "$1" config --unset core.hooksPath; else git -C "$1" config core.hooksPath "${path_before%"$nl"0}"; fi ||
     { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before%"$nl"0}" >&2; return 1; }
 }
 
 switch_on() {
-  path_before="$(git -C "$1" config --local core.hooksPath; echo $?)"
+  path_before="$(read_path "$1")" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
   git -C "$1" config core.hooksPath .githooks || die "git 설정을 바꾸지 못했다"
   [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || { restore_path "$1"; die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"; }
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
@@ -185,14 +193,26 @@ set_aside() {
     mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
 }
 
+# git 이 아는 $1 의 내용 이름. 없으면 빈 글이다. 읽지 못한 것을 없다고 보지 않는다.
+blob() {
+  git -C "$top" rev-parse -q --verify "$1"
+  [ $? -le 1 ] || die "git 이 $1 을 읽지 못했다. 바꾼 것은 없다"
+}
+
 # 바꿀 파일 "$@" 에 마지막 커밋에도 새 파일에도 없는 내용이 있으면 사본을 둔다. 누가 만든 파일인지는 가리지 않는다.
 # 폴더의 것은 <이름>, git add 만 한 것은 <이름>.staged 다.
 keep_unsaved() {
-  git -C "$top" ls-files >/dev/null || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
   kept=""
   for name in "$@"; do
     path=".githooks/$name"
-    last="$(git -C "$top" rev-parse -q --verify "HEAD:$path")"
+    last="$(blob "HEAD:$path")" || exit 1
+    # 같은 이름의 폴더로 git add 해 둔 것. 파일로 바꾸면 인덱스에서 사라진다.
+    inside="$(git -C "$top" ls-files -- "$path/")" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+    if [ -n "$inside" ] && ! git -C "$top" diff-files --quiet -- "$path/"; then
+      set_aside
+      (cd "$top" && git ls-files -z -- "$path/" >"$new/inside" && git checkout-index -z --stdin --prefix="$old/staged/" <"$new/inside") || die "git add 한 $name/ 의 사본을 만들지 못했다. 바꾼 것은 없다"
+      kept="$kept staged/$path/"
+    fi
     case " $moved " in
       *" $name "*) ;;
       *)
@@ -203,7 +223,7 @@ keep_unsaved() {
         fi
         ;;
     esac
-    staged="$(git -C "$top" rev-parse -q --verify ":$path")"
+    staged="$(blob ":$path")" || exit 1
     # git add -N 만 한 파일은 내용이 비어 있다.
     if [ -z "$staged" ] || [ "$staged" = "$last" ] || [ "$(git -C "$top" cat-file -s "$staged")" = 0 ]; then continue; fi
     git -C "$top" cat-file blob "$staged" >"$new/staged" || die "git add 한 $name 을 읽지 못했다. 바꾼 것은 없다"
@@ -280,11 +300,13 @@ setup() {
   index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
   new="" swapping="" locked=1
-  path_before="$(git -C "$top" config --local core.hooksPath; echo $?)"
+  path_before="$(read_path "$top")" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
   turned_off "$top"
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
+  unmerged="$(git -C "$top" ls-files -u -- .githooks)" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
+  [ -z "$unmerged" ] || die ".githooks/ 에 병합 충돌이 남아 있다. 어느 쪽을 살릴지 정해 git add 하고 다시 한다. 바꾼 것은 없다"
   # 옛 파일은 커밋에 섞이거나 푸시를 막지 않게 작업 폴더 밖에 둔다. 모두 복사한 뒤에야 지운다. 그 전에 멈추면 쓰던 훅이 그대로다.
   moved=""
   for name in $hook_files; do
@@ -345,7 +367,13 @@ setup() {
   [ -n "$tracked" ] && [ -z "$empty" ] || staged="run.sh commands.sh secret_names.txt .gitattributes"
   (
     export GIT_INDEX_FILE="$new/index"
-    cd "$top" && git add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit && git add $(printf '.githooks/%s ' $staged)
+    # 바뀌어도 모른 척하라고 해 둔 파일은 git add 가 말없이 건너뛴다. 풀고 넣은 뒤 정말 들어갔는지 본다.
+    executable=".githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit"
+    others="$(printf '.githooks/%s ' $staged)"
+    cd "$top" && marked="$(git ls-files -- $executable $others)" &&
+      { [ -z "$marked" ] || { git update-index --no-assume-unchanged -- $marked && git update-index --no-skip-worktree -- $marked; }; } &&
+      git -c core.ignoreStat=false add --chmod=+x $executable && git -c core.ignoreStat=false add $others &&
+      git -c core.ignoreStat=false diff-files --quiet -- $executable $others
   ) && mv -f "$new/index" "$index.lock" || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
   switch_on "$top"
