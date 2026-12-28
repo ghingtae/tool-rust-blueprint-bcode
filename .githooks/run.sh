@@ -129,9 +129,9 @@ cannot_look() {
   failed "비밀 파일 검사"
 }
 
-# 그대로 붙여 넣을 명령. 어느 폴더에서 해도 되게 :/ 로 적는다.
+# 그대로 붙여 넣을 명령. 어느 폴더에서 해도 되고, 이름의 * 나 [ 를 무늬로 읽지 않게 적는다.
 take_out() {
-  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -- ':/&'|"
+  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -- ':(top,literal)&'|"
 }
 
 # $1 찾은 것, $2 빼는 법
@@ -144,9 +144,15 @@ stop_if_secret() {
   failed "비밀 파일 검사"
 }
 
-# git commit --amend 인가. git 은 훅에 알려 주지 않으므로 훅을 부른 git 의 명령을 본다. 볼 수 없는 컴퓨터(Windows 등)에서는 푸시할 때 잡는다.
+# git commit --amend 인가. git 은 훅에 알려 주지 않는다. 고쳐 쓰는 커밋은 쓴 때를 앞 커밋에서 물려받으므로 그것을 본다.
+# 우연히 같을 수도 있고 쓴 때를 새로 정하는 옵션도 있어, 볼 수 있으면 훅을 부른 git 의 명령도 본다. Windows 에서는 볼 수 없다.
 amending() {
-  ps -ww -o args= -p "$PPID" 2>/dev/null | grep -Eq ' --am(e|en|end)?( |$)'
+  said="$(ps -ww -o args= -p "$PPID" 2>/dev/null)"
+  if [ -n "$said" ]; then
+    printf '%s\n' "$said" | grep -Eq ' --am(e|en|end)?( |$)' || return 1
+    printf '%s\n' "$said" | grep -Eq ' --(res|da)' && return 0
+  fi
+  [ "${GIT_AUTHOR_DATE:-}" = "@$(git -c log.showSignature=false log -1 --format=%ad --date=raw)" ]
 }
 
 if [ "$stage" = pre-commit ]; then
@@ -196,10 +202,10 @@ not_checked() {
 
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
-  # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽는다. 모르는 꼴은 ? 로 두어 막는다.
-  refs="$(sed -e '/^$/d' -e 's/^.* \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\1 \2/' -e t -e 's/^/? /')" || cannot_look
+  # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽고 맨 뒤로 옮긴다. 모르는 꼴은 ? 로 두어 막는다.
+  refs="$(sed -e '/^$/d' -e 's/^\(.*\) \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\2 \3 \1/' -e t -e 's/^/? /')" || cannot_look
   asked="" received="" address="$3"
-  while read -r sha ref; do
+  while read -r sha ref from; do
     # 브랜치를 지우는 푸시는 0 으로만 된 이름을 준다.
     case "$sha" in *[!0]*) ;; *) continue ;; esac
     if [ -z "$asked" ]; then
@@ -217,9 +223,15 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
       echo "bcode: 얕은 복제(--depth)라 원격에 이미 있는 기록인지 다 알 수 없다. 아래가 내가 넣은 것이 아니면 git fetch --unshallow 로 이력을 받고 다시 올린다." >&2
     fi
     [ -n "$found" ] || continue
+    way=""
     last="$(git rev-parse HEAD | cut -c 1-10)"
-    if [ "$(git rev-parse "$sha^{}")" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v "^$last " >/dev/null; then
-      way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
+    # amend 는 지금 브랜치만 옮긴다. 태그와 다른 브랜치는 옛 커밋에 남는다.
+    moves=0
+    case "$from" in HEAD | "$(git symbolic-ref -q HEAD || echo HEAD)") moves=1 ;; esac
+    if [ "$moves" = 1 ] && [ "$sha" = "$(git rev-parse HEAD)" ] && ! printf '%s\n' "$found" | grep -v "^$last " >/dev/null; then
+      # git add 해 둔 다른 것이 있으면 amend 가 그것까지 이 커밋에 넣어 올린다.
+      git diff-index --cached --quiet HEAD -- || way="$ref 의 마지막 커밋에 들어 있다. git add 해 둔 다른 변경이 있어, 지금 고치면 그것까지 함께 올라간다. git stash 로 잠시 치우고 다시 올리면 붙여 넣을 명령이 나온다. 다 올린 뒤 git stash pop 으로 되돌린다."
+      [ -n "$way" ] || way="$ref 의 마지막 커밋에 들어 있다. 아래를 그대로 붙여 넣고 다시 올린다. 파일은 이 컴퓨터에 남는다.
 $(take_out "$(printf '%s\n' "$found" | sed 's/^[0-9a-f]* //')")
   git commit --amend --no-edit --allow-empty"
     else

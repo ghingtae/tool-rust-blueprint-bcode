@@ -210,8 +210,25 @@ fn verdict(report: &[u8]) -> Result<Option<i32>, std::io::Error> {
     let file = tmp.path().join("report");
     fs::write(&file, report)?;
     let output = bcode().arg("review-verdict").arg(&file).output()?;
-    assert_eq!((String::new(), String::new()), (stdout(&output), stderr(&output)));
+    assert_eq!("", stdout(&output));
     Ok(output.status.code())
+}
+
+#[test]
+fn a_report_that_cannot_be_read_is_told_apart_from_one_that_did_not_pass() -> Check {
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("report");
+    for (report, told) in [
+        ("{\"merge_ready\": true", true),
+        ("{\"merge_ready\": false}", false),
+        ("고치고 머지", false),
+    ] {
+        fs::write(&file, report)?;
+        let output = bcode().arg("review-verdict").arg(&file).output()?;
+        assert_eq!(Some(1), output.status.code());
+        assert_eq!(told, stderr(&output).contains("보고서를 읽지 못했다"), "{report}");
+    }
+    Ok(())
 }
 
 #[test]

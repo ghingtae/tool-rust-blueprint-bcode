@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 pub(crate) struct Git {
     index: Option<OsString>,
@@ -18,23 +18,44 @@ impl Git {
         self.index.is_some()
     }
 
-    /// 표준 출력. git 이 실패하면 `None` 이다(레포가 아니거나, 물은 것이 없다). git 을 돌리지 못한 것은 오류다.
-    pub(crate) fn run(&self, folder: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, String> {
+    /// `folder` 가 레포 안인가. git 이 다른 까닭으로 답하지 못하면(권한, 깨진 레포) 오류다. 레포가 아니라고 보지 않는다.
+    pub(crate) fn in_a_repo(&self, folder: &Path) -> Result<bool, String> {
+        let output = self.output(folder, &["rev-parse", "--git-dir"])?;
+        // 종료 코드는 까닭과 관계없이 같다. 가리키는 곳이 없어진 worktree 는 `(or any` 없이 경로를 적는다.
+        if !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("not a git repository (or any") {
+            return Ok(false);
+        }
+        answered(output).map(|_| true)
+    }
+
+    /// 인덱스에 있는 파일의 내용. 없으면 `None` 이다.
+    pub(crate) fn show(&self, folder: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let listed = self.run(folder, &["--literal-pathspecs", "ls-files", "--cached", "-z", "--", path])?;
+        if !names(&listed).contains(path) {
+            return Ok(None);
+        }
+        self.run(folder, &["show", &format!(":./{path}")]).map(Some)
+    }
+
+    /// 표준 출력. git 이 실패하면 오류다.
+    fn run(&self, folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        answered(self.output(folder, args)?)
+    }
+
+    fn output(&self, folder: &Path, args: &[&str]) -> Result<Output, String> {
         let mut command = Command::new("git");
-        command.arg("-C").arg(folder).args(args).stdin(Stdio::null());
+        // 까닭을 글로 가리므로 번역되지 않게 한다.
+        command.env("LC_ALL", "C").arg("-C").arg(folder).args(args).stdin(Stdio::null());
         if let Some(index) = &self.index {
             command.env("GIT_INDEX_FILE", index);
         }
-        let output = command.output().map_err(|e| format!("git 을 돌리지 못했다: {e}"))?;
-        Ok(output.status.success().then_some(output.stdout))
+        command.output().map_err(|e| format!("git 을 돌리지 못했다: {e}"))
     }
 
     /// `folder` 아래에서 커밋에 들어가는 이름. ls-files 는 `git add -N` 으로 이름만 올린 파일도 내므로, 인덱스를 빈 tree 와 견준다.
-    pub(crate) fn committed(&self, folder: &Path) -> Result<Option<BTreeSet<String>>, String> {
+    pub(crate) fn committed(&self, folder: &Path) -> Result<BTreeSet<String>, String> {
         // 빈 tree 의 이름은 레포의 해시 방식에 따라 다르다.
-        let Some(nothing) = self.run(folder, &["hash-object", "-t", "tree", "--stdin"])? else {
-            return Ok(None);
-        };
+        let nothing = self.run(folder, &["hash-object", "-t", "tree", "--stdin"])?;
         let nothing = String::from_utf8_lossy(&nothing);
         let args = [
             "diff-index",
@@ -46,14 +67,21 @@ impl Git {
             nothing.trim_end(),
             "-z",
         ];
-        Ok(self.run(folder, &args)?.as_deref().map(names))
+        self.run(folder, &args).map(|found| names(&found))
     }
 
     /// `folder` 아래에서 git 이 아는 이름과, 모르지만 무시하지도 않는 이름.
-    pub(crate) fn named(&self, folder: &Path) -> Result<Option<BTreeSet<String>>, String> {
+    pub(crate) fn named(&self, folder: &Path) -> Result<BTreeSet<String>, String> {
         let found = self.run(folder, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
-        Ok(found.as_deref().map(names))
+        Ok(names(&found))
     }
+}
+
+fn answered(output: Output) -> Result<Vec<u8>, String> {
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    Err(format!("git 이 실패했다: {}", String::from_utf8_lossy(&output.stderr).trim_end()))
 }
 
 /// git 이 준 이름을 그대로 쓴다. macOS 는 디스크의 한글 이름을 풀어 적기도 한다.

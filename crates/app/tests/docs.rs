@@ -195,6 +195,22 @@ fn the_index_of_the_commit_being_made_decides_and_not_the_folder() -> Check {
     Ok(())
 }
 
+/// git 이 고장 난 것을 "문서가 없다"로 읽으면 검사가 조용히 꺼진다.
+#[test]
+fn a_git_that_cannot_answer_is_an_error_and_not_an_empty_repo() -> Check {
+    let service = Service::documented(None)?;
+    service.add()?;
+    let old = service.read("structure.md")? + "낡은 줄\n";
+    service.put("Docs/structure.md", &old)?;
+    service.put(".git/index", "깨진 인덱스")?;
+    for output in [service.docs("check")?, service.check_the_index()?, service.docs("write")?] {
+        assert_eq!(Some(1), output.status.code(), "{}", stderr(&output));
+        assert!(stderr(&output).contains("git"), "{}", stderr(&output));
+    }
+    assert_eq!(old, service.read("structure.md")?);
+    Ok(())
+}
+
 #[test]
 fn a_broken_spec_is_an_error_and_makes_nothing() -> Check {
     let service = Service::new()?;

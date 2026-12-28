@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -607,6 +608,122 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, self.git("commit", "-q", "-m", "무시").returncode)
         r = self.push()
         self.assertEqual(0, r.returncode, r.stderr)
+
+    def commit_a_secret(self, name="a.secret"):
+        """훅을 거치지 않고 비밀 파일을 마지막 커밋에 넣는다."""
+        self.with_remote()
+        self.only_look_for_secret()
+        (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / name).write_text("x")
+        self.git("add", "-A")
+        self.without_hooks("commit", "-q", "-m", "x")
+
+    def test_the_shown_commands_do_not_send_other_work(self):
+        self.commit_a_secret()
+        (self.repo / "하던 일.txt").write_text("x")
+        self.git("add", "하던 일.txt")
+        r = self.push()
+        self.assertEqual(1, r.returncode)
+        self.assertNotIn("  git commit --amend", r.stderr)
+        self.assertIn("git stash", r.stderr)
+        self.assertEqual(0, self.git("stash", "-q").returncode)
+        self.paste(self.push().stderr)
+        (self.repo / ".gitignore").write_text("*.secret\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "무시")
+        self.assertEqual(0, self.push().returncode)
+        self.assertEqual(0, self.git("stash", "pop", "-q").returncode)
+        self.assertTrue((self.repo / "하던 일.txt").exists())
+        self.assertNotIn("txt", self.git("diff", "--name-only", "HEAD^", "origin/main").stdout)
+
+    def test_the_shown_commands_touch_only_the_named_file(self):
+        self.commit_a_secret("app/i/a.secret")
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        for name in ("app/[i]/a.secret", "app/*/a.secret"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("x")
+        self.git("add", "-A")
+        r = self.git("commit", "-q", "-m", "x")
+        self.assertEqual(1, r.returncode)
+        self.paste(r.stderr)
+        self.assertEqual("", self.git("diff", "--cached", "--name-only").stdout)
+
+    def test_rewriting_is_offered_only_for_what_it_moves(self):
+        self.commit_a_secret()
+        self.git("tag", "-a", "v1", "-m", "x")
+        self.git("tag", "v2")
+        self.git("branch", "other")
+        for ref in ("v1", "v2", "other", "other:refs/heads/main"):
+            with self.subTest(ref=ref):
+                r = self.push(ref)
+                self.assertEqual(1, r.returncode)
+                self.assertIn("a.secret", r.stderr)
+                self.assertNotIn("  git ", r.stderr)
+        for ref in ("main", "HEAD", "HEAD:refs/heads/new"):
+            with self.subTest(ref=ref):
+                self.assertIn("  git commit --amend", self.push(ref).stderr)
+
+    def test_a_message_about_rewriting_is_not_rewriting(self):
+        self.commit_a_secret()
+        time.sleep(1.1)  # 고쳐 쓰는 커밋은 쓴 때가 앞 커밋과 같다.
+        (self.repo / "guide.md").write_text("x")
+        self.git("add", "guide.md")
+        r = self.git("commit", "-q", "-m", "document git commit --amend usage")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_rewriting_with_a_new_date_is_still_rewriting(self):
+        self.commit_a_secret()
+        time.sleep(1.1)
+        for how in ("--reset-author", "--date=now"):
+            with self.subTest(how=how):
+                self.assertEqual(1, self.git("commit", "-q", "--amend", "-m", "y", how).returncode)
+
+    def test_rewriting_is_noticed_where_the_calling_command_cannot_be_seen(self):
+        self.commit_a_secret()
+        tools = self.home / "tools"
+        tools.mkdir()
+        (tools / "ps").write_text("#!/bin/sh\nexit 1\n")
+        (tools / "ps").chmod(0o755)
+        path = f"{tools}{os.pathsep}{self.env['PATH']}"
+        self.assertEqual(1, self.git("commit", "-q", "--amend", "-m", "y", PATH=path).returncode)
+
+    def test_an_install_that_fails_at_the_end_puts_the_old_hooks_back(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        hooks = self.repo / ".githooks"
+        (hooks / "secret_names.txt").unlink()
+        (hooks / "run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\necho 옛 훅\n")
+
+        def now():
+            return {f.name: (f.read_bytes(), f.stat().st_mode) for f in hooks.iterdir()}
+
+        before = now()
+        lock = self.repo / ".git/index.lock"
+        lock.write_text("")
+        r = self.script("install", str(self.repo))
+        self.assertEqual(1, r.returncode)
+        self.assertEqual(before, now())
+        lock.unlink()
+        self.install()
+        self.assertTrue((hooks / "secret_names.txt").exists())
+
+    def test_a_name_the_hooks_would_refuse_is_refused_when_installing(self):
+        copy = self.home / "copy"
+        for part in ("scripts/git_hooks.sh", "templates/githooks", "rules"):
+            (copy / part).parent.mkdir(parents=True, exist_ok=True)
+            self.run_in("cp", "-R", str(HARNESS / part), str(copy / part))
+        (copy / "rules/rules.toml").write_text('[protected]\npaths = ["**/private key.x", "**/b"]\n', encoding="utf-8")
+        self.assertEqual(1, self.run_in("sh", str(copy / "scripts/git_hooks.sh"), "install", str(self.repo)).returncode)
+        self.assertFalse((self.repo / ".githooks").exists())
+
+    def test_a_root_written_in_a_way_we_do_not_read_is_refused(self):
+        config = self.repo / "archcheck.toml"
+        good = '[[root]]\npath = "src"\nlang = "typescript"\n'
+        for other in ('[[root]]\n"path" = "api"\nlang = "python"\n', '[["root"]]\npath = "api"\nlang = "python"\n'):
+            with self.subTest(other=other):
+                config.write_text(good + other)
+                self.assertEqual(2, len(tomllib.loads(config.read_text())["root"]))
+                self.assertEqual(1, self.script("install", str(self.repo)).returncode)
+                self.assertFalse((self.repo / ".githooks").exists())
 
     def test_rewriting_the_last_commit_is_compared_with_the_one_before_it(self):
         self.with_remote()

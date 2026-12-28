@@ -78,21 +78,19 @@ impl RepoPort for GitRepo {
         if !is_dir(folder)? {
             return Ok(Vec::new());
         }
-        match self.git.committed(folder.as_path())? {
-            Some(names) => Ok(names.into_iter().collect()),
-            None => {
-                let mut names = files_in(folder)?;
-                names.sort();
-                Ok(names)
-            }
+        if self.git.in_a_repo(folder.as_path())? {
+            return Ok(self.git.committed(folder.as_path())?.into_iter().collect());
         }
+        let mut names = files_in(folder)?;
+        names.sort();
+        Ok(names)
     }
 
     fn left_out(&self, folder: &DiskDir) -> Result<Vec<String>, String> {
-        if self.git.run(self.top.as_path(), &["rev-parse"])?.is_none() {
+        if !is_dir(folder)? || !self.git.in_a_repo(folder.as_path())? {
             return Ok(Vec::new());
         }
-        let named = self.git.named(folder.as_path())?.unwrap_or_default();
+        let named = self.git.named(folder.as_path())?;
         let committed = self.committed(folder)?;
         Ok(named.into_iter().filter(|name| committed.binary_search(name).is_err()).collect())
     }
@@ -111,7 +109,7 @@ impl RepoPort for GitRepo {
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
         if self.git.reads_an_index() {
-            return self.git.run(self.top.as_path(), &["show", &format!(":./{path}")]);
+            return self.git.show(self.top.as_path(), path);
         }
         let file = self.at(path);
         match self.top.presence(path).map_err(|e| e.to_string())? {

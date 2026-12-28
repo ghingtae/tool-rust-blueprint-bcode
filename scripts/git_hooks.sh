@@ -12,6 +12,7 @@ set -u
 home="$(cd "$(dirname "$0")/.." && pwd)"
 nl='
 '
+hook_files="pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes"
 
 die() {
   echo "git_hooks: $1" >&2
@@ -45,7 +46,7 @@ active_hooks() {
 # 이 레포가 이미 쓰는 다른 훅. 없으면 빈 글.
 other_hooks() {
   if ! ours "$1"; then
-    for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes; do
+    for name in $hook_files; do
       foreign "$1" "$name" && { echo ".githooks/$name"; return; }
     done
   fi
@@ -63,17 +64,17 @@ other_hooks() {
   active_hooks "$1" | head -n 1
 }
 
-# archcheck.toml 의 [[root]] 마다 "언어 경로" 한 줄.
+# archcheck.toml 의 [[root]] 마다 "언어 경로" 한 줄. 모르는 표기가 있으면 그 루트가 조용히 빠지지 않게 실패한다.
 roots() {
   awk '
-    function flush() { if (lang != "" && path != "") print lang, path; lang = ""; path = "" }
-    /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); next }
+    function flush() { if (inside) { if (lang != "" && path != "") print lang, path; else strange = 1 } lang = ""; path = "" }
+    /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); if (!inside && /root/) strange = 1; next }
     inside && /^[ \t]*(lang|path)[ \t]*=/ {
       key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
       value = $0; sub(/^[^=]*=[ \t]*["\047]/, "", value); sub(/["\047].*/, "", value)
       if (key == "lang") lang = value; else path = value
     }
-    END { flush() }
+    END { flush(); exit strange }
   ' "$1/archcheck.toml"
 }
 
@@ -116,7 +117,8 @@ secret_names() {
         rest = rest before
         sub(/^[^"]*"/, "", name)
         if (name != "**/.claude/settings.json") print name
-        if (name ~ /\\/ || $0 ~ /^[ \t]*=/) strange = 1
+        # 훅이 거부할 이름은 여기서 거부한다. 설치한 뒤에는 모든 커밋이 막힌다.
+        if (name !~ /^[A-Za-z0-9_.*\/-]+$/ || $0 ~ /^[ \t]*=/) strange = 1
       }
       # 모르는 표기를 건너뛰면 그 이름이 조용히 빠진다. 목록을 만들지 않고 멈춘다.
       sub(/#.*/, "")
@@ -159,6 +161,19 @@ switch_on() {
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
 
+# 바꾸다 멈추면 쓰던 훅으로 되돌린다. setup 이 끝날 때 늘 부른다.
+put_back() {
+  if [ -n "$swapping" ]; then
+    for name in $hook_files; do
+      rm -rf "$top/.githooks/$name"
+      [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
+      mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
+    done
+    echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
+  fi
+  rm -rf "$new"
+}
+
 setup() {
   mode="$1"
   shift
@@ -191,8 +206,7 @@ setup() {
     return
   fi
   [ -f "$top/archcheck.toml" ] || die "$top 에 archcheck.toml 이 없다. new 스킬로 먼저 만든다"
-  found="$(roots "$top")"
-  [ -n "$found" ] || die "archcheck.toml 에서 [[root]] 의 path 와 lang 을 찾지 못했다"
+  found="$(roots "$top")" && [ -n "$found" ] || die "archcheck.toml 에서 [[root]] 의 path 와 lang 을 모두 읽지 못했다. [[root]] 아래에 path = \"...\" 와 lang = \"...\" 를 한 줄씩 적는다. 바꾼 것은 없다"
   if ours "$top" && [ -f "$top/.githooks/commands.sh" ] && [ -n "$lint$test$build" ]; then
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
@@ -208,7 +222,7 @@ setup() {
   mkdir -p "$top/.githooks" || die ".githooks 를 만들지 못했다"
   # 옛 파일은 커밋에 섞이거나 푸시를 막지 않게 작업 폴더 밖에 둔다. 모두 복사한 뒤에야 지운다. 그 전에 멈추면 쓰던 훅이 그대로다.
   moved=""
-  for name in pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes; do
+  for name in $hook_files; do
     foreign "$top" "$name" && moved="$moved $name"
   done
   if [ -n "$moved" ]; then
@@ -221,7 +235,9 @@ setup() {
   fi
   # 새 파일을 모두 만든 뒤에 한꺼번에 바꾼다. 만들다 멈추면 쓰던 훅이 그대로다.
   new="$(mktemp -d "$top/.githooks/.new.XXXXXX")" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
-  trap 'rm -rf "$new"' EXIT
+  swapping=""
+  trap put_back EXIT
+  trap 'exit 1' HUP INT TERM
   for name in pre-commit pre-push pre-merge-commit run.sh .gitattributes; do
     cp "$home/templates/githooks/$name" "$new/$name" || die "$name 을 만들지 못했다. 바꾼 것은 없다"
   done
@@ -240,6 +256,12 @@ setup() {
     } >"$new/commands.sh" || die "commands.sh 를 만들지 못했다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
+  mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
+  for name in $hook_files; do
+    [ -e "$top/.githooks/$name" ] || [ -L "$top/.githooks/$name" ] || continue
+    cp -pPR "$top/.githooks/$name" "$new/before/$name" || die "쓰던 $name 을 복사하지 못했다. 바꾼 것은 없다"
+  done
+  swapping=1
   if [ -n "$moved" ]; then
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"
     echo "옛 파일을 $old 로 옮겨 두었다:$moved"
@@ -247,12 +269,12 @@ setup() {
   for name in $made run.sh pre-commit pre-push pre-merge-commit; do
     mv -f "$new/$name" "$top/.githooks/$name" || die "$name 을 바꾸지 못했다. install 을 다시 돌린다"
   done
-  rm -rf "$new"
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
   git -C "$top" add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit &&
     git -C "$top" add .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
   switch_on "$top"
+  swapping=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
 }
 
