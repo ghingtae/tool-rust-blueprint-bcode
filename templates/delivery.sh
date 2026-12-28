@@ -58,6 +58,8 @@ look_in() {
   flags="$(git -C "$folder" -c core.quotePath=false ls-files -v)" && hidden="$(printf '%s\n' "$flags" | LC_ALL=C sed -n 's/^[a-zS] //p')" || stop "git 이 아는 파일을 읽지 못했다"
   [ -z "$hidden" ] || stop "git 이 바뀐 것을 알려 주지 않게 해 둔 파일이 있다. git sparse-checkout disable 이나 git update-index --no-assume-unchanged --no-skip-worktree 로 풀고 다시 한다: $folder: $hidden"
   edited="$(git -C "$folder" status --porcelain --untracked-files=no --ignore-submodules=none -- "$@")" || stop "git 상태를 읽지 못했다"
+  # 읽지 못한 폴더가 있으면 git 은 경고만 하고 성공한다.
+  warned="$(git -C "$folder" ls-files --others --exclude-per-directory=.gitignore -- "$@" 2>&1 >/dev/null)" && [ -z "$warned" ] || stop "새 파일이 있는지 다 보지 못했다: $warned"
   # 팀의 .gitignore 만 따른다. 이 컴퓨터에서만 무시하는 파일도 앱에 들어갈 수 있다.
   added="$(git -C "$folder" ls-files --others --exclude-per-directory=.gitignore -- "$@" ':(exclude).claude' ':(exclude,glob)**/.DS_Store')" || stop "git 상태를 읽지 못했다"
   changes="$changes$edited${added:+
@@ -68,6 +70,14 @@ look_in() {
 look_for_changes() {
   changes=""
   look_in . "$@"
+  # 받지 않은 서브모듈은 git 이 안을 보지 않는다. 비어 있어야 한다.
+  absent="$(git submodule status --recursive)" && absent="$(printf '%s\n' "$absent" | LC_ALL=C sed -n 's/^-[0-9a-f]* //p')" || stop "서브모듈을 읽지 못했다"
+  while IFS= read -r module; do
+    [ -n "$module" ] && [ -d "$module" ] || continue
+    inside="$(ls -A "$module")" && [ -z "$inside" ] || stop "받지 않은 서브모듈 $module 에 파일이 있다. 치우고 git submodule update --init --recursive 로 받는다"
+  done <<EOF
+$absent
+EOF
   modules="$(git submodule --quiet foreach --recursive 'printf "%s\n" "$toplevel/$sm_path"')" || stop "서브모듈을 읽지 못했다"
   while IFS= read -r module; do
     [ -z "$module" ] || look_in "$module" .
@@ -76,12 +86,19 @@ $modules
 EOF
 }
 
+same_commit() {
+  now="$(git rev-parse HEAD)" && [ "$now" = "$commit" ] || stop "그 사이 커밋이 바뀌었다. 다시 한다"
+}
+
 # 지금 폴더가 $commit 그대로이고 버전도 처음 읽은 것인가
 unchanged() {
-  [ "$(git rev-parse HEAD)" = "$commit" ] || stop "그 사이 커밋이 바뀌었다. 다시 한다"
+  same_commit
   look_for_changes .
   [ -z "$changes" ] || stop "커밋하지 않은 것이 있다. 무엇이 나갔는지 알 수 있게 커밋하고 다시 한다. 앱에 들어가지 않는 파일이면 .gitignore 에 적는다: $changes"
-  [ "$(read_version)" = "$version" ] || stop "그 사이 버전이 바뀌었다. 다시 한다"
+  again="$(read_version)" || stop "버전을 읽지 못했다"
+  [ "$again" = "$version" ] || stop "그 사이 버전이 바뀌었다. 다시 한다"
+  # 보는 사이에 브랜치를 바꿨으면 위에서 본 것은 다른 커밋의 것이다.
+  same_commit
 }
 
 action="${1:-}"

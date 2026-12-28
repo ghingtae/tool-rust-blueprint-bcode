@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -214,6 +215,44 @@ class Delivery(unittest.TestCase):
         (inside / "lib.swift").write_text("B")
         for action in ("check", "claim"):
             self.assert_stopped(self.run_it(action), "lib.swift")
+
+    def test_files_where_a_submodule_should_be_stop(self):
+        lib = self.home / "lib"
+        self.git("init", "-q", str(lib))
+        self.git("commit", "-q", "--allow-empty", "-m", "하나", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "내 lib")
+        self.commit("app.txt", "하나")
+        self.assert_ok(self.run_it("claim"))
+        self.git("push", "-q", "origin", "main")
+        other = self.home / "other"
+        self.git("clone", "-q", "-b", "main", (self.home / "remote.git").as_uri(), str(other))
+        self.assert_ok(self.run_it("claim", cwd=other))
+        (other / "내 lib/lib.js").write_text("2")
+        for action in ("check", "claim"):
+            self.assert_stopped(self.run_it(action, cwd=other), "내 lib")
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "권한으로 막을 수 없다")
+    def test_a_folder_that_cannot_be_listed_stops(self):
+        self.assert_ok(self.run_it("claim"))
+        folder = self.repo / "config"
+        folder.mkdir()
+        (folder / "local.js").write_text("x")
+        folder.chmod(0o111)
+        self.addCleanup(folder.chmod, 0o755)
+        for action in ("check", "claim"):
+            self.assert_stopped(self.run_it(action), "다 보지 못했다")
+
+    def test_a_branch_switched_while_looking_stops(self):
+        self.git("switch", "-q", "-c", "other")
+        self.commit("app.txt", "다른 것")
+        self.git("switch", "-q", "main")
+        tools = self.home / "bin"
+        tools.mkdir()
+        real = shutil.which("git")
+        (tools / "git").write_text(f'#!/bin/sh\ncase "$*" in *foreach*) "{real}" switch -q other ;; esac\nexec "{real}" "$@"\n')
+        (tools / "git").chmod(0o755)
+        self.assert_stopped(self.run_it("claim", PATH=f"{tools}:{self.env['PATH']}"), "커밋이 바뀌었다")
+        self.assertEqual("", self.git("tag", cwd=self.home / "remote.git"))
 
     def test_a_tool_that_fails_is_not_an_answer(self):
         self.assert_ok(self.run_it("claim"))
