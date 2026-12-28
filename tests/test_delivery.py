@@ -186,6 +186,57 @@ class Delivery(unittest.TestCase):
         self.assert_stopped(r, "커밋이 바뀌었다")
         self.assertEqual("", self.git("tag", cwd=self.home / "remote.git"))
 
+    def test_a_version_put_back_while_asking_stops(self):
+        self.assert_ok(self.run_it("claim"))
+        self.commit("app.txt", "고침")
+        (self.repo / "VERSION").write_text("1.40.1\n")
+        self.git("config", "remote.origin.uploadpack", f"git -C '{self.repo}' restore VERSION && git-upload-pack")
+        self.assert_stopped(self.run_it("claim"), "버전이 바뀌었다")
+        self.assertEqual("delivered/v1.40.0\n", self.git("tag", cwd=self.home / "remote.git"))
+
+    def test_what_is_hidden_inside_a_submodule_stops(self):
+        lib = self.home / "lib"
+        self.git("init", "-q", str(lib))
+        (lib / "lib.swift").write_text("A")
+        self.git("add", "-A", cwd=lib)
+        self.git("commit", "-q", "-m", "하나", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "내 lib")
+        self.commit("app.txt", "하나")
+        self.assert_ok(self.run_it("claim"))
+        inside = self.repo / "내 lib"
+        (self.repo / ".git/modules/내 lib/info").mkdir(exist_ok=True)
+        (self.repo / ".git/modules/내 lib/info/exclude").write_text("Local.swift\n")
+        (inside / "Local.swift").write_text("B")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+        self.assert_stopped(self.run_it("claim"), "Local.swift")
+        (inside / "Local.swift").unlink()
+        self.git("update-index", "--skip-worktree", "lib.swift", cwd=inside)
+        (inside / "lib.swift").write_text("B")
+        for action in ("check", "claim"):
+            self.assert_stopped(self.run_it(action), "lib.swift")
+
+    def test_a_tool_that_fails_is_not_an_answer(self):
+        self.assert_ok(self.run_it("claim"))
+        self.commit("app.txt", "고침")
+        tools = self.home / "bin"
+        tools.mkdir()
+        for tool in ("awk", "sed"):
+            with self.subTest(tool):
+                (tools / tool).write_text("#!/bin/sh\nexit 2\n")
+                (tools / tool).chmod(0o755)
+                for action in ("check", "claim"):
+                    self.assert_stopped(self.run_it(action, PATH=f"{tools}:{self.env['PATH']}"), "읽지 못했다")
+                (tools / tool).unlink()
+
+    def test_a_new_repository_can_read_its_version(self):
+        new = self.home / "new"
+        (new / "scripts").mkdir(parents=True)
+        (new / "scripts/delivery.sh").write_text((self.repo / "scripts/delivery.sh").read_text(encoding="utf-8"), encoding="utf-8")
+        (new / "VERSION").write_text("0.1.0\n")
+        self.git("init", "-q", cwd=new)
+        self.assertEqual("0.1.0\n", self.run_it("version", cwd=new).stdout)
+        self.assert_stopped(self.run_it("check", cwd=new), "아직 커밋이 없다")
+
     def test_only_the_tag_itself_is_the_record(self):
         self.assert_ok(self.run_it("claim"))
         self.commit("app.txt", "고침")
