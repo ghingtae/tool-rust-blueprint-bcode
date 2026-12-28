@@ -156,6 +156,15 @@ class Delivery(unittest.TestCase):
         said = {subprocess.run(["sh", "-c", f'{plain}plain "$1"', "sh", way], capture_output=True, text=True).stdout for way in ways}
         self.assertEqual({"github.com/a/b\n"}, said)
 
+    def test_two_folders_that_differ_only_by_git_are_not_the_same(self):
+        self.git("init", "-q", "--bare", str(self.home / "two.git"))
+        self.git("init", "-q", "--bare", str(self.home / "two"))
+        for prefix in ("", "file://"):
+            self.git("remote", "set-url", "origin", f"{prefix}{self.home}/two.git")
+            self.git("remote", "set-url", "--push", "origin", f"{prefix}{self.home}/two")
+            self.assert_stopped(self.run_it("claim"), "pushurl")
+            self.assertEqual("", self.git("tag", cwd=self.home / "two"))
+
     def test_another_copy_named_by_the_shell_is_not_used(self):
         self.assert_ok(self.run_it("claim"))
         old = self.home / "old"

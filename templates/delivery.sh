@@ -48,8 +48,13 @@ one_remote() {
   [ "$1" = "$2" ] || stop "origin 의 받는 주소와 올리는 주소(pushurl)가 다르다. 같은 레포로 맞추고 다시 한다"
 }
 
-# git@host:a/b.git 과 https://host/a/b 를 같은 꼴로 만든다.
+# git@host:a/b.git 과 https://host/a/b 를 같은 꼴로 만든다. 이 컴퓨터의 폴더는 a.git 과 a 가 다른 레포일 수 있어 그대로 둔다.
 plain() {
+  case "$1" in
+    file:* | /* | .* | ?:*) printf '%s\n' "$1"; return ;;
+    *:*) ;;
+    *) printf '%s\n' "$1"; return ;;
+  esac
   printf '%s\n' "$1" | sed -e 's|^[a-z+]*://||' -e 's|^[^/@]*@||' -e 's|^\([^/:]*\):|\1/|' -e 's|/*$||' -e 's|\.git$||'
 }
 
