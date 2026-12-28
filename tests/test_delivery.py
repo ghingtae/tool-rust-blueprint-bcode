@@ -133,10 +133,14 @@ class Delivery(unittest.TestCase):
         with self.subTest("replace"):
             self.git("replace", "HEAD~", "HEAD")
             self.assert_stopped(self.run_it("claim"), "버전을 올리고")
-        with self.subTest("assume-unchanged"):
-            self.git("update-index", "--assume-unchanged", "app.txt")
-            for action in ("check", "claim"):
-                self.assert_stopped(self.run_it(action), "app.txt")
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag):
+                self.commit("화면.swift", flag)
+                self.git("update-index", flag, "화면.swift")
+                (self.repo / "화면.swift").unlink()
+                for action in ("check", "claim"):
+                    self.assert_stopped(self.run_it(action), "화면.swift")
+                self.git("update-index", flag.replace("--", "--no-"), "화면.swift")
 
     def test_a_version_is_looked_up_where_it_is_written(self):
         self.git("init", "-q", "--bare", str(self.home / "fork.git"))
@@ -147,14 +151,60 @@ class Delivery(unittest.TestCase):
         hook = self.repo / ".git/hooks/pre-push"
         hook.write_text("#!/bin/sh\necho new >VERSION\n")
         hook.chmod(0o755)
-        self.assert_stopped(self.run_it("claim"), "파일이 바뀌었다")
+        self.assert_stopped(self.run_it("claim"), "VERSION")
 
-    def test_asking_leaves_no_copy_of_what_is_not_committed(self):
+    def test_a_new_file_is_not_read(self):
+        """아직 무시 목록에 없는 비밀 파일일 수 있다."""
+        self.commit(".gitattributes", "*.txt filter=watch\n")
         self.assert_ok(self.run_it("claim"))
-        (self.repo / "app.txt").write_text("아직 커밋하지 않은 것")
+        self.git("config", "filter.watch.clean", "cat >>.git/read; echo x")
+        (self.repo / "new.txt").write_text("비밀")
         self.assert_stopped(self.run_it("check"), "버전을 올리고")
-        name = self.git("hash-object", "app.txt").strip()
-        self.assertNotEqual(0, subprocess.run(["git", "cat-file", "-e", name], cwd=self.repo, env=self.env, capture_output=True).returncode)
+        self.assert_stopped(self.run_it("claim"), "new.txt")
+        self.assertFalse((self.repo / ".git/read").exists())
+
+    def test_a_file_ignored_only_on_this_computer_stops(self):
+        self.commit(".gitignore", "build\n")
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / ".git/info/exclude").write_text("*\n")
+        for name in ("build", ".DS_Store"):
+            (self.repo / name).write_text("x")
+        self.assert_ok(self.run_it("claim"))
+        (self.repo / "Local.swift").write_text("x")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+        self.assert_stopped(self.run_it("claim"), "Local.swift")
+
+    def test_a_branch_switched_while_reading_the_version_stops(self):
+        self.git("switch", "-q", "-c", "other")
+        self.commit("VERSION", "1.41.0\n")
+        self.git("switch", "-q", "main")
+        script = self.repo / "scripts/delivery.sh"
+        text = script.read_text(encoding="utf-8").replace("  cat VERSION", "  cat VERSION && git switch -q other")
+        (self.repo / ".git/x").mkdir()
+        (self.repo / ".git/x/delivery.sh").write_text(text.replace('/.."', '/../.."'), encoding="utf-8")
+        r = subprocess.run(["sh", ".git/x/delivery.sh", "claim"], cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assert_stopped(r, "커밋이 바뀌었다")
+        self.assertEqual("", self.git("tag", cwd=self.home / "remote.git"))
+
+    def test_only_the_tag_itself_is_the_record(self):
+        self.assert_ok(self.run_it("claim"))
+        self.commit("app.txt", "고침")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/archive/refs/tags/delivered/v1.40.0")
+        self.assert_stopped(self.run_it("claim"), "버전을 올리고")
+
+    def test_asking_does_not_move_a_tag_on_this_computer(self):
+        self.git("push", "-q", "origin", "main")
+        other = self.home / "other"
+        self.git("clone", "-q", "-b", "main", (self.home / "remote.git").as_uri(), str(other))
+        (other / "app.txt").write_text("동료")
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-q", "-m", "동료", cwd=other)
+        self.assert_ok(self.run_it("claim", cwd=other))
+        self.git("config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+        self.git("tag", "delivered/v1.40.0")
+        before = self.git("rev-parse", "delivered/v1.40.0")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+        self.assertEqual(before, self.git("rev-parse", "delivered/v1.40.0"))
 
     def test_asking_changes_nothing(self):
         self.assert_ok(self.run_it("check"))
@@ -195,7 +245,7 @@ class Delivery(unittest.TestCase):
         # 물어본 뒤 적기 전에 동료가 먼저 적은 때를 흉내 낸다.
         script = self.repo / "scripts/delivery.sh"
         text = script.read_text(encoding="utf-8")
-        late = text.replace("    look_up\n    if [ -z \"$sent\" ]; then\n", "    sent=\n    if [ -z \"$sent\" ]; then\n", 1)
+        late = text.replace("    look_up\n    unchanged\n", "    sent=\n    unchanged\n", 1)
         self.assertNotEqual(text, late)
         self.commit("scripts/delivery.sh", late)
         self.assert_stopped(self.run_it("claim"), "버전을 올리고")
