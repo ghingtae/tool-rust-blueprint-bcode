@@ -30,7 +30,7 @@ class IndependentReview(unittest.TestCase):
         codex.parent.mkdir()
         codex.write_text(FAKE)
         codex.chmod(0o755)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHEAD_"))}
         self.env |= {"PATH": f"{codex.parent}:{os.environ['PATH']}", "GIT_CONFIG_GLOBAL": os.devnull, "TMPDIR": str(self.dir)}
         self.repo = self.dir / "repo"
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.dir)

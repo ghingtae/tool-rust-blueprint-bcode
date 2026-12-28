@@ -131,15 +131,7 @@ cannot_look() {
 
 # 그대로 붙여 넣을 명령. 어느 폴더에서 해도 되고, 이름의 * 나 [ 를 무늬로 읽지 않게 적는다.
 take_out() {
-  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -f -- ':(top,literal)&'|"
-}
-
-# git add 한 뒤 또 고치거나 지운 파일이면, 빼는 명령이 git add 해 둔 내용을 버린다. 그렇다고 알린다.
-edited() {
-  printf '%s\n' "$1" | sort -u | while IFS= read -r file; do
-    git diff-files --quiet -- ":(top,literal)$file" ||
-      printf '\n%s\n' "주의: $file 은 git add 한 뒤에 또 바뀌었다. 위 명령은 git add 한 때의 내용을 버리고 지금 파일만 남긴다(지웠으면 남는 것이 없다). 그 내용이 필요하면 먼저 git show ':$file' 로 꺼내 둔다."
-  done
+  printf '%s\n' "$1" | sort -u | sed -e '/^"/{s/.*/  (이름에 특수 문자가 있는 파일이 있다. Claude 에게 이 화면을 보여 준다.)/;b' -e '}' -e "s/'/'\\\\''/g" -e "s|.*|  git rm --cached -- ':(top,literal)&'|"
 }
 
 # $1 찾은 것, $2 빼는 법
@@ -170,7 +162,8 @@ if [ "$stage" = pre-commit ]; then
     found="$(printf '%s\n' "$found" | grep -Fx -e "$changed")" || [ $? -eq 1 ] || cannot_look
   done
   stop_if_secret "$found" "커밋에서 빼려면 아래를 그대로 붙여 넣고 다시 커밋한다. 파일은 이 컴퓨터에 남는다.
-$(take_out "$found")$(edited "$found")"
+$(take_out "$found")
+git 이 -f 를 붙이라고 하면 git add 한 뒤에 또 바뀐 파일이다. 붙이면 git add 한 때의 내용은 버리고 지금 파일만 남는다."
 fi
 
 # 원격의 커밋 가운데 이 컴퓨터에 없는 것이 있으면, 이미 올라간 것인지 알 수 없다. 한 번만 받는다. 브랜치와 태그는 바꾸지 않는다. PR 의 기록은 수천 개일 수 있어 받지 않는다.
@@ -274,8 +267,8 @@ if [ "$stage" = pre-commit ] && [ -n "${GIT_INDEX_FILE:-}" ]; then
   esac
 fi
 
-# git 이 훅에 넘긴 GIT_DIR, GIT_INDEX_FILE 이 남으면 테스트가 부르는 git 이 이 레포를 건드린다.
-unset $(git rev-parse --local-env-vars)
+# git 이 훅에 넘긴 GIT_DIR, GIT_INDEX_FILE 이 남으면 테스트가 부르는 git 이 이 레포를 건드린다. 병합하는 동안에는 GITHEAD_<커밋> 도 넘긴다.
+unset $(git rev-parse --local-env-vars) $(env | sed -n 's/^\(GITHEAD_[0-9a-f]*\)=.*/\1/p')
 
 step() {
   echo "bcode: $1" >&2

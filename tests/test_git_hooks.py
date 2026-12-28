@@ -20,7 +20,7 @@ class GitHooks(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         # 사용자의 git 설정과, 이 시험을 부른 훅의 GIT_DIR 이 섞이지 않게 한다.
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "CLAUDE_CONFIG_DIR"}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHEAD_")) and k != "CLAUDE_CONFIG_DIR"}
         self.env |= {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "BCODE_HOME": str(HARNESS)}
         self.env |= {f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         self.repo = self.home / "내 레포"
@@ -771,6 +771,35 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertTrue((self.repo / ".git/index.lock").exists())
 
+    def test_hooks_that_stay_off_are_not_called_on(self):
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", ".husky")
+        r = self.script("install", str(self.repo), "--replace")
+        self.assertEqual(1, r.returncode)
+        self.assertNotIn("켰다", r.stdout)
+
+    def test_a_byte_order_mark_does_not_hide_the_first_root(self):
+        path = self.repo / "archcheck.toml"
+        path.write_text('\ufeff[[root]]\npath = "api"\nlang = "python"\n[[root]]\npath = "src"\nlang = "typescript"\n')
+        self.install()
+        self.assertIn('in_project "api"', (self.repo / ".githooks/commands.sh").read_text())
+
+    def test_an_install_into_another_index_is_refused(self):
+        r = self.script("install", str(self.repo), GIT_INDEX_FILE=str(self.home / "draft"))
+        self.assertEqual(1, r.returncode)
+        self.assertEqual("", self.git("ls-files").stdout)
+
+    def test_commands_the_shell_cannot_read_are_refused(self):
+        self.assertEqual(1, self.script("install", str(self.repo), "--lint", "if").returncode)
+        self.assertFalse((self.repo / ".githooks/run.sh").exists())
+
+    def test_commands_with_only_a_name_in_git_are_added(self):
+        self.install()
+        self.git("rm", "-q", "--cached", ".githooks/commands.sh")
+        self.git("add", "-N", ".githooks/commands.sh")
+        self.install()
+        self.assertIn("lint()", self.git("show", ":.githooks/commands.sh").stdout)
+
     def test_a_table_under_a_root_is_not_another_root(self):
         with (self.repo / "archcheck.toml").open("a") as f:
             f.write('[root.alias]\n"@/" = ""\n')
@@ -801,6 +830,17 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertLess(trace.read_text().count("built-in: git cat-file"), 10)
 
+    def test_what_git_hands_over_while_merging_does_not_reach_the_commands(self):
+        self.install("--lint", "true", "--test", "env >../seen", "--build", "true")
+        self.commit()
+        self.git("switch", "-q", "-c", "other")
+        self.commit("b.txt")
+        self.git("switch", "-q", "main")
+        self.commit("c.txt")
+        r = self.git("merge", "-q", "--no-edit", "other")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("GITHEAD_", (self.home / "seen").read_text())
+
     def test_an_apostrophe_in_a_root_is_part_of_the_path(self):
         (self.repo / "archcheck.toml").write_text('[[root]]\npath = "dev\'s app"  # 설명\nlang = "python"\n')
         self.install()
@@ -827,9 +867,11 @@ class GitHooks(unittest.TestCase):
         secret.write_text("2")
         r = self.git("commit", "-q", "-m", "x")
         self.assertEqual(1, r.returncode)
-        self.assertIn("a.secret 은 git add 한 뒤에 또 바뀌었다", r.stderr)
+        self.assertIn("git 이 -f 를 붙이라고 하면", r.stderr)
         command = next(line for line in r.stderr.splitlines() if line.startswith("  git rm "))
         done = subprocess.run(["sh", "-c", command], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(0, done.returncode, "git add 한 내용을 말없이 버리지 않는다")
+        done = subprocess.run(["sh", "-c", command.replace("--cached", "--cached -f")], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual("2", secret.read_text())
 
@@ -845,7 +887,7 @@ class GitHooks(unittest.TestCase):
     def test_a_root_written_in_a_way_we_do_not_read_is_refused(self):
         config = self.repo / "archcheck.toml"
         good = '[[root]]\npath = "src"\nlang = "typescript"\n'
-        for other in ('[[root]]\n"path" = "api"\nlang = "python"\n', '[["root"]]\npath = "api"\nlang = "python"\n', '[[root]]\npath = "w\\u0065b"\nlang = "python"\n'):
+        for other in ('[[root]]\n"path" = "api"\nlang = "python"\n', '[["root"]]\npath = "api"\nlang = "python"\n', '[[root]]\npath = "w\\u0065b"\nlang = "python"\n', '[["r\\u006fot"]]\npath = "api"\nlang = "python"\n'):
             with self.subTest(other=other):
                 config.write_text(good + other)
                 self.assertEqual(2, len(tomllib.loads(config.read_text())["root"]))

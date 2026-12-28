@@ -66,8 +66,10 @@ other_hooks() {
 
 # archcheck.toml 의 [[root]] 마다 "언어 경로" 한 줄. 모르는 표기가 있으면 그 루트가 조용히 빠지지 않게 실패한다.
 roots() {
-  awk '
+  LC_ALL=C awk '
+    NR == 1 { sub(/^\357\273\277/, "") }
     function flush() { if (inside) { if (lang != "" && path != "") print lang, path; else strange = 1 } lang = ""; path = "" }
+    /^[ \t]*\[.*\\/ { strange = 1 }
     /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); if (!inside && /root/ && !/^[ \t]*\[[ \t]*root[ \t]*\./) strange = 1; next }
     inside && /^[ \t]*(lang|path)[ \t]*=/ {
       key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
@@ -163,6 +165,7 @@ turned_off() {
 
 switch_on() {
   git -C "$1" config core.hooksPath .githooks || die "git 설정을 바꾸지 못했다"
+  [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
 
@@ -229,6 +232,7 @@ setup() {
   esac
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
   # 둘이 함께 설치하면 한쪽이 되돌리면서 다른 쪽이 만든 훅을 지운다.
+  [ -z "${GIT_INDEX_FILE:-}" ] || die "GIT_INDEX_FILE 이 설정돼 있다. 풀고 다시 한다. 바꾼 것은 없다"
   # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
   index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
@@ -273,6 +277,7 @@ setup() {
       render run_tests test "$test" "$found"
       render build build "$build" "$found"
     } >"$new/commands.sh" || die "commands.sh 를 만들지 못했다. 바꾼 것은 없다"
+    sh -n "$new/commands.sh" || die "명령을 셸이 읽지 못한다. --lint, --test, --build 를 본다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
   mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
@@ -293,7 +298,10 @@ setup() {
   # Windows 에서 만들어도 다른 컴퓨터에서 실행할 수 있게 실행 권한을 함께 올린다.
   staged="run.sh $made"
   # 쓰던 commands.sh 에 아직 git add 하지 않은 변경이 있으면 그대로 둔다.
-  git -C "$top" ls-files --error-unmatch .githooks/commands.sh >/dev/null 2>&1 || staged="run.sh commands.sh secret_names.txt .gitattributes"
+  tracked="$(git -C "$top" ls-files .githooks/commands.sh)" && empty="$(git -C "$top" diff-files --name-only --diff-filter=A -- .githooks/commands.sh)" ||
+    die "commands.sh 를 git 이 아는지 확인하지 못했다"
+  # git add -N 만 한 파일은 이름만 있고 내용이 없다.
+  [ -n "$tracked" ] && [ -z "$empty" ] || staged="run.sh commands.sh secret_names.txt .gitattributes"
   (
     export GIT_INDEX_FILE="$new/index"
     cd "$top" && git add --chmod=+x .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit && git add $(printf '.githooks/%s ' $staged)
