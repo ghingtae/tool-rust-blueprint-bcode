@@ -166,6 +166,15 @@ class Delivery(unittest.TestCase):
         self.commit("shared.txt", "둘")
         self.assertIn("버전을 올리고", run().stderr)
 
+    def test_documents_and_settings_do_not_need_a_new_version(self):
+        self.assert_ok(self.run_it("claim"))
+        for name in ("Docs/a.md", "Design/a.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
+            with self.subTest(name=name):
+                (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+                self.commit(name, "x")
+                self.assert_ok(self.run_it("check"))
+                self.assert_ok(self.run_it("claim"))
+
     def test_only_a_plain_version_is_taken(self):
         for version in ("1.040.0", "01.40.0", "1.40", "v1.40.0", "1.40.0-beta", "1.40.0\n1.41.0", ""):
             with self.subTest(version=version):
