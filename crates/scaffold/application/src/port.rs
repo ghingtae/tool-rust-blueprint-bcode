@@ -38,7 +38,7 @@ pub struct CreateFailure {
 impl fmt::Display for CreateFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.placed.is_empty() && self.partial.is_none() {
-            write!(f, "파일을 만들지 못해 이번에 만든 파일을 지웠다: {}", self.cause)
+            write!(f, "파일을 만들지 못했다. 만들어진 파일은 없다: {}", self.cause)
         } else {
             write!(f, "만들기를 끝내지 못했다: {}", self.cause)
         }

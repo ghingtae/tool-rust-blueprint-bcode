@@ -42,7 +42,7 @@ impl MergeGate<'_> {
             if left_alone.contains(&here) {
                 continue;
             }
-            if !self.folders.is_dir(&here) || self.uses_bcode(&self.folders.resolve(&here)?)? {
+            if !self.folders.is_dir(&here)? || self.uses_bcode(&self.folders.resolve(&here)?)? {
                 return Ok(true);
             }
             left_alone.insert(here.clone());

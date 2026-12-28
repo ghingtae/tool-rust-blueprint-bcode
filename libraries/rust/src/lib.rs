@@ -23,13 +23,18 @@ pub fn check() {
         .join("../../bin")
         .join(if cfg!(windows) { "bcode.exe" } else { "bcode" });
     let run = Command::new(&bcode)
-        .args(["check", "--lang", "rust", "--config"])
+        .args(["check", "--lang", "rust", "--format", "build", "--config"])
         .arg(repo.join(CONFIG))
         .current_dir(repo)
         .output()
         .unwrap_or_else(|e| panic!("구조를 검사하지 못했다. {}: {e}", bcode.display()));
     if !run.status.success() {
-        eprint!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        let shown = String::from_utf8_lossy(&run.stderr);
+        eprint!("{}{shown}", String::from_utf8_lossy(&run.stdout));
+        // cargo 와 편집기는 이 줄만 오류로 본다. 고치는 법처럼 들여 쓴 줄은 위의 글에 있다.
+        for line in shown.lines().filter(|line| !line.starts_with(' ') && line.contains("error: ")) {
+            println!("cargo::error={}", line.strip_prefix("error: ").unwrap_or(line));
+        }
         panic!("구조 검사를 통과하지 못했다");
     }
 }

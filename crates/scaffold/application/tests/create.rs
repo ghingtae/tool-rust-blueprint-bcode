@@ -188,7 +188,7 @@ fn a_failure_while_creating_is_reported_and_the_check_does_not_run() {
         Checked(0, RefCell::new(0)),
     );
     let error = run(&shelf, Ok(()), &check, request()).expect_err("실패해야 한다");
-    assert_eq!("파일을 만들지 못해 이번에 만든 파일을 지웠다: 디스크 가득 참", error.to_string());
+    assert_eq!("파일을 만들지 못했다. 만들어진 파일은 없다: 디스크 가득 참", error.to_string());
     assert_eq!(0, *check.1.borrow());
 }
 

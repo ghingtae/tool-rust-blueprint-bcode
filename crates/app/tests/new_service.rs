@@ -193,12 +193,12 @@ fn a_file_that_fails_midway_leaves_nothing_behind() -> Check {
     let output = new_service(tmp.path(), ARGS)?;
     assert_eq!(Some(1), output.status.code(), "{}", stdout(&output));
     assert!(
-        stderr(&output).contains("파일을 만들지 못해 이번에 만든 파일을 지웠다"),
+        stderr(&output).contains("파일을 만들지 못했다. 만들어진 파일은 없다"),
         "{}",
         stderr(&output)
     );
     assert_eq!(vec![".github"], files_under(tmp.path())?);
-    assert!(!tmp.path().join("src").exists(), "이번에 만든 폴더도 지운다");
+    assert!(!tmp.path().join("src").exists(), "만들기 전에 알고 멈춘다");
     Ok(())
 }
 

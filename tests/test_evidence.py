@@ -25,7 +25,7 @@ class Evidence(unittest.TestCase):
         gh.parent.mkdir()
         gh.write_text(GH)
         gh.chmod(0o755)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHEAD_"))}
         self.env |= {"PATH": f"{gh.parent}:{os.environ['PATH']}", "GIT_CONFIG_GLOBAL": os.devnull, "GH_LOG": str(self.dir / "gh.log"), "GH_HEAD": ""}
         for who in ("AUTHOR", "COMMITTER"):
             self.env |= {f"GIT_{who}_NAME": "t", f"GIT_{who}_EMAIL": "t@example.com"}

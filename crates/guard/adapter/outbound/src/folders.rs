@@ -1,9 +1,13 @@
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use core_platform::RawPath;
 use guard_application::port::{FoldersPort, Unknown};
+
+fn is_absent(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
 
 /// 이 컴퓨터의 폴더.
 pub struct DiskFolders;
@@ -20,14 +24,18 @@ impl FoldersPort for DiskFolders {
         }
     }
 
-    fn is_dir(&self, path: &Path) -> bool {
-        fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+    fn is_dir(&self, path: &Path) -> Result<bool, Unknown> {
+        match fs::metadata(path) {
+            Ok(meta) => Ok(meta.is_dir()),
+            Err(e) if is_absent(&e) => Ok(false),
+            Err(_) => Err(Unknown),
+        }
     }
 
     fn has(&self, folder: &Path, name: &str) -> Result<bool, Unknown> {
         match fs::metadata(folder.join(name)) {
             Ok(_) => Ok(true),
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(e) if is_absent(&e) => Ok(false),
             Err(_) => Err(Unknown),
         }
     }

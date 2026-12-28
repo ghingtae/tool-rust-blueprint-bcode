@@ -13,7 +13,8 @@ impl ReportPort for ReportFile {
         fs::read(path)
     }
 
-    fn merge_ready(&self, json: &[u8]) -> bool {
-        serde_json::from_slice::<Value>(json).is_ok_and(|report| report.get("merge_ready") == Some(&Value::Bool(true)))
+    fn merge_ready(&self, json: &[u8]) -> io::Result<bool> {
+        let report: Value = serde_json::from_slice(json)?;
+        Ok(report.get("merge_ready") == Some(&Value::Bool(true)))
     }
 }
