@@ -44,6 +44,13 @@ class WorkflowTemplates(unittest.TestCase):
     def test_a_running_deploy_is_not_cut_off(self):
         self.assertIn("group: deploy-${{ inputs.environment }}\n      cancel-in-progress: false\n", text("_deploy"))
 
+    def test_a_version_is_claimed_before_anything_is_deployed(self):
+        steps = text("_deploy").split("    steps:\n")[1]
+        self.assertLess(steps.index("sh scripts/delivery.sh claim"), steps.index("<배포할 곳에 로그인>"))
+        for name in WHEN:
+            # 불리는 쪽은 부르는 쪽보다 큰 권한을 가질 수 없다.
+            self.assertIn("\npermissions:\n  contents: write", text(name), name)
+
     def test_book_page_names_every_workflow(self):
         page = (HARNESS / "Docs/harness/conventions.md").read_text(encoding="utf-8")
         for name in WHEN:

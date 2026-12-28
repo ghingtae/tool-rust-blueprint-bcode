@@ -14,6 +14,7 @@ description: 하던 일이 지금 어디까지 왔는지, 돌고 있는 작업, 
 - 지금 브랜치와 커밋하지 않은 변경, 올리지 않은 커밋: `git status -sb`, `git log --oneline -5`
 - 열린 PR 과 검사 결과: `gh pr list --author @me --json number,title,url,baseRefName,mergeStateStatus,statusCheckRollup`
 - 최근 배포와 도는 워크플로: `gh run list --limit 5`
+- 버전이 있는 레포면 지금 폴더의 버전: `sh scripts/delivery.sh check`. 환경마다 지금 떠 있는 버전은 배포된 곳에 물어보거나, 그 환경의 마지막으로 성공한 배포(`gh run list --workflow deploy-stg.yml --status success --limit 1`)에서 본다. `delivered/` 태그는 쓴 버전의 목록일 뿐이다. 실패한 배포도 남고 순서도 알 수 없다
 - 지금 커밋의 동작 확인과 리뷰 기록: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/evidence.sh" show`
 - 이 대화에서 켠 백그라운드 작업과 에이전트
 

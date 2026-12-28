@@ -10,7 +10,7 @@ on:
         required: true
 
 permissions:
-  contents: read
+  contents: write # 나간 버전을 태그로 적는다
 
 jobs:
   deploy:
@@ -25,6 +25,15 @@ jobs:
       ENVIRONMENT: ${{ inputs.environment }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      # 이미 다른 코드로 나간 버전이면 여기서 멈춘다. 뒤의 단계는 $VERSION 으로 버전을 쓴다.
+      - name: 이 버전으로 내보내도 되는가
+        run: |
+          sh scripts/delivery.sh claim
+          version="$(sh scripts/delivery.sh version)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "$ENVIRONMENT 에 올리는 버전: $version ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
       # <언어 준비>
       # <배포할 곳에 로그인>
       - name: 배포

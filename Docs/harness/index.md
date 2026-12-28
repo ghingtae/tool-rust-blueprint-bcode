@@ -15,6 +15,7 @@
 | `skills/` | 판단이 필요한 절차. 진입점은 `mode` |
 | `scripts/evidence.sh` | 실행해서 확인한 것과 통과한 리뷰를 커밋의 내용에 묶어 남기고, 기록이 있을 때만 PR 을 합친다. 이것을 거치지 않고 합치려 하면 훅이 사람에게 묻는다 |
 | `launcher/` | 컴퓨터에 맞는 실행 파일을 고르는 시작 파일. 배포할 때 `bin/bcode` 로 들어간다 |
+| `templates/delivery.sh` | 같은 버전에 다른 코드가 나가지 못하게 하는 확인의 원본. dev, stg, prod, TestFlight 에 함께 쓴다 |
 | `templates/` | 서비스 레포에 넣는 설정 파일과 배포 워크플로의 원본 |
 | `.github/workflows/arch.yml` | 서비스 레포가 부르는 재사용 CI 워크플로 |
 | `tests/` | 언어별 위반 사례와 검사기, 훅, 문서의 테스트 |

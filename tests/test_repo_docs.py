@@ -10,8 +10,8 @@ TRACKED = subprocess.run(["git", "ls-files", "-z"], cwd=HARNESS, capture_output=
 FOLDERS = {path.split("/")[0] for path in TRACKED if "/" in path}
 KNOWN = {parent.as_posix() for path in TRACKED for parent in (Path(path), *Path(path).parents)}
 GUIDES = ["README.md", "Docs/index.md", "Docs/contributing.md", "Docs/methodology/05-ai-harness.md", *(p for p in TRACKED if p.startswith("Docs/harness/"))]
-# bcode 를 쓰는 서비스 레포에 생기는 폴더. 이 레포에는 없다.
-IN_A_SERVICE = {"Docs/api"}
+# bcode 를 쓰는 서비스 레포에 생기는 것. 이 레포에는 없다.
+IN_A_SERVICE = {"Docs/api", "scripts/delivery.sh"}
 
 
 def read(rel: str) -> str:

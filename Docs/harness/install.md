@@ -79,7 +79,7 @@ Claude Code 에서 `/bcode:help` 를 입력합니다. 쓸 수 있는 명령과 �
 Vite 는 패키지를 설치하고 `vite.config.ts` 의 `plugins` 맨 앞에 넣습니다.
 
 ```bash
-npm install -D github:ghingtae/tool-rust-blueprint-bcode#v0.4.1
+npm install -D github:ghingtae/tool-rust-blueprint-bcode#v0.5.0
 ```
 
 ```ts title="vite.config.ts"
@@ -106,7 +106,7 @@ Rust 는 실행 파일을 만드는 `app` crate 에 넣습니다. 다른 crate �
 
 ```toml title="Cargo.toml"
 [build-dependencies]
-bcode-build = { git = "https://github.com/ghingtae/tool-rust-blueprint-bcode", tag = "v0.4.1" }
+bcode-build = { git = "https://github.com/ghingtae/tool-rust-blueprint-bcode", tag = "v0.5.0" }
 ```
 
 ```rust title="build.rs"
@@ -119,7 +119,7 @@ Swift 는 `Package.swift` 에 의존을 적고, 앱이 늘 쓰는 target 하나�
 
 ```swift title="Package.swift"
 dependencies: [
-    .package(url: "https://github.com/ghingtae/tool-rust-blueprint-bcode", exact: "0.4.1"),
+    .package(url: "https://github.com/ghingtae/tool-rust-blueprint-bcode", exact: "0.5.0"),
 ],
 targets: [
     .target(
@@ -149,7 +149,7 @@ plugins {
     // 쓰던 플러그인을 그대로 둡니다.
 }
 
-val bcode = buildscript.dependencies.create("io.github.ghingtae:bcode:0.4.1@gradle")
+val bcode = buildscript.dependencies.create("io.github.ghingtae:bcode:0.5.0@gradle")
 apply(from = buildscript.configurations.detachedConfiguration(bcode).singleFile)
 ```
 
@@ -171,7 +171,7 @@ plugins {
     // 쓰던 플러그인을 그대로 둡니다.
 }
 
-def bcode = buildscript.dependencies.create('io.github.ghingtae:bcode:0.4.1@gradle')
+def bcode = buildscript.dependencies.create('io.github.ghingtae:bcode:0.5.0@gradle')
 apply from: buildscript.configurations.detachedConfiguration(bcode).singleFile
 ```
 
@@ -180,7 +180,7 @@ apply from: buildscript.configurations.detachedConfiguration(bcode).singleFile
 Python 은 빌드 단계가 없으므로 테스트가 막습니다. 설치만 하면 `pytest` 가 시작할 때 저절로 검사합니다.
 
 ```bash
-uv add --dev "bcode @ git+https://github.com/ghingtae/tool-rust-blueprint-bcode@v0.4.1"
+uv add --dev "bcode @ git+https://github.com/ghingtae/tool-rust-blueprint-bcode@v0.5.0"
 ```
 
 테스트를 돌리지 않고 서버를 켜거나 배포하면 막지 못합니다. Docker 이미지를 만들 때도 막으려면, 개발용 의존성을 설치하는 빌드 단계에서 `archcheck.toml` 과 소스를 복사한 뒤 `RUN uv run bcode check --lang python --format build` 를 실행합니다.
@@ -252,7 +252,7 @@ claude plugin install bcode@blueprint --scope project
 | `new` | 새 서비스나 새 레포를 팀 공통 구조로 시작할 때 |
 | `rebuild` | 기존 서비스를 팀 공통 구조로 다시 만들 때 |
 | `review` | 머지 전에 작성자가 아닌 모델에게 독립 리뷰를 맡길 때. 리뷰어도 직접 빌드하고 실행합니다. Codex 가 먼저이고, 한도 등으로 돌지 못하면 Claude Fable 이 대신합니다 |
-| `setup` | 커밋·푸시 전 검사, 빌드에서 막기, dev·stg·prod 배포 워크플로를 만들 때. `new` 와 `rebuild` 가 끝에 스스로 부릅니다. 커밋이 막혔을 때도 씁니다. 이름과 순서는 [레포 이름과 워크플로](conventions.md)에 있습니다 |
+| `setup` | 커밋·푸시 전 검사, 빌드에서 막기, dev·stg·prod 배포 워크플로와 버전 확인을 만들 때. `new` 와 `rebuild` 가 끝에 스스로 부릅니다. 커밋이 막혔을 때도 씁니다. 이름과 순서는 [레포 이름과 워크플로](conventions.md)에 있습니다 |
 | `deploy` | 합쳐 둔 코드를 배포할 때. `develop` → `release` → `main` → 버전 태그 순서를 지킵니다 |
 
 읽기 전용 에이전트 `explorer` 와 `arch-reviewer`, Codex 를 대신하는 리뷰어 `reviewer` 도 함께 들어 있습니다. 로컬 훅은 끌 수 있으므로 최종 관문은 CI 입니다. CI 설정은 [도구 안내](index.md)와 `new` 스킬에 있습니다.
