@@ -321,6 +321,17 @@ class GitHooks(unittest.TestCase):
         self.commit("b.txt")
         self.git("remote", "remove", "origin")
         refs = self.git("for-each-ref").stdout
+        real, bin_dir = shutil.which("git"), self.home / "bin"
+        bin_dir.mkdir()
+        sha = self.git("rev-parse", "HEAD").stdout.strip()
+        for broken in ("cat-file --batch-check", "fetch -q"):
+            (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *"{broken}"*) exit 128 ;; esac\nexec "{real}" "$@"\n')
+            (bin_dir / "git").chmod(0o755)
+            r = subprocess.run(["sh", ".githooks/run.sh", "pre-push", remote, remote], input=f"refs/heads/feature {sha} refs/heads/feature {'0' * 40}\n",
+                               cwd=self.repo, env=self.env | {"PATH": f"{bin_dir}:{self.env['PATH']}"}, capture_output=True, text=True)
+            self.assertEqual(1, r.returncode, broken)
+            self.assertIn("확인하지 못했다", r.stderr)
+            self.assertNotIn("--amend", r.stderr)
         r = self.push("feature", remote)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(refs, self.git("for-each-ref").stdout, "브랜치와 태그를 건드리지 않는다")
@@ -907,6 +918,46 @@ class GitHooks(unittest.TestCase):
                 self.assertEqual(1, r.returncode, r.stderr)
                 self.assertEqual("\n", self.git("config", "--local", "core.hooksPath").stdout)
                 self.assertEqual("", self.git("ls-files", ".githooks").stdout)
+                self.assertFalse((self.repo / ".git/index.lock").exists())
+
+    def test_hooks_that_cannot_run_are_made_to_run(self):
+        self.install()
+        self.commit()
+        self.git("config", "core.filemode", "false")
+        (self.repo / ".githooks/pre-commit").chmod(0o644)
+        self.assertIn("꺼져 있다", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+        self.assertEqual(0, self.script("on", str(self.repo)).returncode)
+        self.assertTrue(os.access(self.repo / ".githooks/pre-commit", os.X_OK))
+        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+
+    def test_a_failed_install_leaves_what_another_worktree_turned_on(self):
+        self.commit()
+        peer = self.home / "peer"
+        self.git("worktree", "add", "-q", str(peer))
+        real = shutil.which("git")
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *--chmod=+x*) PATH="{self.env["PATH"]}" env -u GIT_INDEX_FILE sh "{SCRIPT}" install "{peer}" >&2; exit 1 ;; esac\nexec "{real}" "$@"\n')
+        (bin_dir / "git").chmod(0o755)
+        self.assertEqual(1, self.script("install", str(self.repo), PATH=f"{bin_dir}:{self.env['PATH']}").returncode)
+        self.assertTrue((peer / ".githooks/pre-commit").exists())
+        self.assertEqual(".githooks\n", self.git("config", "core.hooksPath", cwd=peer).stdout)
+
+    def test_a_file_added_as_the_hooks_folder_is_kept_aside(self):
+        (self.repo / ".githooks").write_text("added")
+        self.git("add", ".githooks")
+        (self.repo / ".githooks").unlink()
+        self.install()
+        self.assertEqual("added", self.backup("githooks.staged").read_text())
+
+    def test_a_folder_with_a_spaced_name_can_be_replaced(self):
+        folder = self.repo / ".githooks/pre-commit"
+        folder.mkdir(parents=True)
+        (folder / "내 file.sh").write_text("x")
+        self.git("add", ".githooks")
+        r = self.script("install", str(self.repo), "--replace")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("x", self.backup("pre-commit/내 file.sh").read_text())
 
     def test_an_unchanged_install_leaves_no_copies(self):
         self.install()

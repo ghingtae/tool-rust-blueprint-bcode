@@ -24,6 +24,13 @@ ours() {
   grep -q '^# bcode 가 만든 파일이다' "$1/.githooks/run.sh" 2>/dev/null
 }
 
+# git 은 실행 권한이 없는 훅을 말없이 건너뛴다.
+runnable() {
+  for name in pre-commit pre-push pre-merge-commit; do
+    [ -f "$1/.githooks/$name" ] && [ -x "$1/.githooks/$name" ] || return 1
+  done
+}
+
 # .githooks/ 의 파일 $2 가 bcode 가 만들지 않은 것인가. 0.4.0 까지는 secret_names.txt 를 만들지 않았다.
 foreign() {
   [ -e "$1/.githooks/$2" ] || [ -L "$1/.githooks/$2" ] || return 1
@@ -180,8 +187,10 @@ restore_path() {
 }
 
 switch_on() {
+  runnable "$1" || (cd "$1/.githooks" && chmod +x pre-commit pre-push pre-merge-commit) && runnable "$1" || die "훅에 실행 권한을 주지 못했다. install 을 다시 돌린다"
   path_before="$(read_path "$1")" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
   git -C "$1" config core.hooksPath .githooks || die "git 설정을 바꾸지 못했다"
+  switched=1
   [ "$(git -C "$1" config core.hooksPath)" = .githooks ] || { restore_path "$1"; die "이 폴더에만 적용되는 다른 설정이 먼저라 훅이 켜지지 않는다. git config --worktree core.hooksPath .githooks 를 하고 다시 한다"; }
   echo "켰다. 이제 이 컴퓨터에서 커밋하면 린트와 테스트를, 푸시하면 빌드까지 검사한다."
 }
@@ -203,6 +212,13 @@ blob() {
 # 폴더의 것은 <이름>, git add 만 한 것은 <이름>.staged 다.
 keep_unsaved() {
   kept=""
+  # .githooks 라는 파일로 git add 해 둔 것
+  staged="$(blob ":.githooks")" || exit 1
+  if [ -n "$staged" ]; then
+    set_aside
+    git -C "$top" cat-file blob "$staged" >"$old/githooks.staged" || die "git add 한 .githooks 의 사본을 만들지 못했다. 바꾼 것은 없다"
+    kept=" githooks.staged"
+  fi
   for name in "$@"; do
     path=".githooks/$name"
     last="$(blob "HEAD:$path")" || exit 1
@@ -243,7 +259,8 @@ put_back() {
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
     done
-    restore_path "$top" || return
+    # 바꾸기 전에 멈췄으면 그대로 둔다. 함께 쓰는 설정이라 그 사이 다른 worktree 가 켰을 수 있다.
+    [ -z "$switched" ] || restore_path "$top" || return
     echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
   fi
   [ -z "$new" ] || rm -rf "$new"
@@ -299,8 +316,7 @@ setup() {
   # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
   index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
-  new="" swapping="" locked=1
-  path_before="$(read_path "$top")" || die "git 설정을 읽지 못했다. 바꾼 것은 없다"
+  new="" swapping="" switched="" locked=1
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
   turned_off "$top"
@@ -370,8 +386,8 @@ setup() {
     # 바뀌어도 모른 척하라고 해 둔 파일은 git add 가 말없이 건너뛴다. 풀고 넣은 뒤 정말 들어갔는지 본다.
     executable=".githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit"
     others="$(printf '.githooks/%s ' $staged)"
-    cd "$top" && marked="$(git ls-files -- $executable $others)" &&
-      { [ -z "$marked" ] || { git update-index --no-assume-unchanged -- $marked && git update-index --no-skip-worktree -- $marked; }; } &&
+    cd "$top" && git ls-files -z -- $executable $others >"$new/marked" &&
+      git update-index --no-assume-unchanged -z --stdin <"$new/marked" && git update-index --no-skip-worktree -z --stdin <"$new/marked" &&
       git -c core.ignoreStat=false add --chmod=+x $executable && git -c core.ignoreStat=false add $others &&
       git -c core.ignoreStat=false diff-files --quiet -- $executable $others
   ) && mv -f "$new/index" "$index.lock" || die "git add 를 하지 못했다"
@@ -387,7 +403,7 @@ setup() {
 notice() {
   top="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -f "$top/archcheck.toml" ] || return 0
-  if [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top"; then
+  if [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top" && runnable "$top"; then
     # 0.4.0 까지의 훅에는 비밀 파일 검사가 없다.
     grep -q 'secret_names\.txt' "$top/.githooks/run.sh" ||
       echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
