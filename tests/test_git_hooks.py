@@ -688,8 +688,7 @@ class GitHooks(unittest.TestCase):
         self.git("add", "하던 일.txt")
         shown = self.push().stderr
         commands = "\n".join(line for line in shown.splitlines() if line.startswith("  sh "))
-        with (self.repo / ".githooks/commands.sh").open("a") as f:
-            f.write("lint() { false; }\n")
+        (self.repo / ".git/refs/heads/main.lock").touch()
         before = self.git("ls-files", "-s").stdout
         self.assertNotEqual(0, self.run_in("sh", "-c", commands).returncode)
         self.assertEqual(before, self.git("ls-files", "-s").stdout)
@@ -742,12 +741,50 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, self.run_in("sh", "-c", shown).returncode)
         self.assertFalse(lock.exists())
 
-    def test_nothing_can_be_added_while_the_commit_is_rewritten(self):
+    def stand_in(self, tool, script):
+        """tool 대신 도는 것을 PATH 앞에 둔다. script 의 REAL 은 진짜다."""
+        folder = self.home / f"stand-in-{tool}"
+        folder.mkdir()
+        (folder / tool).write_text("#!/bin/sh\n" + script.replace("REAL", shutil.which(tool)))
+        (folder / tool).chmod(0o755)
+        return {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}
+
+    def test_a_commit_that_moved_meanwhile_is_not_rewritten(self):
         self.commit_a_secret()
-        with (self.repo / ".githooks/commands.sh").open("a") as f:
-            f.write("lint() { echo 새것 >b.txt; git add b.txt 2>/dev/null && echo added >../added; rm -f b.txt; }\n")
+        shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
+        path = self.stand_in("git", '[ "$1" != update-ref ] || REAL reset -q --soft HEAD^\nexec REAL "$@"\n')
+        parent = self.git("rev-parse", "HEAD^").stdout
+        self.assertEqual(1, self.run_in("sh", "-c", shown, **path).returncode)
+        self.assertEqual(parent, self.git("rev-parse", "HEAD").stdout)
+
+    def test_the_commit_is_put_back_when_the_index_cannot_be_changed(self):
+        self.commit_a_secret()
+        shown = [line for line in self.push().stderr.splitlines() if line.startswith("  sh ")][0]
+        before = self.git("rev-parse", "HEAD").stdout + self.git("ls-files", "-s").stdout
+        r = self.run_in("sh", "-c", shown, **self.stand_in("mv", "exit 1\n"))
+        self.assertEqual(1, r.returncode)
+        self.assertIn("바꾼 것은 없다", r.stderr)
+        self.assertEqual(before, self.git("rev-parse", "HEAD").stdout + self.git("ls-files", "-s").stdout)
+
+    def test_only_the_file_and_the_signature_leave_the_commit(self):
+        self.commit_a_secret()
+        raw = self.git("cat-file", "commit", "HEAD").stdout
+        head, message = raw.split("\n\n", 1)
+        signed = head + "\ngpgsig -----BEGIN\n abc\n \n -----END\n\n제목\n\ngpgsig 는 글에 있으면 남는다\n 들여쓴 줄\n"
+        made = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.repo, input=signed, capture_output=True, text=True, check=True)
+        self.git("update-ref", "HEAD", made.stdout.strip())
         self.paste(self.push().stderr)
-        self.assertFalse((self.home / "added").exists())
+        after = self.git("cat-file", "commit", "HEAD").stdout
+        self.assertEqual((head + "\n\n제목\n\ngpgsig 는 글에 있으면 남는다\n 들여쓴 줄\n").splitlines()[1:], after.splitlines()[1:])
+
+    def test_a_name_that_looks_like_a_merge_stage_is_kept(self):
+        self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.only_look_for_secret()
+        (self.repo / "1:a.secret").write_text("x")
+        self.git("add", "1:a.secret")
+        (self.repo / "1:a.secret").unlink()
+        self.paste(self.git("commit", "-q", "-m", "x").stderr)
+        self.assertEqual(["x"], self.kept())
 
     def test_the_command_shown_for_a_commit_does_not_touch_another_branch(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")

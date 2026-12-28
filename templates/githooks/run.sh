@@ -156,7 +156,7 @@ not_taken() {
 # take_out 이 안내한 명령. 사람이 붙여 넣는다.
 if [ "$stage" = take-out ]; then
   from_commit=""
-  [ "$2" != commit ] || from_commit=HEAD
+  [ "$2" != commit ] || from_commit=yes
   branch="$3" commit="$4"
   shift 4
   [ -z "${GIT_INDEX_FILE:-}" ] || not_taken "GIT_INDEX_FILE 로 따로 만든 인덱스를 쓰고 있다. 그 인덱스에서 직접 뺀다"
@@ -179,14 +179,14 @@ if [ "$stage" = take-out ]; then
   umask 077
   kept="" seen=""
   for name in "$@"; do
-    for from in $from_commit ""; do
+    for from in ${from_commit:+HEAD} :0; do
       id="$(git rev-parse -q --verify "$from:$name")"
       case $? in 0) ;; 1) continue ;; *) not_taken "git 이 $name 을 읽지 못했다" ;; esac
       case "$seen" in *"|$id $name|"*) continue ;; esac
       seen="$seen|$id $name|"
       if [ -f "$name" ] && [ "$(git hash-object -- "$name")" = "$id" ]; then continue; fi
       [ -n "$kept" ] || { mkdir -p "$gitdir/bcode-kept" && kept="$(mktemp -d "$gitdir/bcode-kept/XXXXXX")"; } || not_taken "사본을 둘 폴더를 만들지 못했다"
-      copy="$kept/${from:-staged}/$name"
+      copy="$kept/$([ "$from" = HEAD ] && echo HEAD || echo staged)/$name"
       mkdir -p "$(dirname "$copy")" && git cat-file blob "$id" >"$copy" || not_taken "$name 의 사본을 만들지 못했다"
     done
   done
@@ -194,14 +194,26 @@ if [ "$stage" = take-out ]; then
   for name in "$@"; do set -- "$@" ":(top,literal)$name"; done
   shift "$count"
   cp -p "$real" "$work.index" && GIT_INDEX_FILE="$work.index" git rm -q -f --cached --ignore-unmatch -- "$@" || not_taken "git add 해 둔 것에서 빼지 못했다"
+  new=""
   if [ -n "$from_commit" ]; then
-    # git add 해 둔 다른 것이 섞이지 않게, 따로 만든 인덱스에서 이 커밋만 고친다.
-    (
-      export GIT_INDEX_FILE="$work.commit"
-      git read-tree HEAD && git rm -q --cached -- "$@" && git commit -q --amend --no-edit --allow-empty
-    ) || not_taken "커밋을 고치지 못했다"
+    # 처음 본 그 커밋에서 파일만 뺀 커밋을 따로 만들고, 브랜치가 아직 그 커밋일 때만 바꾼다. --amend 는 그 사이 바뀐 커밋을 고칠 수 있다.
+    # 작성자와 글은 그대로 옮긴다. 서명은 내용이 바뀌어 맞지 않으므로 뺀다.
+    export GIT_INDEX_FILE="$work.commit"
+    git read-tree "$commit" && git rm -q --cached -- "$@" && tree="$(git write-tree)" || not_taken "커밋을 고치지 못했다"
+    unset GIT_INDEX_FILE
+    git cat-file commit "$commit" >"$work.old" && LC_ALL=C awk -v tree="$tree" '
+      body { print; next }
+      /^$/ { body = 1 }
+      NR == 1 { print "tree " tree; next }
+      /^gpgsig/ { signature = 1; next }
+      signature && /^ / { next }
+      { signature = 0; print }' "$work.old" >"$work.new" && new="$(git hash-object -t commit -w "$work.new")" &&
+      git update-ref -m "bcode: 비밀 파일을 뺀다" "$branch" "$new" "$commit" || not_taken "커밋을 고치지 못했다"
   fi
-  mv -f "$work.index" "$real" || { echo "bcode: git add 해 둔 것에서 빼지 못했다. 다시 커밋하면 새 명령이 나온다." >&2; exit 1; }
+  if ! mv -f "$work.index" "$real"; then
+    [ -z "$new" ] || git update-ref -m "bcode: 되돌린다" "$branch" "$commit" "$new" || { echo "bcode: 커밋은 고쳤지만 git add 해 둔 것에서 빼지 못했다. git status 로 확인한다. 고치기 전의 커밋은 $commit 이다." >&2; exit 1; }
+    not_taken "git add 해 둔 것에서 빼지 못했다"
+  fi
   echo "뺐다. 폴더에 있는 파일은 그대로다. 다시 $([ -n "$from_commit" ] && echo 올린다 || echo 커밋한다)."
   [ -z "$kept" ] || echo "폴더에 없거나 폴더의 것과 다른 내용의 사본을 $kept 에 두었다. 쓸 일이 없으면 지운다."
   exit 0
