@@ -181,10 +181,12 @@ class GitHooks(unittest.TestCase):
         page = self.repo / "Docs/structure.md"
         page.write_text(page.read_text() + "손으로 고침\n")
         self.git("add", "Docs")
-        (self.repo / "Docs").rename(self.repo.parent / "moved-docs")
-        r = self.git("commit", "-q", "-m", "폴더를 치움")
-        self.assertNotEqual(0, r.returncode)
-        self.assertIn("structure.md 이 코드와 다르다", r.stderr)
+        for moved in (self.repo.parent / "moved-docs", self.repo / "DOCS"):
+            with self.subTest(moved=moved.name):
+                (self.repo / "Docs" if (self.repo / "Docs").exists() else self.repo.parent / "moved-docs").rename(moved)
+                r = self.git("commit", "-q", "-m", "폴더를 치움")
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("structure.md 이 코드와 다르다", r.stderr)
 
     SECRET = "FAKE_KEY=not-a-real-value"
 
@@ -850,6 +852,61 @@ class GitHooks(unittest.TestCase):
         hook.write_text(ours)
         self.install()
         self.assertEqual("added", self.backup("pre-push.staged").read_text())
+
+    def test_hooks_git_was_told_to_ignore_are_still_added(self):
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag):
+                self.git("config", "core.ignoreStat", "false")
+                self.install()
+                hook = self.repo / ".githooks/run.sh"
+                new = hook.read_text()
+                hook.write_text(new + f"# {flag}\n")
+                self.git("add", "-A")
+                self.without_hooks("commit", "-qm", "옛 훅")
+                self.git("config", "core.ignoreStat", "true")
+                self.git("update-index", flag, ".githooks/run.sh")
+                self.install()
+                self.assertEqual(new, self.git("show", ":.githooks/run.sh").stdout)
+
+    def test_files_added_under_a_folder_of_the_same_name_are_kept_aside(self):
+        folder = self.repo / ".githooks/pre-commit"
+        folder.mkdir(parents=True)
+        (folder / "lint.sh").write_text("added")
+        self.git("add", ".githooks")
+        (folder / "lint.sh").unlink()
+        folder.rmdir()
+        self.install()
+        self.assertEqual("added", self.backup("staged/.githooks/pre-commit/lint.sh").read_text())
+
+    def test_a_merge_conflict_in_the_hooks_stops_the_install(self):
+        self.install()
+        self.commit()
+        hook = self.repo / ".githooks/pre-push"
+        self.without_hooks("branch", "side")
+        for branch in ("main", "side"):
+            self.without_hooks("switch", "-q", branch) if branch == "side" else None
+            hook.write_text(branch)
+            self.without_hooks("commit", "-qam", branch)
+        self.assertNotEqual(0, self.git("-c", "core.hooksPath=/dev/null", "merge", "-q", "-").returncode)
+        r = self.script("install", str(self.repo))
+        self.assertEqual(1, r.returncode)
+        self.assertIn("병합 충돌", r.stderr)
+        self.assertTrue(self.git("ls-files", "-u").stdout)
+
+    def test_what_git_cannot_read_stops_the_install(self):
+        self.commit()
+        self.git("config", "core.hooksPath", "")
+        real = shutil.which("git")
+        bin_dir = self.repo.parent / "bin"
+        bin_dir.mkdir()
+        for broken in ("rev-parse -q --verify :.githooks/run.sh", "config --local core.hooksPath"):
+            with self.subTest(broken):
+                (bin_dir / "git").write_text(f'#!/bin/sh\ncase "$*" in *"{broken}"*) exit 128 ;; esac\nexec "{real}" "$@"\n')
+                (bin_dir / "git").chmod(0o755)
+                r = self.script("install", str(self.repo), "--replace", PATH=f"{bin_dir}:{self.env['PATH']}")
+                self.assertEqual(1, r.returncode, r.stderr)
+                self.assertEqual("\n", self.git("config", "--local", "core.hooksPath").stdout)
+                self.assertEqual("", self.git("ls-files", ".githooks").stdout)
 
     def test_an_unchanged_install_leaves_no_copies(self):
         self.install()

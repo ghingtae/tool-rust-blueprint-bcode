@@ -73,7 +73,11 @@ impl RepoPort for GitRepo {
         if self.git.reads_an_index() {
             let committed = self.git.committed(top)?;
             let folders = committed.iter().filter_map(|name| name.split_once('/')).map(|(folder, _)| folder);
-            found.extend(folders.filter(|name| name.to_lowercase() == "docs").map(str::to_owned));
+            let staged: Vec<String> = folders.filter(|name| name.to_lowercase() == "docs").map(str::to_owned).collect();
+            // 작업 폴더의 이름은 대소문자만 다를 수 있다. 커밋에 들어갈 이름이 먼저다.
+            if !staged.is_empty() {
+                found = staged;
+            }
         }
         found.sort();
         Ok(found.into_iter().next().unwrap_or_else(|| "Docs".to_owned()))
