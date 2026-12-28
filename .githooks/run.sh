@@ -171,12 +171,11 @@ receive() {
   [ -z "$received" ] || return 0
   received=1
   # 태그가 수천 개일 수 있어 git 을 한 번만 부른다.
-  names_there="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' -e 'refs/pull/' -e 'refs/merge-requests/')"
-  unseen="$({
-    printf '%s\n' "$names_there" | awk 'NF { print $1 }' | git cat-file --batch-check | awk '$2 == "missing" { print $1 }'
-    printf '%s\n' "$names_there"
-  } | awk 'NF == 1 { missing[$1]; next } $1 in missing { print $2 }')"
-  [ -n "$unseen" ] && at_remote "$address" fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head bcode-push-target: $unseen
+  names_there="$(printf '%s\n' "$there" | grep -v -e '\^{}$' -e '^$' -e 'refs/pull/' -e 'refs/merge-requests/')" || [ $? -eq 1 ] || cannot_look
+  known="$(printf '%s\n' "$names_there" | sed -n 's/^\([0-9a-f][0-9a-f]*\).*/\1/p' | git cat-file --batch-check)" || cannot_look "원격에 이미 있는 기록인지 알아보지 못했다. 다시 올린다."
+  unseen="$(printf '%s\n' "$known" "$names_there" | awk '$2 == "missing" { missing[$1]; next } NF == 2 && $1 in missing { print $2 }')" || cannot_look
+  [ -z "$unseen" ] || at_remote "$address" fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head bcode-push-target: $unseen ||
+    cannot_look "올릴 곳의 기록을 받지 못했다. 인터넷 연결과 로그인을 확인하고 다시 올린다."
 }
 
 # 원격의 브랜치와 태그에 아직 없는 커밋이면 그 이름을 낸다. PR 에만 있는 커밋은 검사받은 적이 없다.
@@ -207,7 +206,8 @@ if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
     fi
     found="$(new_secrets "$sha")" || cannot_look
     if [ -n "$found" ]; then
-      receive && { found="$(new_secrets "$sha")" || cannot_look; }
+      receive
+      found="$(new_secrets "$sha")" || cannot_look
     fi
     if [ -n "$found" ] && [ -s "$(git rev-parse --git-path shallow)" ]; then
       echo "bcode: 얕은 복제(--depth)라 원격에 이미 있는 기록인지 다 알 수 없다. 아래가 내가 넣은 것이 아니면 git fetch --unshallow 로 이력을 받고 다시 올린다." >&2
