@@ -159,16 +159,22 @@ if [ "$stage" = take-out ]; then
   [ "$2" != commit ] || from_commit=HEAD
   branch="$3" commit="$4"
   shift 4
-  now="$(git symbolic-ref -q HEAD || echo HEAD)"
-  if [ "$now" != "$branch" ] || [ "$(git rev-parse -q --verify HEAD)" != "$commit" ]; then
-    not_taken "그 사이 브랜치나 커밋이 바뀌었다. 다시 커밋하거나 올려서 새로 나온 명령을 쓴다"
-  fi
+  [ -z "${GIT_INDEX_FILE:-}" ] || not_taken "GIT_INDEX_FILE 로 따로 만든 인덱스를 쓰고 있다. 그 인덱스에서 직접 뺀다"
   gitdir="$(git rev-parse --absolute-git-dir)" || exit 1
   # 끝날 때까지 다른 git add 가 섞이지 않게 git 의 잠금을 쥔다. 잠그지 못하면 커밋도 고치지 않는다.
   real="$gitdir/index" work="$gitdir/bcode-take-out.$$"
   (set -C && : >"$real.lock") 2>/dev/null || not_taken "다른 git 이 이 레포를 고치고 있다. 끝나면 다시 붙여 넣는다. 도는 것이 없으면 $real.lock 을 지운다"
   trap 'rm -f "$real.lock" "$work".*' EXIT
   trap 'exit 1' HUP INT TERM
+  # 잠근 뒤에 본다. 먼저 보면 그 사이 브랜치가 바뀔 수 있다.
+  now="$(git symbolic-ref -q HEAD || echo HEAD)"
+  if [ "$now" != "$branch" ] || [ "$(git rev-parse -q --verify HEAD)" != "$commit" ]; then
+    not_taken "그 사이 브랜치나 커밋이 바뀌었다. 다시 커밋하거나 올려서 새로 나온 명령을 쓴다"
+  fi
+  for name in "$@"; do
+    conflict="$(git ls-files -u -- ":(top,literal)$name")" || not_taken "git 이 $name 을 읽지 못했다"
+    [ -z "$conflict" ] || not_taken "$name 에 병합 충돌이 있다. 충돌을 먼저 푼다"
+  done
   # 폴더에 있는 파일은 건드리지 않는다. git 에만 있는 내용은 먼저 사본을 둔다.
   umask 077
   kept="" seen=""
@@ -230,9 +236,17 @@ if [ "$stage" = pre-commit ]; then
   done
   way="커밋에서 빼려면 아래를 그대로 붙여 넣고 다시 커밋한다. 폴더에 있는 파일은 그대로 남는다.
 $(take_out "$found" staged)"
-  # git 이 스스로 만드는 인덱스는 .git 안에 있다. 다른 곳의 것이면 명령을 붙여 넣는 터미널은 그것을 모른다.
+  own="따로 만든 인덱스(${GIT_INDEX_FILE:-})로 하는 커밋이다. 그 인덱스에서 이 파일을 빼고 다시 커밋한다."
+  # 명령을 붙여 넣는 터미널은 git 이 기본으로 쓰는 인덱스만 안다.
+  case "$(basename "${GIT_INDEX_FILE:-index}")" in
+    index | index.lock) ;;
+    # 파일을 지정한 커밋은 폴더의 것을 다시 담는다. 빼고 같은 명령을 다시 쓰면 또 들어간다.
+    next-index-*) way="$way
+다시 커밋할 때는 파일이나 폴더를 지정하지 않는다. 넣을 것만 git add 하고 git commit 만 쓴다." ;;
+    *) way="$own" ;;
+  esac
   if [ -n "${GIT_INDEX_FILE:-}" ] && [ "$(cd "$(dirname "$GIT_INDEX_FILE")" && pwd -P)" != "$(cd "$(git rev-parse --git-dir)" && pwd -P)" ]; then
-    way="따로 만든 인덱스($GIT_INDEX_FILE)로 하는 커밋이다. 그 인덱스에서 이 파일을 빼고 다시 커밋한다."
+    way="$own"
   fi
   stop_if_secret "$found" "$way"
 fi
