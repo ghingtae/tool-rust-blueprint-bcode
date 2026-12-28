@@ -30,7 +30,7 @@ abstract: |
 
 ### 1.3 이 글의 범위
 
-이 글은 위 문제에 대한 팀의 기본 답으로 클린 아키텍처(Clean Architecture)를 다룬다. 클린 아키텍처는 업무 규칙을 가운데 두고 프레임워크, 데이터베이스, 화면 같은 세부 사항을 바깥에 두며, 소스 코드의 의존은 바깥에서 안쪽으로만 향하게 하는 설계 원칙이다 [1][2]. 2장에서 계보를, 3장에서 개념을 다룬다. 4장은 계층 안의 코드를 나누고 잇는 기준인 SOLID 원칙을, 5장은 정리한 코드가 여전히 같은 일을 하는지 확인하는 단위 테스트를 다룬다. 6장에서 비용과 실용적 적용 범위를 다루고, 7장은 이 구조가 이득을 주는 요구사항의 유형을 정리하며, 8장은 다섯 코드베이스(Rust 백엔드, Python ML 워커, React 웹, iOS, Android)에 공통으로 쓰는 폴더 구조, 주문하기 유스케이스의 흐름, 저장소 배치를 보인다. 9장은 팀이 지키는 규칙과 GitHub Actions에서의 검사 방법이다.
+이 글은 위 문제에 대한 팀의 기본 답으로 클린 아키텍처(Clean Architecture)를 다룬다. 클린 아키텍처는 업무 규칙을 가운데 두고 프레임워크, 데이터베이스, 화면 같은 세부 사항을 바깥에 두며, 소스 코드의 의존은 바깥에서 안쪽으로만 향하게 하는 설계 원칙이다 [1][2]. 2장에서 계보를, 3장에서 개념을 다룬다. 4장은 계층 안의 코드를 나누고 잇는 기준인 SOLID 원칙을, 5장은 정리한 코드가 여전히 같은 일을 하는지 확인하는 단위 테스트를 다룬다. 6장에서 비용과 실용적 적용 범위를 다루고, 7장은 이 구조가 이득을 주는 요구사항의 유형을 정리하며, 8장은 다섯 코드베이스(Rust 백엔드, Python ML 워커, React 웹, iOS, Android)에 공통으로 쓰는 폴더 구조, 주문하기 유스케이스의 흐름, 저장소 배치를 보인다. 9장은 팀이 지키는 규칙과 그것을 검사하는 방법이다. 이 글의 예시는 다섯 코드베이스이고, 지원하는 언어 전체와 언어마다의 폴더는 [언어별 폴더 구조](../languages/index.md)에 있다.
 
 설명에는 온라인 주문 서비스를 공통 예시로 쓴다. 핵심 컨텍스트는 주문(Ordering)과 가격·프로모션(Pricing)이고, 상품(Catalog), 재고(Inventory), 배송(Shipping)이 지원 컨텍스트, 회원·인증(Identity), 결제(Payment), 알림(Notification)이 일반 컨텍스트다. 결제는 외부 PG를 통해 처리한다. 컨텍스트를 나누는 방법 자체는 이 연작의 도메인 주도 설계 글에서 다루므로 여기서는 결과만 가져다 쓴다.
 
@@ -107,7 +107,7 @@ inbound와 outbound는 누가 먼저 부르는가로 나눈다. 바깥에서 들
 
 책 22장의 프레젠터는 유스케이스가 출력 포트를 통해 부르는 쪽이므로, 엄밀히 말하면 애플리케이션이 구동하는 쪽에 가깝다 [18, 219–220쪽]. 팀은 유스케이스가 결과를 반환값으로 돌려주고 화면 쪽의 ViewModel이나 프레젠터가 그 값을 화면 형식으로 바꾸는 방식을 기본으로 하므로, 이들을 유스케이스를 부르는 쪽으로 보고 inbound에 둔다. 긴 작업의 진행 상황을 화면에 계속 알려야 할 때처럼 유스케이스가 결과를 밀어 주어야 하는 경우에는 책의 방식대로 출력 포트를 application에 두고, 그 구현은 inbound의 프레젠터가 맡는다. LLM 응답을 조각 단위로 흘려보내는 스트리밍 API가 이 경우에 해당한다.
 
-inbound와 outbound는 서로 import하지 않는다. 컨트롤러가 저장소 구현을 직접 부르기 시작하면 유스케이스를 건너뛰는 길이 생긴다. 책 34장은 신규 인력이 급하게 기능을 추가하면서 컨트롤러가 서비스 계층을 우회해 저장소를 직접 호출하게 되는 상황을 들어, 이런 우회가 업무 로직의 위치를 흐린다고 지적한다 [18, 323–324쪽]. inbound와 outbound는 모두 application과 domain만 import하고, 둘 사이의 연결은 infrastructure의 조립 코드가 맡는다. 두 폴더를 거꾸로 쓰는 실수도 같은 검사로 잡는다. outbound의 파일이 유스케이스를 import하거나, inbound의 파일이 포트를 구현하면 9.1절의 검사가 실패한다.
+inbound와 outbound는 서로 import하지 않는다. 컨트롤러가 저장소 구현을 직접 부르기 시작하면 유스케이스를 건너뛰는 길이 생긴다. 책 34장은 신규 인력이 급하게 기능을 추가하면서 컨트롤러가 서비스 계층을 우회해 저장소를 직접 호출하게 되는 상황을 들어, 이런 우회가 업무 로직의 위치를 흐린다고 지적한다 [18, 323–324쪽]. inbound와 outbound는 모두 application과 domain만 import하고, 둘 사이의 연결은 infrastructure의 조립 코드가 맡는다. outbound의 파일이 유스케이스를 import하면 9.1절의 검사가 실패한다. inbound의 파일이 포트를 구현하는 실수는 아직 검사하지 못해 리뷰에서 본다.
 
 ### 3.4 포트, 어댑터, 의존성 역전
 
@@ -343,7 +343,7 @@ src/
     └── platform/          여러 컨텍스트가 함께 쓰는 공통 절차(아웃박스, 멱등 처리, 9.5절의 실패 무시 함수). domain은 쓰지 않는다
 ```
 
-웹과 앱에는 컨텍스트 폴더 옆에 두 자리를 더 둔다. 어느 컨텍스트에도 속하지 않는 화면 코드가 있기 때문이며, 8.3절에서 다룬다.
+컨텍스트 폴더 옆에는 두 자리가 더 있다. 여러 컨텍스트를 모아 실행하는 `app/`은 모든 서비스에 두고, 화면 부품을 두는 `shared/ui/`는 웹과 앱에만 둔다. 8.3절에서 다룬다.
 
 ```text
 src/
@@ -433,16 +433,16 @@ impl<P: PaymentPort, R: OrderRepository, E: DomainEventPublisher> PlaceOrderUseC
 팀은 빌드 결과물마다 저장소를 하나 둔다. 한 제품이라면 Rust 백엔드(컨테이너 이미지), Python ML 워커(컨테이너 이미지), React 웹(정적 파일), iOS 앱, Android 앱이 각자 저장소를 갖고, 플랫폼 사이의 계약(8.4절)을 담는 계약 저장소를 하나 더 둔다. 구조 검사 도구와 공통 CI 워크플로는 제품마다 두지 않고 팀 공통 저장소 하나에 둔다(5편 6.1절).
 
 ```text
-<제품>-contracts/     8.4절의 계약. OpenAPI는 서버 코드에서 내보내 손으로 고치지 않고, 작업 스키마는 여기서 직접 고친다
-<제품>-server/        Rust 워크스페이스. crates/<컨텍스트>/<계층>/ 이 crate 하나, crates/core/types, crates/core/platform, crates/app
-<제품>-py-worker/     Python 프로젝트. src/<컨텍스트>/<계층>/
-<제품>-web/           React. src/<컨텍스트>/, app/, shared/ui/
-<제품>-ios/           Swift Package. 컨텍스트와 계층마다 target
-<제품>-android/       Gradle 모듈
-blueprint/            팀 공통. 구조 검사기, Claude Code 훅과 스킬, 재사용 CI 워크플로
+<제품>-contracts/                8.4절의 계약. OpenAPI는 서버 코드에서 내보내 손으로 고치지 않고, 작업 스키마는 여기서 직접 고친다
+backend-rust-<제품>-<이름>/      Rust 워크스페이스. crates/<컨텍스트>/<계층>/ 이 crate 하나, crates/core/types, crates/core/platform, crates/app
+backend-python-<제품>-<이름>/    Python 프로젝트. src/<컨텍스트>/<계층>/
+frontend-react-<제품>-<이름>/    React. src/<컨텍스트>/, app/, shared/ui/
+ios-swift-<제품>-<이름>/         Swift Package. 컨텍스트와 계층마다 target
+android-kotlin-<제품>-<이름>/    Gradle 모듈
+tool-rust-blueprint-bcode/       팀 공통. 구조 검사기, Claude Code 훅과 스킬, 재사용 CI 워크플로
 ```
 
-나누는 기준은 실행 방식이 아니라 빌드 결과물이다. 백엔드 이미지 하나를 API 서버와 배치 작업으로 나눠 띄우더라도 저장소는 하나다. 프로그램 하나를 실행 방식에 따라 저장소 여러 개로 쪼개면 같은 업무 규칙이 여러 곳에 생긴다.
+레포 이름의 규칙은 [레포 이름과 워크플로](../harness/conventions.md)에 있다. 나누는 기준은 실행 방식이 아니라 빌드 결과물이다. 백엔드 이미지 하나를 API 서버와 배치 작업으로 나눠 띄우더라도 저장소는 하나다. 프로그램 하나를 실행 방식에 따라 저장소 여러 개로 쪼개면 같은 업무 규칙이 여러 곳에 생긴다.
 
 Rust 저장소는 core도 crate로 나눌 수 있다. I/O 없는 공통 타입은 `crates/core/types`에, I/O를 하는 공통 코드는 `crates/core/platform`에 두고, domain은 types만 쓴다. crate로 나누면 domain crate의 의존 목록에 core/platform이 없으므로 domain에서 I/O 코드를 부르면 컴파일되지 않는다. 의존 목록에 core/platform을 적으면 9.1절의 검사가 잡는다.
 
@@ -450,7 +450,7 @@ Rust 저장소는 core도 crate로 나눌 수 있다. I/O 없는 공통 타입�
 
 저장소를 나눠도 구조 강제는 약해지지 않는다. 각 코드베이스 안의 구조는 8.1절의 컨텍스트와 네 계층이 정하고, 계층 사이의 경계는 9.1절의 빌드 단위와 검사 도구가 지킨다. 저장소마다 CI가 팀 공통 워크플로를 불러 같은 검사를 돌리므로(9.2절), 검사 규칙도 한 벌이다.
 
-대신 두 가지를 지킨다. 첫째, 계약 변경이 저장소 여러 개에 걸친다. 백엔드가 응답 필드를 바꾸면 계약 저장소가 먼저 바뀌고, 웹과 앱은 새 계약에서 타입을 다시 생성할 때 깨지는 곳을 알게 된다. 그래서 백엔드는 필드를 바로 지우지 않고 API 버전을 나란히 둔다. 앱은 스토어 심사 때문에 백엔드보다 늦게 나가므로, 계약의 필드는 앱의 최소 지원 버전이 올라간 뒤에 지운다. 둘째, 같은 컨텍스트가 두 언어 저장소에 생기는지는 저장소 하나 안에서 검사할 수 없다. 저장소마다 검사 설정에 컨텍스트 목록을 적고, 공통 검사가 이 목록을 서로 비교해야 한다.
+대신 두 가지를 지킨다. 첫째, 계약 변경이 저장소 여러 개에 걸친다. 백엔드가 응답 필드를 바꾸면 계약 저장소가 먼저 바뀌고, 웹과 앱은 새 계약에서 타입을 다시 생성할 때 깨지는 곳을 알게 된다. 그래서 백엔드는 필드를 바로 지우지 않고 API 버전을 나란히 둔다. 앱은 스토어 심사 때문에 백엔드보다 늦게 나가므로, 계약의 필드는 앱의 최소 지원 버전이 올라간 뒤에 지운다. 둘째, 같은 컨텍스트가 두 언어 저장소에 생기는지는 저장소 하나 안에서 검사할 수 없다. 저장소마다 검사 설정에 적은 컨텍스트 목록을 사람이 견준다. 저장소끼리 견주는 검사는 아직 없다.
 
 **검토한 대안: 모노레포.** 코드베이스 다섯 개를 저장소 하나에 두는 모노레포도 검토했다. 모노레포가 실제로 바꾸는 것은 플랫폼을 가로지르는 변경을 PR 하나에서 함께 검사할 수 있다는 점이다. 한 플랫폼만 고치는 작업에서는 저장소를 나눈 것과 차이가 없고, 구조 강제에도 모노레포가 필요하지 않다. 강제는 각 프로젝트의 빌드 설정과 CI에 있기 때문이다. 팀은 저장소별 관리가 익숙하고, 어디를 고쳐야 하는지가 분명한 쪽을 택했다. 한 기능을 만들 때 여러 저장소에 동시에 PR을 올리는 일이 잦아지면 이 결정을 다시 연다.
 
@@ -458,58 +458,32 @@ Rust 저장소는 core도 crate로 나눌 수 있다. I/O 없는 공통 타입�
 
 ### 9.1 의존 방향 자동 검사
 
-의존 규칙은 사람이 기억하게 하지 않고 도구가 검사하게 한다. 모든 코드베이스는 CI에서 의존 방향 검사를 실행하고, 위반하면 병합을 막는다. 표 6은 플랫폼별 도구다.
+의존 규칙은 사람이 기억하게 하지 않고 도구가 검사하게 한다. 모든 언어를 구조 검사기 bcode 하나가 같은 규칙 목록으로 검사한다. AI가 파일을 저장한 직후, 커밋과 푸시 전, 빌드할 때, 풀 리퀘스트에서 같은 검사가 돌고, 위반하면 병합을 막는다. 표 6은 언어마다 의존을 어떻게 읽고, 빌드에서 무엇이 더 막는지다.
 
-**표 6.** 플랫폼별 의존 방향 검사 도구
+**표 6.** 언어별 의존 방향 검사
 
-| 코드베이스 | 도구 | 방식 |
+| 언어 | bcode가 읽는 것 | 빌드에서 막는 것 |
 |---|---|---|
-| Rust | Cargo 워크스페이스의 crate [29] | 컨텍스트와 계층마다 crate를 두고 `Cargo.toml`에 허용한 crate만 적는다. 금지된 import는 컴파일되지 않는다 |
-| React | dependency-cruiser [11] | 금지 의존 규칙을 설정 파일에 선언하고 CI에서 검증 |
-| React (편집기 피드백) | eslint-plugin-boundaries [12] | 폴더를 요소 유형으로 분류하고 허용된 import만 통과시키는 ESLint 규칙 |
-| Kotlin | Konsist [13] | 계층을 정의하고 계층 간 의존을 단위 테스트로 검사 |
-| Kotlin (컴파일 단위) | Gradle 모듈 [27] | domain을 Android 의존이 없는 순수 JVM 모듈로 분리. 금지된 import는 컴파일되지 않는다 |
-| Swift | Swift Package의 target [28] | 계층마다 target을 두고 `dependencies`에 허용한 target만 적는다. CI에서 `--explicit-target-dependency-import-check error`로 빌드해 적지 않은 target의 import를 막는다 |
-| Python | import-linter [14] | layers, independence 같은 계약으로 import 제약을 검사 |
+| Rust | crate마다 `Cargo.toml`의 의존 목록 | 컨텍스트와 계층마다 crate를 두고 허용한 crate만 적는다 [29]. 적지 않은 crate의 import는 컴파일되지 않는다 |
+| Swift | `import` 문 | 계층마다 Swift Package의 target을 두고 `dependencies`에 허용한 target만 적는다 [28]. 패키지에 붙인 bcode 플러그인도 막는다 |
+| Kotlin | `import` 문 | domain을 Android 의존이 없는 순수 JVM 모듈로 나눈다 [27]. Gradle에 넣은 bcode도 막는다 |
+| Java | `import` 문과 코드에 적은 전체 이름 | Gradle에 넣은 bcode가 막는다 |
+| TypeScript(React, Next.js, Node.js) | TypeScript 컴파일러의 구문 트리 | Vite 플러그인이나 `package.json`의 `build`에 넣은 bcode가 막는다 |
+| Python | 구문 해석기가 읽은 `import` 문 | 빌드 단계가 없어 `pytest`를 시작할 때 bcode가 막는다 |
 
-TypeScript 쪽에서 가장 먼저 거는 규칙은 domain이 다른 계층과 프레임워크를 import하지 않고, adapter의 inbound와 outbound가 서로 참조하지 않는다는 것이다.
+빌드에서 막는 부분은 레포마다 한 번 켜야 한다. 켜는 방법은 [bcode 설치와 사용](../harness/install.md)에, 규칙은 [규칙 목록](../harness/rules.md)에 있다. 한 언어만 검사하는 도구로는 dependency-cruiser [11], eslint-plugin-boundaries [12], Konsist [13], import-linter [14]가 있다. 이 도구들은 저마다 다른 설정 파일에 규칙을 적으므로, 언어가 여럿인 팀에서는 같은 규칙을 여러 벌 관리해야 한다.
 
-```javascript
-// .dependency-cruiser.cjs (발췌)
-module.exports = {
-  forbidden: [
-    {
-      name: 'domain-stays-pure', severity: 'error',
-      from: { path: '^src/[^/]+/domain/' },
-      to:   { path: '^src/[^/]+/(application|adapter|infrastructure)/|node_modules/react' },
-    },
-    {
-      name: 'domain-no-platform', severity: 'error',
-      from: { path: '^src/[^/]+/domain/' },
-      to:   { path: '^src/core/platform/' },
-    },
-    {
-      name: 'inbound-not-to-outbound', severity: 'error',
-      from: { path: '^src/[^/]+/adapter/inbound/' },
-      to:   { path: '^src/[^/]+/adapter/outbound/' },
-    },
-  ],
-};
-```
+검사 도구와 빌드 단위 분리는 강도가 다르다. 검사 도구는 돌려야 위반을 알려 주지만, 빌드 단위를 나누면 금지된 import가 아예 컴파일되지 않는다. Swift는 Xcode 프로젝트의 폴더만으로는 아무것도 막지 못하므로 처음부터 Swift Package의 target으로 나눈다. 주문 컨텍스트라면 `OrderingDomain`, `OrderingApplication`, `OrderingInbound`, `OrderingOutbound` target을 두고, `OrderingDomain`의 `dependencies`는 비워 둔다. 그러면 domain 파일에 `import OrderingOutbound`를 적는 순간 빌드가 실패한다. `SwiftUI`처럼 Apple SDK에 든 모듈은 `dependencies`에 없어도 import되므로 구조 검사기가 막는다. Kotlin도 domain만큼은 순수 JVM 모듈로 떼어 같은 효과를 얻는다. 모든 계층을 모듈로 나누면 빌드 설정이 늘어나므로, Kotlin은 가장 지키고 싶은 domain부터 나누고 나머지는 bcode가 검사한다. 백엔드는 Rust의 Cargo 워크스페이스에서 컨텍스트와 계층마다 crate를 둔다. `ordering-domain` crate의 `Cargo.toml`에는 다른 crate를 적지 않고, `ordering-application`에는 팀의 crate 가운데 `ordering-domain`만 적는다. `Cargo.toml`에 적지 않은 crate는 import할 수 없으므로, 적지 않은 의존은 컴파일러가 막는다 [29]. 적은 의존이 규칙에 맞는지는 bcode가 `Cargo.toml`을 읽어 본다. crate 수가 컨텍스트 수의 다섯 배로 늘어나는 대가가 있지만, 워크스페이스가 의존성과 빌드 결과를 함께 관리하므로 관리 부담은 폴더가 늘어나는 정도에 그친다.
 
-Kotlin은 Konsist의 `assertArchitecture`에서 domain은 아무것에도 의존하지 않고, application은 domain에만, adapter는 application과 domain에만 의존하며, infrastructure는 안쪽 계층 모두에 의존할 수 있도록 선언한다 [13]. Python은 import-linter의 layers 계약에 infrastructure, adapter, application, domain 순서로 패키지를 적고, adapter.inbound와 adapter.outbound 사이에는 independence 계약을 건다 [14]. layers 계약은 위에 적힌 계층이 아래 계층을 import하는 것만 허용하므로, 조립 코드가 있는 infrastructure만 adapter를 import할 수 있다.
-
-검사 도구와 빌드 단위 분리는 강도가 다르다. 검사 도구는 CI나 테스트를 돌려야 위반을 알려 주지만, 빌드 단위를 나누면 금지된 import가 아예 컴파일되지 않는다. Swift는 Xcode 프로젝트의 폴더만으로는 아무것도 막지 못하므로 처음부터 Swift Package의 target으로 나눈다. 주문 컨텍스트라면 `OrderingDomain`, `OrderingApplication`, `OrderingInbound`, `OrderingOutbound` target을 두고, `OrderingDomain`의 `dependencies`는 비워 둔다. 그러면 domain 파일에 `import OrderingOutbound`를 적는 순간 빌드가 실패한다. `SwiftUI`처럼 Apple SDK에 든 모듈은 `dependencies`에 없어도 import되므로 구조 검사기가 막는다. Kotlin도 domain만큼은 순수 JVM 모듈로 떼어 같은 효과를 얻는다. 모든 계층을 모듈로 나누면 빌드 설정이 늘어나므로, Kotlin은 가장 지키고 싶은 domain부터 나누고 나머지는 Konsist로 검사한다. 백엔드는 Rust의 Cargo 워크스페이스에서 컨텍스트와 계층마다 crate를 둔다. `ordering-domain` crate의 `Cargo.toml`에는 다른 crate를 적지 않고, `ordering-application`에는 팀의 crate 가운데 `ordering-domain`만 적는다. `Cargo.toml`에 적지 않은 crate는 import할 수 없으므로, 백엔드의 의존 규칙은 별도 검사 도구 없이 컴파일러가 지킨다 [29]. crate 수가 컨텍스트 수의 다섯 배로 늘어나는 대가가 있지만, 워크스페이스가 의존성과 빌드 결과를 함께 관리하므로 관리 부담은 폴더가 늘어나는 정도에 그친다.
-
-8.3절의 두 자리도 같은 검사에 넣는다. 컨텍스트끼리는 서로 import하지 않고, `app/`만 여러 컨텍스트를 import하며, `shared/ui/`는 컨텍스트를 import하지 않는다. inbound와 outbound를 거꾸로 쓰는 실수는 이름 규칙으로 잡는다. outbound의 파일이 application의 유스케이스를 import하거나, inbound의 파일이 `Port`로 끝나는 인터페이스를 구현하면 실패하게 한다.
+8.3절의 두 자리도 같은 검사에 넣는다. 컨텍스트끼리는 서로 import하지 않고, `app/`만 여러 컨텍스트를 import하며, `shared/ui/`는 컨텍스트를 import하지 않는다. outbound의 파일이 application의 유스케이스를 import하는 실수는 이름으로 잡는다. outbound는 이름에 Port나 Repository가 든 것만 application에서 import할 수 있다. inbound의 파일이 포트를 구현하는 실수는 아직 검사하지 못해 리뷰에서 본다.
 
 ### 9.2 CI/CD 파이프라인: GitHub Actions
 
 검사 규칙은 매번 실행되는 곳이 있어야 지켜진다. 팀은 CI/CD 도구로 GitHub Actions를 쓴다. 워크플로 정의는 `.github/workflows/` 아래의 YAML 파일로 만들어 소스 저장소에 함께 커밋한다 [19]. 정의가 저장소에 있으면 모든 브랜치와 풀 리퀘스트에 같은 검사가 돌고, 워크플로도 다른 코드처럼 리뷰된다. 저장소 호스팅에 붙어 있는 관리형 서비스이므로 CI 서버를 따로 설치하고 운영할 필요가 없다.
 
-모든 저장소의 워크플로는 같은 단계 순서를 따른다. 정적 검사(린트와 타입 검사), 9.1절의 의존 방향 검사, 8.4절의 계약 생성 비교, 테스트, 빌드, 배포 순이다. 풀 리퀘스트에서는 빌드까지만 실행해 병합 여부를 판단하고, 개발 브랜치(`develop`)에 병합되면 개발 환경에 자동으로 배포한다. 운영 전 확인 환경(`stg`)과 운영 환경(`prod`)에는 사람이 워크플로를 직접 실행해 배포한다. 운영에는 저장소의 버전 태그(`v1.4.0`)만 나간다. GitHub의 환경(environment) 기능으로 `prod`에 승인자를 지정하면 실행한 뒤에도 승인이 날 때까지 멈추게 할 수 있다 [19]. 다만 비공개 저장소의 승인자 지정은 GitHub Enterprise에서만 되므로, 그 밖의 비공개 저장소에서는 직접 실행하는 것이 곧 승인이다. 파일 이름과 레포 이름의 규칙은 [레포 이름과 워크플로](../harness/conventions.md)에 있다.
+모든 저장소는 같은 단계 순서를 따른다. 정적 검사(린트와 타입 검사), 테스트, 빌드는 GitHub가 아니라 git 훅(pre-commit, pre-push)이 개발자의 컴퓨터에서 돌린다. 커밋할 때 린트와 테스트를, 푸시할 때 빌드까지 한다. 풀 리퀘스트에서는 9.1절의 의존 방향 검사, 문서 비교, Python의 실패 삼킴 검사, 8.4절의 계약 생성 비교처럼 팀 규칙을 보는 검사만 실행한다. 훅을 켜지 않은 컴퓨터에서 온 변경도 구조는 지키게 하기 위해서다. 개발 브랜치(`develop`)에 병합되면 개발 환경에 자동으로 배포한다. 운영 전 확인 환경(`stg`)과 운영 환경(`prod`)에는 사람이 워크플로를 직접 실행해 배포한다. 운영에는 저장소의 버전 태그(`v1.4.0`)만 나간다. GitHub의 환경(environment) 기능으로 `prod`에 승인자를 지정하면 실행한 뒤에도 승인이 날 때까지 멈추게 할 수 있다 [19]. 다만 비공개 저장소의 승인자 지정은 GitHub Enterprise에서만 되므로, 그 밖의 비공개 저장소에서는 직접 실행하는 것이 곧 승인이다. 파일 이름과 레포 이름의 규칙은 [레포 이름과 워크플로](../harness/conventions.md)에 있다.
 
-의존 방향 검사, 실패 삼킴 검사(TypeScript 의 빈 `catch` 와 Python 의 Ruff `BLE001`·`S110`), 계약 생성 비교는 팀 공통 저장소의 재사용 워크플로가 맡는다. 각 저장소는 이 워크플로를 한 줄로 부르므로, 검사 규칙을 고치면 공통 저장소의 버전 하나만 올리면 된다(5편 6절).
+의존 방향 검사, 문서 비교, 실패 삼킴 검사(TypeScript와 Java의 빈 `catch`, Python의 Ruff `BLE001`·`S110`), 계약 생성 비교는 팀 공통 저장소의 재사용 워크플로가 맡는다. 각 저장소는 이 워크플로를 한 줄로 부르므로, 검사 규칙을 고치면 공통 저장소의 버전 하나만 올리면 된다(5편 6절).
 
 ```yaml
 # .github/workflows/arch.yml (구조 검사)
@@ -520,29 +494,11 @@ on:
     branches: [main]
 jobs:
   arch:
-    uses: ghingtae/tool-rust-blueprint-bcode/.github/workflows/arch.yml@v0.4.0
+    uses: ghingtae/tool-rust-blueprint-bcode/.github/workflows/arch.yml@v0.4.1
     with:
       harness_repo: ghingtae/tool-rust-blueprint-bcode
-      harness_ref: v0.4.0
+      harness_ref: v0.4.1
       contract_generate: ./scripts/generate-contracts.sh
-```
-
-```yaml
-# .github/workflows/ci.yml (Rust 백엔드 저장소)
-name: ci
-on:
-  pull_request:
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: 린트와 타입 검사
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: 테스트
-        run: cargo test --workspace
-      - name: 빌드
-        run: cargo build --workspace --release
 ```
 
 ```yaml
@@ -561,13 +517,13 @@ jobs:
 
 단계 이름과 순서를 모든 저장소에서 맞추면 어느 저장소의 결과를 보더라도 어느 단계에서 실패했는지 바로 읽힌다. 언어마다 달라지는 것은 각 단계 안의 명령뿐이다.
 
-비용은 실행 시간이다. 특히 iOS 빌드는 GitHub가 제공하는 macOS 실행기에서 돌리는데, 분당 비용이 Linux 실행기보다 높다. iOS 저장소는 풀 리퀘스트에서 테스트까지만 돌리고, 서명된 빌드는 태그에서만 만든다. 비밀 값(배포 키, 서명 인증서)은 저장소가 아니라 환경별 비밀(environment secrets)에 둔다.
+린트와 테스트를 GitHub에서 다시 돌리지 않는 까닭은 비용이다. 비공개 저장소는 실행 시간만큼 비용을 내고, iOS에 필요한 macOS 실행기는 분당 비용이 Linux 실행기보다 훨씬 높다. 대신 훅은 건너뛸 수 있으므로(`--no-verify`), 건너뛴 결과는 건너뛴 사람이 책임진다. 비밀 값(배포 키, 서명 인증서)은 저장소가 아니라 환경별 비밀(environment secrets)에 둔다.
 
 ### 9.3 이름 규칙
 
 이름 규칙은 짧게 유지한다. 다음 다섯 가지만 지키면 이름만 보고 계층과 역할을 알 수 있다.
 
-- 최상위 폴더는 컨텍스트 이름이며 영문 단수 소문자로 짓는다(ordering, pricing, catalog, inventory, shipping, identity, payment, notification). 두 단어 이상이면 밑줄로 잇는다(`learning_report`). 계층에 속하지 않는 공통 오류 정의, 로깅, 기본 타입은 core에 두고, 여러 컨텍스트가 함께 쓰는 공통 절차(아웃박스, 멱등 처리, 실패 무시 함수)는 core/platform에 둔다. domain은 core/platform을 쓰지 않는다. 웹과 앱은 8.3절의 app과 shared/ui를 더 둔다.
+- 최상위 폴더는 컨텍스트 이름이며 영문 단수 소문자로 짓는다(ordering, pricing, catalog, inventory, shipping, identity, payment, notification). 두 단어 이상이면 밑줄로 잇는다(`learning_report`). 계층에 속하지 않는 공통 오류 정의, 로깅, 기본 타입은 core에 두고, 여러 컨텍스트가 함께 쓰는 공통 절차(아웃박스, 멱등 처리, 실패 무시 함수)는 core/platform에 둔다. domain은 core/platform을 쓰지 않는다. app은 모든 서비스에, shared/ui는 웹과 앱에 둔다(8.3절).
 - 계층 폴더는 domain, application, adapter, infrastructure 네 이름만 쓰고, adapter 아래는 inbound와 outbound로 나눈다. ui, data, presentation, services 같은 다른 이름은 쓰지 않는다. 폴더 이름은 Swift를 포함한 모든 언어에서 소문자로 쓴다.
 - 포트는 역할 이름에 Port 또는 Repository를 붙인다(`PaymentPort`, `OrderRepository`). adapter/outbound의 구현은 기술 이름과 역할 이름에 Adapter나 Repository를 붙인다(`PgPaymentAdapter`, `MongoOrderRepository`).
 - 유스케이스는 동사로 시작한다(`PlaceOrder`, `CancelOrder`). 파일 이름 표기는 각 언어의 관례를 따른다.
@@ -600,24 +556,24 @@ jobs:
 
 그래서 팀은 다음을 필수로 한다.
 
-- 조회의 결과 타입은 없음과 실패를 구분한다. Rust는 `Result<Option<T>, E>`, Kotlin은 `Result`와 nullable, Swift는 `throws`와 Optional, TypeScript는 판별 유니언(`{ kind: 'found' } | { kind: 'notFound' } | { kind: 'failed' }`)으로 나타낸다. Python은 없음을 `None`으로, 실패를 예외로 나타내고 예외를 `None`으로 바꾸지 않는다.
+- 조회의 결과 타입은 없음과 실패를 구분한다. Rust는 `Result<Option<T>, E>`, Kotlin은 `Result`와 nullable, Swift는 `throws`와 Optional, TypeScript는 판별 유니언(`{ kind: 'found' } | { kind: 'notFound' } | { kind: 'failed' }`)으로 나타낸다. Java는 없음을 `Optional`로, 실패를 예외로 나타낸다. Python은 없음을 `None`으로, 실패를 예외로 나타내고 예외를 `None`으로 바꾸지 않는다.
 - adapter/outbound는 실패를 잡아 빈 값이나 기본값으로 바꾸지 않는다. 실패를 업무 상태로 바꾸는 판단(결제 대기로 남길지, 재시도할지)은 8.2절처럼 유스케이스가 한다.
 - 캐시에는 성공한 결과만 넣는다. 실패나 실패를 대신한 값은 캐시하지 않는다.
 - 여러 원천을 합쳐 하나의 결과를 만들 때, 하나라도 실패하면 결과 전체를 실패로 본다. 일부가 빠진 결과로 기존 저장본을 덮어쓰지 않는다.
 
-이 규칙은 리뷰만으로는 지켜지지 않는다. 실패를 삼키는 코드는 대개 "일단 화면이 깨지지 않게" 하려는 선의에서 생기고, 한 줄짜리 `catch`라서 리뷰에서 눈에 띄지 않는다. 그래서 언어별 린트로 막는다. Python은 Ruff의 `BLE001`(모든 예외를 잡는 `except Exception`)과 `S110`(`except` 안에서 아무것도 하지 않는 `pass`)을 켜고 [30], TypeScript는 비어 있는 `catch`를 금지하며, Rust는 `Result`를 `.ok()`나 `unwrap_or_default()`로 버리는 호출을 리뷰 대상으로 표시한다. 린트 규칙을 줄 단위 주석으로 끄지 않는다. 실패를 정말로 무시해도 되는 일(실패해도 업무에 영향이 없는 로그 전송, 지표 전송)은 `core`의 함수 하나(`ignore_failure(reason, action)` 같은 이름)를 거쳐서만 한다. 이 함수는 무시한 실패를 경고 로그로 남기고, 린트 예외는 이 함수 안의 한 곳에만 둔다. 이렇게 하면 무시하는 자리가 코드 검색 한 번으로 모두 보이고, 무시한 실패도 로그에 남는다. 구조를 지킬 수 없는 자리를 예외로 두지 않고 고쳐서 맞춘다는 방침(5편 2.3절)과 같다.
+이 규칙은 리뷰만으로는 지켜지지 않는다. 실패를 삼키는 코드는 대개 "일단 화면이 깨지지 않게" 하려는 선의에서 생기고, 한 줄짜리 `catch`라서 리뷰에서 눈에 띄지 않는다. 그래서 도구로 막는다. Python은 Ruff의 `BLE001`(모든 예외를 잡는 `except Exception`)과 `S110`(`except` 안에서 아무것도 하지 않는 `pass`)을 켜고 [30], TypeScript와 Java의 비어 있는 `catch`는 bcode가 막으며, Rust는 `Result`를 `.ok()`나 `unwrap_or_default()`로 버리는 호출을 리뷰 대상으로 표시한다. 린트 규칙을 줄 단위 주석으로 끄지 않는다. 실패를 정말로 무시해도 되는 일(실패해도 업무에 영향이 없는 로그 전송, 지표 전송)은 `core`의 함수 하나(`ignore_failure(reason, action)` 같은 이름)를 거쳐서만 한다. 이 함수는 무시한 실패를 경고 로그로 남기고, 린트 예외는 이 함수 안의 한 곳에만 둔다. 이렇게 하면 무시하는 자리가 코드 검색 한 번으로 모두 보이고, 무시한 실패도 로그에 남는다. 구조를 지킬 수 없는 자리를 예외로 두지 않고 고쳐서 맞춘다는 방침(5편 2.3절)과 같다.
 
 ### 9.6 계층별 테스트
 
 단위 테스트의 작성 원칙은 5장에서 다루었고, 여기서는 계층마다 어떤 종류의 테스트를 두는지 정리한다. domain은 외부 의존이 없는 단위 테스트로 검증하며, 가격 계산처럼 정답표가 있는 규칙은 기획이 정한 예시나 운영 데이터에서 뽑은 사례를 그대로 테스트 데이터로 쓴다. 같은 입력과 같은 정책 버전에서 같은 결과가 나오는지도 여기서 확인한다. application은 포트에 가짜 구현을 꽂아 정상 흐름과 실패 흐름을 시험한다. PG가 실패했을 때 주문이 결제 대기로 남는지, 알림 발송 실패가 주문 결과에 영향을 주지 않는지가 대표적인 사례다.
 
-adapter/outbound는 통합 테스트의 대상이다. DB는 컨테이너로 띄운 실제 엔진으로 시험하고, 외부 업체는 업체가 제공하는 샌드박스를 쓴다. 백엔드와 ML 서비스 사이처럼 팀이 양쪽을 모두 만드는 경계에는 요청과 응답 형식을 고정하는 계약 테스트를 둔다. adapter/inbound는 백엔드에서는 API의 요청 검증과 응답 형식을, 프론트엔드에서는 화면의 주요 상태(로딩, 빈 목록, 오류)를 시험한다. 이 테스트들은 9.2절 파이프라인의 Test 단계에서 매번 실행된다. 일정이 빠듯할 때는 domain 규칙 테스트, 서비스 간 계약 테스트, 의존 방향 검사의 순서로 우선순위를 둔다. 세 가지 모두 비용이 낮고, 빠뜨렸을 때 운영 중에야 드러나는 종류의 결함을 막아 주기 때문이다.
+adapter/outbound는 통합 테스트의 대상이다. DB는 컨테이너로 띄운 실제 엔진으로 시험하고, 외부 업체는 업체가 제공하는 샌드박스를 쓴다. 백엔드와 ML 서비스 사이처럼 팀이 양쪽을 모두 만드는 경계에는 요청과 응답 형식을 고정하는 계약 테스트를 둔다. adapter/inbound는 백엔드에서는 API의 요청 검증과 응답 형식을, 프론트엔드에서는 화면의 주요 상태(로딩, 빈 목록, 오류)를 시험한다. 이 테스트들은 9.2절의 커밋 전 검사에서 매번 실행된다. 일정이 빠듯할 때는 domain 규칙 테스트, 서비스 간 계약 테스트, 의존 방향 검사의 순서로 우선순위를 둔다. 세 가지 모두 비용이 낮고, 빠뜨렸을 때 운영 중에야 드러나는 종류의 결함을 막아 주기 때문이다.
 
 ## 10. 결론
 
 개발 시간의 대부분은 코드를 읽고 이해하는 데 쓰이므로 [15][16], 구조는 작성하는 사람보다 읽는 사람을 기준으로 정해야 한다. 읽는 사람은 팀이 커질수록, 사람이 바뀔수록, 코드가 오래 살아남을수록 늘어난다. 클린 아키텍처는 무엇이 어디에 있는지를 모든 코드베이스에서 같은 방식으로 예측할 수 있게 해 주며, 이 효과는 팀 규모가 클수록 커진다.
 
-클린 아키텍처는 계층형 구조의 위에서 아래로 향하는 의존을 뒤집은 헥사고날, 어니언 아키텍처의 공통 원리를 소스 코드 의존은 안쪽으로만 향한다는 규칙 하나로 정리한 것이다 [1][3][4]. 팀은 『클린 아키텍처』를 기준으로 삼아 최상위 폴더를 업무 컨텍스트로 나누고, 그 안에 22장의 네 원에 대응하는 domain, application, adapter, infrastructure를 둔다. 이 구조는 웹, 앱, 백엔드, ML 서비스와 언어에 관계없이 같고, 언어가 강제하는 경로와 대소문자만 다르다. 이름은 Evans와 헥사고날 아키텍처에서 왔지만 네 폴더는 책의 네 원에 하나씩 대응하므로, 새로 합류한 사람은 같은 책으로 공부하고 그림 1의 대응 한 장으로 코드에서 같은 자리를 찾을 수 있다. 비용도 분명하므로 의존 방향, 순수한 domain, 외부 시스템의 포트화, 단위 테스트, 없음과 실패의 구분, 스키마에서 생성한 계약만 필수로 두고, 필수 규칙은 GitHub Actions에서 언어별 검사 도구로 매번 확인한다. Rust, Swift, Kotlin처럼 빌드 단위를 나눌 수 있는 언어에서는 검사보다 한 단계 강하게, 잘못된 import가 컴파일되지 않게 한다. 이 범위 안에서 지키면 처음 이 코드베이스에 들어온 사람도 어느 서랍을 열어야 할지 안다.
+클린 아키텍처는 계층형 구조의 위에서 아래로 향하는 의존을 뒤집은 헥사고날, 어니언 아키텍처의 공통 원리를 소스 코드 의존은 안쪽으로만 향한다는 규칙 하나로 정리한 것이다 [1][3][4]. 팀은 『클린 아키텍처』를 기준으로 삼아 최상위 폴더를 업무 컨텍스트로 나누고, 그 안에 22장의 네 원에 대응하는 domain, application, adapter, infrastructure를 둔다. 이 구조는 웹, 앱, 백엔드, ML 서비스와 언어에 관계없이 같고, 언어가 강제하는 경로와 대소문자만 다르다. 이름은 Evans와 헥사고날 아키텍처에서 왔지만 네 폴더는 책의 네 원에 하나씩 대응하므로, 새로 합류한 사람은 같은 책으로 공부하고 그림 1의 대응 한 장으로 코드에서 같은 자리를 찾을 수 있다. 비용도 분명하므로 의존 방향, 순수한 domain, 외부 시스템의 포트화, 단위 테스트, 없음과 실패의 구분, 스키마에서 생성한 계약만 필수로 두고, 의존 방향은 bcode가 저장, 커밋, 빌드, 풀 리퀘스트에서 매번 확인하고, 테스트는 커밋 전 검사가 돌린다. Rust, Swift, Kotlin처럼 빌드 단위를 나눌 수 있는 언어에서는 검사보다 한 단계 강하게, 잘못된 import가 컴파일되지 않게 한다. 이 범위 안에서 지키면 처음 이 코드베이스에 들어온 사람도 어느 서랍을 열어야 할지 안다.
 
 의존성 규칙이 서랍의 위치를 정한다면, SOLID 원칙은 서랍 안을 나누는 기준이고 단위 테스트는 정리한 뒤에도 같은 요리가 나오는지 확인하는 장치다. SOLID는 클린 아키텍처의 규칙이 모듈 규모에서 나타난 것이어서, 변경을 요청하는 사람 단위로 모듈을 나누고(SRP) 기능을 더할 때 기존 코드를 고치지 않으며(OCP) 같은 포트의 구현을 서로 바꿔 끼울 수 있게(LSP) 유스케이스에 필요한 만큼만(ISP) 추상에 의존한다(DIP) [18, 62–95쪽]. 단위 테스트는 가장 바깥 원에 놓인 시스템의 일부이며, 유스케이스와 domain의 공개 입구로 들어가 업무 규칙만 확인해야 내부를 다시 나눌 때 깨지지 않는다 [18, 262–265쪽]. 의존 방향 검사는 물건이 제자리에 있는지를, 단위 테스트는 제자리에 둔 뒤에도 같은 일을 하는지를 확인하며, 두 검사가 함께 있어야 팀이 코드를 두려움 없이 다시 정리할 수 있다.
 

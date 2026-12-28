@@ -195,6 +195,44 @@ fn the_index_of_the_commit_being_made_decides_and_not_the_folder() -> Check {
     Ok(())
 }
 
+/// 대소문자를 가리지 않는 디스크에서는 폴더의 표기가 커밋의 것과 다를 수 있다.
+#[test]
+fn a_folder_renamed_only_in_case_is_still_checked() -> Check {
+    let service = Service::documented(Some(&spec()))?;
+    let (docs, renamed) = (service.top().join("Docs"), service.top().join("DOCS"));
+    fs::rename(&docs, &renamed)?;
+    let same = service.check_the_index()?;
+    assert_eq!(Some(0), same.status.code(), "{}", stderr(&same));
+    fs::rename(&renamed, &docs)?;
+    service.put("Docs/api/endpoints.md", service.read("api/endpoints.md")? + "손으로 고침\n")?;
+    service.add()?;
+    fs::rename(&docs, &renamed)?;
+    let changed = service.check_the_index()?;
+    assert_eq!(Some(1), changed.status.code());
+    assert!(
+        stderr(&changed).contains("Docs/api/endpoints.md 이 코드와 다르다"),
+        "{}",
+        stderr(&changed)
+    );
+    Ok(())
+}
+
+/// git 이 고장 난 것을 "문서가 없다"로 읽으면 검사가 조용히 꺼진다.
+#[test]
+fn a_git_that_cannot_answer_is_an_error_and_not_an_empty_repo() -> Check {
+    let service = Service::documented(None)?;
+    service.add()?;
+    let old = service.read("structure.md")? + "낡은 줄\n";
+    service.put("Docs/structure.md", &old)?;
+    service.put(".git/index", "깨진 인덱스")?;
+    for output in [service.docs("check")?, service.check_the_index()?, service.docs("write")?] {
+        assert_eq!(Some(1), output.status.code(), "{}", stderr(&output));
+        assert!(stderr(&output).contains("git"), "{}", stderr(&output));
+    }
+    assert_eq!(old, service.read("structure.md")?);
+    Ok(())
+}
+
 #[test]
 fn a_broken_spec_is_an_error_and_makes_nothing() -> Check {
     let service = Service::new()?;

@@ -21,7 +21,7 @@ pub enum GeneratedRead {
 pub trait FoldersPort {
     /// 심볼릭 링크를 푼 절대 경로. 없는 끝부분은 그대로 붙인다.
     fn resolve(&self, path: &Path) -> Result<PathBuf, Unknown>;
-    fn is_dir(&self, path: &Path) -> bool;
+    fn is_dir(&self, path: &Path) -> Result<bool, Unknown>;
     /// `folder` 에 `name` 이 있는가.
     fn has(&self, folder: &Path, name: &str) -> Result<bool, Unknown>;
     /// `~` 가 가리키는 폴더. 모르면 `None`.
@@ -40,6 +40,6 @@ pub trait WordPort {
 /// 리뷰 보고서를 읽는다.
 pub trait ReportPort {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
-    /// JSON 객체의 `merge_ready` 가 `true` 인가. 읽지 못하는 JSON 은 아니다.
-    fn merge_ready(&self, json: &[u8]) -> bool;
+    /// JSON 객체의 `merge_ready` 가 `true` 인가. 읽지 못하는 JSON 은 오류다. 통과하지 못한 리뷰로 보이면 없는 지적을 찾게 된다.
+    fn merge_ready(&self, json: &[u8]) -> io::Result<bool>;
 }

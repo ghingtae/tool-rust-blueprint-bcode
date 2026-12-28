@@ -70,6 +70,8 @@ Claude Code 에서 `/bcode:help` 를 입력합니다. 쓸 수 있는 명령과 �
 | Kotlin, Java (Gradle) | `build.gradle.kts` | 코드를 컴파일할 때 |
 | Python | `pyproject.toml` | `pytest` 를 시작할 때 |
 
+빌드가 멈추면 어긴 파일마다 `경로:줄: error: [규칙] 이유` 가 한 줄씩 나옵니다. Xcode 의 오류 목록에서 누르면 그 자리로 갑니다. 이 모양은 `bcode check --format build` 가 냅니다.
+
 각 빌드는 자기 언어의 소스만 검사합니다. 언어가 여럿인 레포에서는 언어마다 넣습니다. 그래서 서버를 빌드하는 곳에 웹의 폴더나 Node.js 가 없어도 됩니다. `archcheck.toml` 이 틀렸으면 어느 언어의 빌드든 실패합니다.
 
 이미 있는 레포라면 구조를 다 맞춘 뒤에 넣습니다. 위반이 하나라도 남아 있으면 그때부터 빌드되지 않습니다.
@@ -77,7 +79,7 @@ Claude Code 에서 `/bcode:help` 를 입력합니다. 쓸 수 있는 명령과 �
 Vite 는 패키지를 설치하고 `vite.config.ts` 의 `plugins` 맨 앞에 넣습니다.
 
 ```bash
-npm install -D github:ghingtae/tool-rust-blueprint-bcode#v0.4.0
+npm install -D github:ghingtae/tool-rust-blueprint-bcode#v0.4.1
 ```
 
 ```ts title="vite.config.ts"
@@ -93,7 +95,7 @@ Next.js 와 Node.js 서버는 같은 패키지를 설치하고, `package.json` �
 ```json title="package.json"
 {
   "scripts": {
-    "build": "bcode check --lang typescript && next build"
+    "build": "bcode check --lang typescript --format build && next build"
   }
 }
 ```
@@ -104,7 +106,7 @@ Rust 는 실행 파일을 만드는 `app` crate 에 넣습니다. 다른 crate �
 
 ```toml title="Cargo.toml"
 [build-dependencies]
-bcode-build = { git = "https://github.com/ghingtae/tool-rust-blueprint-bcode", tag = "v0.4.0" }
+bcode-build = { git = "https://github.com/ghingtae/tool-rust-blueprint-bcode", tag = "v0.4.1" }
 ```
 
 ```rust title="build.rs"
@@ -117,7 +119,7 @@ Swift 는 `Package.swift` 에 의존을 적고, 앱이 늘 쓰는 target 하나�
 
 ```swift title="Package.swift"
 dependencies: [
-    .package(url: "https://github.com/ghingtae/tool-rust-blueprint-bcode", exact: "0.4.0"),
+    .package(url: "https://github.com/ghingtae/tool-rust-blueprint-bcode", exact: "0.4.1"),
 ],
 targets: [
     .target(
@@ -147,7 +149,7 @@ plugins {
     // 쓰던 플러그인을 그대로 둡니다.
 }
 
-val bcode = buildscript.dependencies.create("io.github.ghingtae:bcode:0.4.0@gradle")
+val bcode = buildscript.dependencies.create("io.github.ghingtae:bcode:0.4.1@gradle")
 apply(from = buildscript.configurations.detachedConfiguration(bcode).singleFile)
 ```
 
@@ -169,7 +171,7 @@ plugins {
     // 쓰던 플러그인을 그대로 둡니다.
 }
 
-def bcode = buildscript.dependencies.create('io.github.ghingtae:bcode:0.4.0@gradle')
+def bcode = buildscript.dependencies.create('io.github.ghingtae:bcode:0.4.1@gradle')
 apply from: buildscript.configurations.detachedConfiguration(bcode).singleFile
 ```
 
@@ -178,10 +180,10 @@ apply from: buildscript.configurations.detachedConfiguration(bcode).singleFile
 Python 은 빌드 단계가 없으므로 테스트가 막습니다. 설치만 하면 `pytest` 가 시작할 때 저절로 검사합니다.
 
 ```bash
-uv add --dev "bcode @ git+https://github.com/ghingtae/tool-rust-blueprint-bcode@v0.4.0"
+uv add --dev "bcode @ git+https://github.com/ghingtae/tool-rust-blueprint-bcode@v0.4.1"
 ```
 
-테스트를 돌리지 않고 서버를 켜거나 배포하면 막지 못합니다. Docker 이미지를 만들 때도 막으려면, 개발용 의존성을 설치하는 빌드 단계에서 `archcheck.toml` 과 소스를 복사한 뒤 `RUN uv run bcode check --lang python` 을 실행합니다.
+테스트를 돌리지 않고 서버를 켜거나 배포하면 막지 못합니다. Docker 이미지를 만들 때도 막으려면, 개발용 의존성을 설치하는 빌드 단계에서 `archcheck.toml` 과 소스를 복사한 뒤 `RUN uv run bcode check --lang python --format build` 를 실행합니다.
 
 `vite.config.ts`, `package.json`, `build.rs` 에서 검사를 빼는 것은 AI가 혼자 하지 못하고 사람에게 묻습니다. `Cargo.toml`, `Package.swift`, Gradle 설정, `pyproject.toml` 은 의존을 더할 때마다 고치는 파일이라 묻지 않습니다. 그래서 거기서 bcode 를 지우거나 `Cargo.toml` 에 `build = false` 를 적으면 검사가 빠집니다. PR 에서 이 파일들이 바뀌면 그 줄을 봅니다. 사람이 직접 빼는 것은 막지 않습니다.
 
@@ -233,6 +235,7 @@ claude plugin install bcode@blueprint --scope project
 - **저장 직후 검사.** AI가 파일을 쓰거나 고친 직후, 그리고 셸 명령이 끝난 뒤 구조 검사기가 돌고 위반을 바로 알려 줍니다. 위반은 예외로 두지 않고 고칩니다.
 - **보호 파일 차단.** `.env`, 키 파일, 생성 코드처럼 AI가 읽거나 고치면 안 되는 파일을 막습니다.
 - **설정 변경은 사람에게 묻기.** `archcheck.toml` 이 있는 레포에서 AI가 `archcheck.toml`, `package.json`, `vite.config.*`, `build.rs`, `.github/workflows/`, `.githooks/`, `CODEOWNERS` 를 고치려 하면 확인 창이 뜹니다. 규칙을 느슨하게 하는 변경인지 보고 승인합니다.
+- **비밀 파일이 든 커밋과 푸시 막기.** `setup` 스킬로 켠 레포에서는 `.env` 나 서명 키 같은 이름의 파일을 새로 넣거나 고친 커밋이 멈춥니다. 푸시할 때는 올리는 커밋을 하나씩 보므로, 넣었다가 다음 커밋에서 지운 파일도 잡습니다. 이름만 보고 내용은 읽지 않습니다. 그래서 평범한 이름의 파일에 적은 비밀 값은 막지 못합니다. 환경 변수 견본은 점 없이 `env.example` 로 둡니다. 방금 넣은 파일이면 커밋에서 빼는 명령이 화면에 나옵니다. 그대로 터미널에 붙여 넣으면 되고, 파일은 이 컴퓨터에 남습니다. 더 앞의 커밋에 든 것이면 명령 대신 고칠 커밋을 알려 줍니다. 어려우면 Claude 에게 화면을 보여 주면 됩니다. 예전에 켠 레포를 Claude Code 로 열면 새 검사로 올릴지 Claude 가 물어봅니다.
 - **커밋·푸시 전 검사.** `setup` 스킬로 켠 레포에서는 커밋할 때 구조 검사, 린트, 테스트를, 푸시할 때 빌드까지 이 컴퓨터에서 먼저 합니다. GitHub 를 기다리지 않고 틀린 것을 알 수 있습니다. 레포를 새로 받은 컴퓨터에서는 한 번 켜야 하고, 꺼져 있으면 세션을 시작할 때 알려 줍니다. `git commit --no-verify` 로 건너뛸 수 있지만, 건너뛴 결과는 건너뛴 사람이 책임집니다.
 - **문서 비교.** `docs` 스킬로 문서를 만든 레포에서는 `Docs/structure.md` 와 `Docs/api/` 가 코드에서 다시 만든 것과 다르면 커밋과 PR 검사가 막힙니다. 업무 규칙을 적은 `Docs/domains/` 는 파일이 있는지만 저절로 보고, 내용은 리뷰가 봅니다.
 - **병합 전 확인.** `archcheck.toml` 이 있는 레포에서 AI는 그 코드를 실행해서 확인한 기록과 통과한 독립 리뷰 기록이 모두 있을 때만 PR 을 합칩니다. 코드가 바뀌면 옛 기록은 쓰이지 않습니다. 이 확인을 거치지 않고 바로 합치려 하면 확인 창이 뜹니다.
@@ -249,7 +252,7 @@ claude plugin install bcode@blueprint --scope project
 | `new` | 새 서비스나 새 레포를 팀 공통 구조로 시작할 때 |
 | `rebuild` | 기존 서비스를 팀 공통 구조로 다시 만들 때 |
 | `review` | 머지 전에 작성자가 아닌 모델에게 독립 리뷰를 맡길 때. 리뷰어도 직접 빌드하고 실행합니다. Codex 가 먼저이고, 한도 등으로 돌지 못하면 Claude Fable 이 대신합니다 |
-| `setup` | 커밋·푸시 전 검사, CI, dev·stg·prod 배포 워크플로를 만들 때. `new` 와 `rebuild` 가 끝에 스스로 부릅니다. 커밋이 막혔을 때도 씁니다. 이름과 순서는 [레포 이름과 워크플로](conventions.md)에 있습니다 |
+| `setup` | 커밋·푸시 전 검사, 빌드에서 막기, dev·stg·prod 배포 워크플로를 만들 때. `new` 와 `rebuild` 가 끝에 스스로 부릅니다. 커밋이 막혔을 때도 씁니다. 이름과 순서는 [레포 이름과 워크플로](conventions.md)에 있습니다 |
 | `deploy` | 합쳐 둔 코드를 배포할 때. `develop` → `release` → `main` → 버전 태그 순서를 지킵니다 |
 
 읽기 전용 에이전트 `explorer` 와 `arch-reviewer`, Codex 를 대신하는 리뷰어 `reviewer` 도 함께 들어 있습니다. 로컬 훅은 끌 수 있으므로 최종 관문은 CI 입니다. CI 설정은 [도구 안내](index.md)와 `new` 스킬에 있습니다.
@@ -267,7 +270,7 @@ claude plugin update bcode@blueprint
 
 첫 줄을 빼면 새 버전이 있어도 "이미 최신"이라고 나옵니다. 둘째 줄은 컴퓨터에 받아 둔 목록만 보기 때문입니다.
 
-**v0.2.2 까지 설치한 컴퓨터는 한 번만 바꿉니다.** 예전 안내는 `#v0.2.2` 처럼 태그로 등록하거나 `#` 없이 등록했습니다. 태그는 새 버전으로 넘어가지 않고, `#` 이 없으면 배포 전의 `main` 을 받습니다.
+**v0.2.2 까지 설치한 컴퓨터는 한 번만 바꿉니다.** 예전 안내는 `#v0.2.2` 처럼 태그로 등록하거나 `#` 없이 등록했습니다. 태그는 새 버전으로 넘어가지 않고, `#` 이 없으면 배포 전의 코드(기본 브랜치)를 받습니다.
 
 1. 등록을 확인합니다. `claude plugin marketplace list --json` 에서 `blueprint` 의 `ref` 를 봅니다. `stable` 이면 3번과 4번을 건너뜁니다. 아니면 `claude plugin list` 에서 bcode 의 `Scope` 를 적어 둡니다.
 2. 서비스 레포의 `.claude/settings.json` 에 `blueprint` 가 있으면 `ref` 를 `stable` 로 바꾸고 `source` 옆에 `"autoUpdate": true` 를 더합니다. 레포마다 한 번이고, 사람이 고쳐 커밋합니다.

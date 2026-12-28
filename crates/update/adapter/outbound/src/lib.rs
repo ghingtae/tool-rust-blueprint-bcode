@@ -24,7 +24,7 @@ pub struct DiskPlugin {
 impl PluginPort for DiskPlugin {
     fn manifest(&self) -> io::Result<Manifest> {
         let bytes = fs::read(self.root.join(".claude-plugin").join("plugin.json"))?;
-        let object = object_of(&bytes);
+        let object = object_of(&bytes)?;
         Ok(Manifest {
             version: text_of(&object, "version"),
             repository: text_of(&object, "repository"),
@@ -32,12 +32,8 @@ impl PluginPort for DiskPlugin {
     }
 }
 
-/// JSON 객체가 아닌 글은 빈 객체로 본다. 받은 것과 읽은 것 어느 쪽이 깨져도 할 말이 없을 뿐이다.
-fn object_of(bytes: &[u8]) -> Map<String, Value> {
-    match serde_json::from_str(&String::from_utf8_lossy(bytes)) {
-        Ok(Value::Object(object)) => object,
-        _ => Map::new(),
-    }
+fn object_of(bytes: &[u8]) -> io::Result<Map<String, Value>> {
+    Ok(serde_json::from_str(&String::from_utf8_lossy(bytes))?)
 }
 
 fn text_of(object: &Map<String, Value>, key: &str) -> Option<String> {
@@ -156,7 +152,7 @@ impl PublishedPort for CurlPublished {
             &url,
         ]);
         let answer = output_within(command, self.timeout)?;
-        Ok(text_of(&object_of(&answer), "version"))
+        Ok(text_of(&object_of(&answer)?, "version"))
     }
 }
 

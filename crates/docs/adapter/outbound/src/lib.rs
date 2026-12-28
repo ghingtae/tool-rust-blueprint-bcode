@@ -70,48 +70,56 @@ impl RepoPort for GitRepo {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.to_lowercase() == "docs" && top.join(name).is_dir())
             .collect();
+        if self.git.reads_an_index() {
+            let committed = self.git.committed(top)?;
+            let folders = committed.iter().filter_map(|name| name.split_once('/')).map(|(folder, _)| folder);
+            let staged: Vec<String> = folders.filter(|name| name.to_lowercase() == "docs").map(str::to_owned).collect();
+            // 작업 폴더의 이름은 대소문자만 다를 수 있다. 커밋에 들어갈 이름이 먼저다.
+            if !staged.is_empty() {
+                found = staged;
+            }
+        }
         found.sort();
         Ok(found.into_iter().next().unwrap_or_else(|| "Docs".to_owned()))
     }
 
     fn committed(&self, folder: &DiskDir) -> Result<Vec<String>, String> {
-        if !is_dir(folder)? {
+        // 만들고 있는 커밋에는 있고 작업 폴더에서만 치운 폴더도 커밋된다.
+        if !self.git.reads_an_index() && !is_dir(folder)? {
             return Ok(Vec::new());
         }
-        match self.git.committed(folder.as_path())? {
-            Some(names) => Ok(names.into_iter().collect()),
-            None => {
-                let mut names = files_in(folder)?;
-                names.sort();
-                Ok(names)
-            }
+        if self.git.in_a_repo(folder.as_path())? {
+            return Ok(self.git.committed(folder.as_path())?.into_iter().collect());
         }
+        let mut names = files_in(folder)?;
+        names.sort();
+        Ok(names)
     }
 
     fn left_out(&self, folder: &DiskDir) -> Result<Vec<String>, String> {
-        if self.git.run(self.top.as_path(), &["rev-parse"])?.is_none() {
+        if (!self.git.reads_an_index() && !is_dir(folder)?) || !self.git.in_a_repo(folder.as_path())? {
             return Ok(Vec::new());
         }
-        let named = self.git.named(folder.as_path())?.unwrap_or_default();
+        let named = self.git.named(folder.as_path())?;
         let committed = self.committed(folder)?;
         Ok(named.into_iter().filter(|name| committed.binary_search(name).is_err()).collect())
     }
 
     fn documents(&self, folder: &str) -> Result<Vec<String>, String> {
+        if self.git.reads_an_index() {
+            // 폴더에서 물으면 git 은 디스크의 표기로 찾는다. 대소문자만 다르게 적힌 폴더에서는 인덱스의 것이 나오지 않는다.
+            let below = format!("{folder}/");
+            let committed = self.git.committed(self.top.as_path())?;
+            return Ok(committed.into_iter().filter(|name| name.starts_with(&below)).collect());
+        }
         let dir = RawPath::new(self.at(folder)).on_disk().map_err(|e| e.to_string())?;
-        let names = if self.git.reads_an_index() {
-            self.committed(&dir)?
-        } else if is_dir(&dir)? {
-            files_in(&dir)?
-        } else {
-            Vec::new()
-        };
+        let names = if is_dir(&dir)? { files_in(&dir)? } else { Vec::new() };
         Ok(names.into_iter().map(|name| format!("{folder}/{name}")).collect())
     }
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
         if self.git.reads_an_index() {
-            return self.git.run(self.top.as_path(), &["show", &format!(":./{path}")]);
+            return self.git.show(self.top.as_path(), path);
         }
         let file = self.at(path);
         match self.top.presence(path).map_err(|e| e.to_string())? {

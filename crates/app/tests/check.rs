@@ -208,6 +208,65 @@ fn one_language_does_not_pass_when_there_is_nothing_to_trust() -> Check {
     Ok(())
 }
 
+/// 빌드 도구는 `경로:줄: error: 설명` 꼴의 줄만 오류로 알아본다.
+#[test]
+fn a_build_tool_gets_one_error_line_with_the_place_for_each_violation() -> Check {
+    let tmp = tempfile::tempdir()?;
+    let repo = tmp.path().join("내 레포");
+    fs::create_dir_all(repo.join("src/ordering/domain"))?;
+    fs::create_dir_all(repo.join("src/ordering/etc"))?;
+    let config = "contexts = [\"ordering\"]\n[[root]]\npath = \"src\"\nlang = \"python\"\n";
+    fs::write(repo.join("archcheck.toml"), config)?;
+    fs::write(repo.join("src/ordering/domain/주문 서.py"), "import os\nimport httpx\n")?;
+    fs::write(repo.join("src/ordering/etc/a.py"), "")?;
+    let here = fs::canonicalize(&repo)?;
+    let errors = |output: &Output| -> Vec<String> {
+        let shown = stderr(output);
+        shown.lines().filter(|line| line.contains("error: ")).map(str::to_owned).collect()
+    };
+    let output = bcode(&repo, &["--format", "build"])?;
+    assert_eq!(Some(1), output.status.code());
+    let expected = [
+        format!(
+            "{}:2: error: [A08] domain 은 프레임워크, DB, HTTP 를 모른다. domain 이 외부 라이브러리 httpx 를 import 한다",
+            here.join("src/ordering/domain/주문 서.py").display()
+        ),
+        format!(
+            "{}:1: error: [A01] 파일은 정해진 자리에만 둔다. 'ordering/etc' 는 계층 자리가 아니다",
+            here.join("src/ordering/etc/a.py").display()
+        ),
+    ];
+    assert_eq!(expected.as_slice(), errors(&output).as_slice(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("\n  고치는 법: "), "{}", stderr(&output));
+
+    // 설정이 틀렸거나 없어도 이유가 오류로 나온다. 설정 파일의 이름이 달라도 그 파일을 가리킨다.
+    fs::write(repo.join("other.toml"), format!("nope = 1\n{config}"))?;
+    let broken = bcode(&repo, &["--format", "build", "--config", "other.toml"])?;
+    let place = format!("{}:1: error: [A11] ", here.join("other.toml").display());
+    assert_eq!(Some(1), broken.status.code());
+    assert!(
+        errors(&broken).iter().any(|line| line.starts_with(&place) && line.contains("nope")),
+        "{}",
+        stderr(&broken)
+    );
+    fs::remove_file(repo.join("archcheck.toml"))?;
+    let missing = bcode(&repo, &["--format", "build"])?;
+    assert_eq!(Some(3), missing.status.code());
+    assert!(
+        stderr(&missing).starts_with("error: archcheck.toml 를 찾지 못했다"),
+        "{}",
+        stderr(&missing)
+    );
+
+    let passed = bcode(&fixture("clean"), &["--format", "build"])?;
+    assert_eq!(
+        (Some(0), "archcheck: 위반 없음\n"),
+        (passed.status.code(), &*String::from_utf8_lossy(&passed.stdout))
+    );
+    assert_eq!(Some(2), bcode(&fixture("clean"), &["--format", "xml"])?.status.code());
+    Ok(())
+}
+
 #[test]
 fn an_unknown_option_is_a_usage_error() -> Check {
     let output = bcode(&fixture("clean"), &["--ignore", "x"])?;

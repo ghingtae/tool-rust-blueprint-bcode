@@ -20,7 +20,7 @@ const FAILED: u8 = 1;
 const BAD_USAGE: u8 = 2;
 
 const USAGE: &str = "쓰는 법:
-  bcode check [--config PATH] [--lang LANG]... [FILE...]
+  bcode check [--config PATH] [--lang LANG]... [--format build] [FILE...]
   bcode docs write|check
   bcode hook session-start|prompt|guard|post-edit|post-bash    (stdin 으로 훅 이벤트 JSON)
   bcode hook merge-gate                                  (PreToolUse. 물을 때만 JSON 을 쓴다)
@@ -75,8 +75,7 @@ fn hook(name: Option<OsString>) -> u8 {
     let mut event = Vec::new();
     if let Err(e) = std::io::stdin().lock().read_to_end(&mut event) {
         tell(format_args!("bcode: 훅 이벤트를 stdin 에서 읽지 못했다: {e}"));
-        // 메시지를 보낼 때의 훅이 2 로 끝나면 사용자의 메시지가 지워진다.
-        return if name == "prompt" { FAILED } else { BAD_USAGE };
+        return structure_infrastructure::hook_failed(name).unwrap_or(BAD_USAGE);
     }
     match name {
         "guard" => guard_infrastructure::hook_command(&event),

@@ -9,8 +9,8 @@ use crate::port::ReportPort;
 
 pub fn review_passed(reports: &dyn ReportPort, path: &Path) -> io::Result<bool> {
     let bytes = reports.read(path)?;
-    Ok(match Report::read(&bytes) {
+    match Report::read(&bytes) {
         Report::Json => reports.merge_ready(&bytes),
-        Report::Text { passed } => passed,
-    })
+        Report::Text { passed } => Ok(passed),
+    }
 }
