@@ -68,7 +68,7 @@ other_hooks() {
 roots() {
   awk '
     function flush() { if (inside) { if (lang != "" && path != "") print lang, path; else strange = 1 } lang = ""; path = "" }
-    /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); if (!inside && /root/) strange = 1; next }
+    /^[ \t]*\[/ { flush(); inside = ($0 ~ /^[ \t]*\[\[[ \t]*root[ \t]*\]\]/); if (!inside && /root/ && !/^[ \t]*\[[ \t]*root[ \t]*\./) strange = 1; next }
     inside && /^[ \t]*(lang|path)[ \t]*=/ {
       key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
       value = $0; sub(/^[^=]*=[ \t]*/, "", value)
@@ -174,10 +174,14 @@ put_back() {
       [ -e "$new/before/$name" ] || [ -L "$new/before/$name" ] || continue
       mv "$new/before/$name" "$top/.githooks/$name" || { echo "git_hooks: 쓰던 $name 을 되돌리지 못했다. 사본은 $new/before 에 있다" >&2; return; }
     done
+    if [ "$(git -C "$top" config --local core.hooksPath)" != "$path_before" ]; then
+      if [ -n "$path_before" ]; then git -C "$top" config core.hooksPath "$path_before"; else git -C "$top" config --unset core.hooksPath; fi ||
+        { echo "git_hooks: 훅의 자리를 되돌리지 못했다. 쓰던 값: ${path_before:-없음}" >&2; return; }
+    fi
     echo "git_hooks: 쓰던 훅으로 되돌렸다" >&2
   fi
   [ -z "$new" ] || rm -rf "$new"
-  rm -f "$index.lock"
+  [ -z "$locked" ] || rm -f "$index.lock"
 }
 
 setup() {
@@ -228,7 +232,8 @@ setup() {
   # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
   index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
   (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
-  new="" swapping=""
+  new="" swapping="" locked=1
+  path_before="$(git -C "$top" config --local core.hooksPath)"
   trap put_back EXIT
   trap 'exit 1' HUP INT TERM
   turned_off "$top"
@@ -237,6 +242,10 @@ setup() {
   moved=""
   for name in $hook_files; do
     foreign "$top" "$name" && moved="$moved $name"
+  done
+  for name in $hook_files; do
+    # 폴더가 있으면 mv 는 바꾸지 않고 그 안에 넣는다.
+    case " $moved " in *" $name "*) ;; *) [ ! -d "$top/.githooks/$name" ] || die ".githooks/$name 자리에 폴더가 있다. 다른 곳으로 옮기고 다시 한다. 바꾼 것은 없다" ;; esac
   done
   if [ -n "$moved" ]; then
     # 이 폴더는 worktree 들이 함께 쓴다. 할 때마다 새 폴더를 만들어 서로 덮어쓰지 않게 한다.
@@ -291,8 +300,10 @@ setup() {
   ) && mv -f "$new/index" "$index.lock" || die "git add 를 하지 못했다"
   echo "만듦 $top/.githooks/"
   switch_on "$top"
+  # 여기서부터는 끊기지 않는다. 바꿔 넣고 나면 잠금은 다른 git 의 것일 수 있다.
+  trap '' HUP INT TERM
   mv -f "$index.lock" "$index" || die "git add 를 하지 못했다"
-  swapping=""
+  swapping="" locked=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
 }
 

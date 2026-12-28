@@ -745,6 +745,62 @@ class GitHooks(unittest.TestCase):
         self.assertIn("# staged", staged)
         self.assertNotIn("# local only", staged)
 
+    def test_an_install_that_cannot_finish_leaves_the_old_hooks_on(self):
+        for before in (".husky", None):
+            with self.subTest(before=before):
+                if before:
+                    self.git("config", "core.hooksPath", before)
+                else:
+                    self.git("config", "--unset", "core.hooksPath")
+                tools = self.home / "tools"
+                tools.mkdir(exist_ok=True)
+                (tools / "mv").write_text('#!/bin/sh\ncase "$3" in */.git/index) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+                (tools / "mv").chmod(0o755)
+                r = self.script("install", str(self.repo), "--replace", PATH=f"{tools}{os.pathsep}{self.env['PATH']}")
+                self.assertEqual(1, r.returncode)
+                self.assertEqual(before or "", self.git("config", "core.hooksPath").stdout.strip())
+                self.assertFalse((self.repo / ".git/index.lock").exists())
+
+    def test_an_install_does_not_remove_a_lock_taken_after_it(self):
+        tools = self.home / "tools"
+        tools.mkdir()
+        # 설치가 끝나고 임시 폴더를 치우는 사이 다른 git 이 잠근 때를 흉내 낸다.
+        (tools / "rm").write_text(f'#!/bin/sh\ncase "$*" in *.new.*) : >"{self.repo}/.git/index.lock" ;; esac\nexec /bin/rm "$@"\n')
+        (tools / "rm").chmod(0o755)
+        r = self.script("install", str(self.repo), PATH=f"{tools}{os.pathsep}{self.env['PATH']}")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue((self.repo / ".git/index.lock").exists())
+
+    def test_a_table_under_a_root_is_not_another_root(self):
+        with (self.repo / "archcheck.toml").open("a") as f:
+            f.write('[root.alias]\n"@/" = ""\n')
+        self.install()
+
+    def test_a_folder_where_a_hook_belongs_is_refused(self):
+        self.install()
+        hook = self.repo / ".githooks/pre-push"
+        hook.unlink()
+        hook.mkdir()
+        (hook / "notes").write_text("x")
+        before = self.git("ls-files", "-s").stdout
+        r = self.script("install", str(self.repo))
+        self.assertEqual(1, r.returncode)
+        self.assertIn(".githooks/pre-push", r.stderr)
+        self.assertEqual(["notes"], [f.name for f in hook.iterdir()])
+        self.assertEqual(before, self.git("ls-files", "-s").stdout)
+
+    def test_many_tags_on_the_remote_do_not_slow_the_push(self):
+        self.with_remote()
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        for n in range(50):
+            self.git("update-ref", f"refs/tags/t{n}", head, cwd=self.home / "remote.git")
+        self.commit("b.txt")
+        trace = self.home / "trace"
+        self.env["GIT_TRACE"] = str(trace)
+        r = self.push()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertLess(trace.read_text().count("built-in: git cat-file"), 10)
+
     def test_an_apostrophe_in_a_root_is_part_of_the_path(self):
         (self.repo / "archcheck.toml").write_text('[[root]]\npath = "dev\'s app"  # 설명\nlang = "python"\n')
         self.install()
@@ -771,6 +827,7 @@ class GitHooks(unittest.TestCase):
         secret.write_text("2")
         r = self.git("commit", "-q", "-m", "x")
         self.assertEqual(1, r.returncode)
+        self.assertIn("a.secret 은 git add 한 뒤에 또 바뀌었다", r.stderr)
         command = next(line for line in r.stderr.splitlines() if line.startswith("  git rm "))
         done = subprocess.run(["sh", "-c", command], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(0, done.returncode, done.stderr)
