@@ -3,6 +3,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use core_platform::{DiskDir, DiskFile, FsError, LinkEnd, Presence, RawPath, ReadError, read_text};
 use core_types::{Lang, ReportPath, RuleId, Segments, Violation};
@@ -15,8 +16,10 @@ use crate::port::{ConfigPort, ManifestPort, ScriptPort, ScriptToolError, SyntaxP
 use crate::workspace::{Gap, Workspace, load};
 
 /// 검사 결과. 위반이 없어도 `gaps` 가 있으면 통과가 아니다.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Report {
+    /// 위반의 경로가 기준으로 삼는 폴더.
+    pub config_dir: PathBuf,
     pub violations: Vec<Violation>,
     pub gaps: Vec<Gap>,
 }
@@ -31,8 +34,8 @@ impl Report {
 pub enum CheckError {
     #[error("archcheck.toml 을 찾지 못했다")]
     NoConfig,
-    #[error("{0}")]
-    Config(ConfigError),
+    #[error("{error}")]
+    Config { file: PathBuf, error: ConfigError },
     /// 검사할 경로나 설정 파일의 자리를 정하지 못했다.
     #[error(transparent)]
     Path(#[from] FsError),
@@ -81,7 +84,10 @@ impl Checker<'_> {
                 start.find_config_upward()?.ok_or(CheckError::NoConfig)?
             }
         };
-        let workspace = load(self.config, &config_file, &request.langs).map_err(CheckError::Config)?;
+        let workspace = load(self.config, &config_file, &request.langs).map_err(|error| CheckError::Config {
+            file: config_file.as_path().to_path_buf(),
+            error,
+        })?;
         Ok(if request.files.is_empty() {
             self.check_repo(&workspace)
         } else {
@@ -165,7 +171,11 @@ impl<'c, 'p> Run<'c, 'p> {
         Self {
             checker,
             workspace,
-            report: Report::default(),
+            report: Report {
+                config_dir: workspace.config_dir.as_path().to_path_buf(),
+                violations: Vec::new(),
+                gaps: Vec::new(),
+            },
             checked: BTreeSet::new(),
             jvm: OnceCell::new(),
             scripts: BTreeMap::new(),

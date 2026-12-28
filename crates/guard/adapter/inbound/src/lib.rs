@@ -84,12 +84,20 @@ fn request_of(event: &[u8]) -> Result<Option<Request>, String> {
     for key in ["file_path", "notebook_path", "path"] {
         if let Some(path) = text_of(input, key)? {
             return Ok(Some(Request::File {
-                access: Access::of_tool(&tool),
+                access: access_of(&tool),
                 path: RawPath::new(cwd_of(event)?.join(path)),
             }));
         }
     }
     Ok(None)
+}
+
+/// 고치는 도구로 알려진 넷이 아니면 읽기로 본다.
+fn access_of(tool: &str) -> Access {
+    match tool {
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Access::Edit,
+        _ => Access::Read,
+    }
 }
 
 fn cwd_of(event: &Map<String, Value>) -> Result<PathBuf, String> {

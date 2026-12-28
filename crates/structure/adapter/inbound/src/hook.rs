@@ -7,7 +7,7 @@ use core_platform::{FsError, RawPath};
 use core_types::{CONFIG_NAME, ReportPath, RuleId, Violation};
 use serde_json::{Map, Value, json};
 use structure_application::port::ChangedFilesPort;
-use structure_application::{Checker, Outcome, in_service};
+use structure_application::{Checker, Gap, Outcome, in_service};
 
 use crate::FAILED;
 
@@ -103,6 +103,10 @@ fn unknown_path(error: &FsError, err: &mut dyn Write) -> io::Result<()> {
     writeln!(err, "bcode: 검사할 경로를 확인하지 못했다. {error}. {TELL_THE_USER}")
 }
 
+fn unchecked(gap: &Gap, err: &mut dyn Write) -> io::Result<()> {
+    writeln!(err, "bcode: 일부 파일을 검사하지 못했다. {}. {TELL_THE_USER}", gap.reason)
+}
+
 /// 훅 하나가 밖으로 내보낼 것.
 enum Shown {
     Guidance,
@@ -142,13 +146,17 @@ impl Shown {
                 )?;
                 return Ok(REPORTED);
             }
+            Outcome::Unchecked(gap) => {
+                unchecked(&gap, err)?;
+                return Ok(REPORTED);
+            }
             Outcome::Checked(report) => report,
         };
         for violation in &report.violations {
             writeln!(err, "{violation}")?;
         }
         for gap in &report.gaps {
-            writeln!(err, "bcode: 일부 파일을 검사하지 못했다. {}. {TELL_THE_USER}", gap.reason)?;
+            unchecked(gap, err)?;
         }
         if !report.violations.is_empty() {
             writeln!(err, "{closing}")?;

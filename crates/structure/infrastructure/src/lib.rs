@@ -87,6 +87,11 @@ pub fn hook_command(name: &str, event: Vec<u8>) -> Option<u8> {
     Some(finish(on_parser_stack(run), hook.failed()))
 }
 
+/// `bcode hook <이름>` 을 돌리지 못했을 때의 종료 코드. 모르는 이름이면 `None`.
+pub fn hook_failed(name: &str) -> Option<u8> {
+    Hook::from_name(name).map(Hook::failed)
+}
+
 fn written(error: io::Error) -> String {
     format!("결과를 쓰지 못했다: {error}")
 }

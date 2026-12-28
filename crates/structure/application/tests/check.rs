@@ -359,13 +359,13 @@ fn a_config_that_cannot_be_trusted_stops_the_check() -> Check {
     };
     let unreadable = checker.check(&request(tmp.path(), &[]));
     assert!(
-        matches!(&unreadable, Err(CheckError::Config(e)) if e.to_string() == "archcheck.toml 를 읽을 수 없다: 3번째 줄이 틀렸다"),
+        matches!(&unreadable, Err(CheckError::Config { error: e, .. }) if e.to_string() == "archcheck.toml 를 읽을 수 없다: 3번째 줄이 틀렸다"),
         "{unreadable:?}"
     );
     write(tmp.path(), "archcheck.toml", "")?;
     let no_root = checker.check(&request(tmp.path(), &[]));
     assert!(
-        matches!(&no_root, Err(CheckError::Config(e)) if e.to_string().contains("'src' 폴더가 없다")),
+        matches!(&no_root, Err(CheckError::Config { error: e, .. }) if e.to_string().contains("'src' 폴더가 없다")),
         "{no_root:?}"
     );
     let dir = RawPath::new(tmp.path()).on_disk()?;

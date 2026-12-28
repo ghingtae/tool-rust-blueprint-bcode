@@ -13,6 +13,8 @@ pub enum Outcome {
     /// 검사 대상이 아니다. 파일이 없거나 위로 올라가도 archcheck.toml 이 없다.
     Nothing,
     Config(ConfigError),
+    /// 설정을 찾기 전에 멈췄다.
+    Unchecked(Gap),
     Checked(Report),
 }
 
@@ -31,12 +33,7 @@ impl Checker<'_> {
         match end.presence() {
             Ok(Presence::File) => {}
             Ok(_) => return Ok(Outcome::Nothing),
-            Err(e) => {
-                return Ok(Outcome::Checked(Report {
-                    gaps: vec![Gap::unknowable(&e)],
-                    ..Report::default()
-                }));
-            }
+            Err(e) => return Ok(Outcome::Unchecked(Gap::unknowable(&e))),
         }
         let Some(config_file) = end.parent().find_config_upward()? else {
             return Ok(Outcome::Nothing);

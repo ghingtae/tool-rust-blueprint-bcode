@@ -107,7 +107,7 @@ fn write(base: &Path, rel: &str, text: &str) -> Check {
 fn violations(outcome: &Outcome) -> Vec<&str> {
     match outcome {
         Outcome::Checked(report) => report.violations.iter().map(|v| v.file.as_str()).collect(),
-        Outcome::Nothing | Outcome::Config(_) => vec!["검사하지 않았다"],
+        Outcome::Nothing | Outcome::Config(_) | Outcome::Unchecked(_) => vec!["검사하지 않았다"],
     }
 }
 

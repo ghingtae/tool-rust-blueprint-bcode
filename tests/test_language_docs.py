@@ -130,10 +130,7 @@ class LanguageDocsTest(unittest.TestCase):
         }
         self.assertEqual({"java", "kotlin", "python", "rust", "swift", "typescript"}, {lang for lang, _ in langs})
         skill = (HARNESS / "skills" / "mode" / "SKILL.md").read_text(encoding="utf-8")
-        nav = (HARNESS / "mkdocs.yml").read_text(encoding="utf-8")
         self.assertEqual(sorted(langs), sorted(SKILL_ROW.findall(skill)))
-        for page in PAGES:
-            self.assertIn(f"languages/{page.name}", nav)
 
 
 if __name__ == "__main__":

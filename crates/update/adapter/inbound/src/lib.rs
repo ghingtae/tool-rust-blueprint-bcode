@@ -11,7 +11,7 @@ use update_domain::Update;
 /// 두 훅은 어떤 실패에도 세션을 막지 않는다.
 pub const DONE: u8 = 0;
 
-const GUIDE: &str = "https://ghingtae.github.io/blueprint-book/harness/install/";
+const GUIDE: &str = "https://ghingtae.github.io/frontend-react-blueprint-book/read/harness/install";
 
 pub fn notice(updates: &Updates<'_>, out: &mut dyn Write) -> u8 {
     if let Some(update) = updates.notice() {

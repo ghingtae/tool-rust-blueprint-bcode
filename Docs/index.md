@@ -4,7 +4,7 @@
 
 1. **같은 구조**: 어떤 언어, 어떤 서비스든 폴더와 의존 방향이 같습니다.
 2. **같은 작업 방법**: 업무를 나누는 법(DDD), 명세와 일정(SDD, WBS), 화면 규칙(디자인 시스템)을 함께 씁니다.
-3. **지키게 하는 도구 bcode**: 사람이든 AI든 구조를 어기면 저장하는 순간 알려 주고, CI에서 머지를 막습니다.
+3. **지키게 하는 도구 bcode**: 사람이든 AI든 구조를 어기면 저장하는 순간 알려 주고, 커밋과 빌드, PR에서 다시 막습니다.
 
 처음이라면 [0편 들어가며](methodology/00-prologue.md)부터 읽으세요. 컴퓨터가 원래 사람의 직업 이름이었던 이야기에서 출발해, 왜 모든 서비스가 같은 설계도를 써야 하는지까지 이어집니다.
 
@@ -47,7 +47,7 @@ flowchart LR
 
 | 서비스 | 두꺼운 곳 | adapter/inbound | adapter/outbound |
 |---|---|---|---|
-| 백엔드 (Rust, Node.js) | domain, application (가격, 주문 규칙의 주인) | API 핸들러 | DB, 외부 API |
+| 백엔드 (Rust, Node.js, Java) | domain, application (가격, 주문 규칙의 주인) | API 핸들러 | DB, 외부 API |
 | 웹 (React, Next.js) | adapter/inbound | 화면, 상태 | API 클라이언트 |
 | 앱 (Swift, Kotlin) | adapter/inbound | SwiftUI·Compose 화면, ViewModel | API 클라이언트, 로컬 저장 |
 | ML (Python) | domain (입력 특징, 후처리 규칙) | 추론 요청 핸들러 | 학습된 모델 불러 추론 |
@@ -61,9 +61,10 @@ flowchart LR
 | 1 | 권한 거부 (비밀 파일, 배포) | AI가 도구를 쓰기 전 |
 | 2 | 저장 전 훅 (생성 코드, 금지 경로) | AI가 도구를 쓰기 전 |
 | 3 | 저장 후 훅 (계층·컨텍스트 위반) | 파일을 고친 직후 |
-| 4 | 컴파일 (Rust, Swift, Kotlin) | 빌드 |
-| 5 | CI | PR, 머지 필수 조건 |
-| 6 | 독립 리뷰 (다른 회사 모델, Codex) | PR |
+| 4 | 빌드 (컴파일러, bcode 의 빌드 검사) | 빌드 |
+| 5 | 커밋·푸시 전 검사 (비밀 파일, 구조, 린트, 테스트, 빌드) | 커밋하고 푸시할 때, 각자의 컴퓨터 |
+| 6 | CI (구조, 문서, 실패 삼킴, 계약 코드) | PR, 머지 필수 조건 |
+| 7 | 독립 리뷰 (다른 회사 모델, Codex) | PR |
 
 같은 지적을 두 번 하게 되면 그 규칙을 한 칸 위로 옮깁니다. 전체 표는 [5편 AI 하네스](methodology/05-ai-harness.md#4)에 있습니다.
 

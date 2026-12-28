@@ -38,16 +38,6 @@ pub enum Access {
     Edit,
 }
 
-impl Access {
-    /// 훅 이벤트의 `tool_name`. 고치는 도구로 알려진 넷이 아니면 읽기로 본다.
-    pub fn of_tool(name: &str) -> Self {
-        match name {
-            "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Self::Edit,
-            _ => Self::Read,
-        }
-    }
-}
-
 /// 판정할 파일의 한 끝(놓인 자리, 또는 링크가 가리키는 자리). 그 자리를 가리키는 표기를 모두 담는다.
 /// 표기 하나로 줄이지 않는다. 줄인 표기가 Python 판이 판정하던 표기와 다르면 보호가 풀린다(설계 부록 AA 1, 2번).
 /// 하나라도 걸리면 막고, 처음 걸린 표기로 한 번 보고한다. Python 판의 표기가 먼저 오므로 Python 판이 막던 호출은 같은 글로 막힌다.
