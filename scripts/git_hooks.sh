@@ -170,6 +170,11 @@ turned_off() {
   echo "더 필요한 것은 .githooks/ 로 옮긴다. commit-msg 나 Git LFS 의 훅은 --lint, --test, --build 로 옮길 수 없다."
 }
 
+# 레포 $1 의 git 폴더. 묻지 못하면 실패한다. cd 에 빈 글을 주면 레포 맨 위를 git 폴더로 안다.
+git_dir() {
+  dir="$(git -C "$1" rev-parse "$2")" && [ -n "$dir" ] && (cd "$1" && cd "$dir" && pwd)
+}
+
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
 can_switch_on() {
   scope="$(git -C "$1" config --show-scope core.hooksPath)"
@@ -178,7 +183,7 @@ can_switch_on() {
     *"$(printf '\t').githooks") ;;
     local*)
       # .git/config 가 불러오는(include) 다른 파일의 값이, 새로 적은 것보다 뒤에 있어 이길 수 있다. 사본에 적어 본다.
-      shared="$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd)" && trial="$(mktemp "$shared/config.XXXXXX")" || die "git 설정의 사본을 만들지 못했다. 바꾼 것은 없다"
+      shared="$(git_dir "$1" --git-common-dir)" && trial="$(mktemp "$shared/config.XXXXXX")" || die "git 설정의 사본을 만들지 못했다. 바꾼 것은 없다"
       after="$(cp "$shared/config" "$trial" && git -C "$1" config -f "$trial" core.hooksPath .githooks && git -C "$1" config -f "$trial" --includes --show-origin core.hooksPath)"
       code=$?
       rm -f "$trial"
@@ -211,7 +216,7 @@ switch_on() {
 # 옛 파일을 둘 폴더 $old 를 처음 한 번 만든다. worktree 들이 함께 쓰는 자리라 할 때마다 새로 만들어 서로 덮어쓰지 않게 한다.
 set_aside() {
   [ -z "$old" ] || return 0
-  old="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd)/bcode-old-hooks" &&
+  old="$(git_dir "$top" --git-common-dir)" && old="$old/bcode-old-hooks" &&
     mkdir -p "$old" && old="$(mktemp -d "$old/XXXXXX")" || die "옛 파일을 옮겨 둘 폴더를 만들지 못했다. 쓰던 훅은 그대로다"
 }
 
@@ -285,6 +290,29 @@ put_back() {
   [ -z "$locked" ] || rm -f "$index.lock"
 }
 
+# 지금 브랜치와 커밋. 브랜치 없이 꺼낸 커밋이거나 아직 커밋이 없으면 1 로 끝나 한쪽만 나온다. 그보다 큰 값은 묻지 못한 것이다.
+checked_out() {
+  git -C "$top" symbolic-ref -q HEAD
+  [ $? -le 1 ] || return 1
+  git -C "$top" rev-parse -q --verify HEAD
+  [ $? -le 1 ]
+}
+
+# git 이 쓰는 잠금을 쥔다. 설치하는 사이 git add, 브랜치 바꾸기, 다른 설치가 섞이지 않는다.
+# 레포를 보기 전에 부른다. 먼저 보면 그 사이 브랜치가 바뀌어, 거기 있는 훅을 묻지 않고 바꾼다.
+lock() {
+  [ -z "${GIT_INDEX_FILE:-}" ] || die "GIT_INDEX_FILE 이 설정돼 있다. 풀고 다시 한다. 바꾼 것은 없다"
+  index="$(git_dir "$top" --git-dir)" || die "git 폴더를 찾지 못했다. 바꾼 것은 없다"
+  index="$index/index"
+  # git 은 링크가 가리키는 파일을 잠근다. 여기서 쥐는 잠금과 달라 서로 막지 못한다.
+  [ ! -L "$index" ] || die "$index 가 링크다. 진짜 파일로 바꾸고 다시 한다. 바꾼 것은 없다"
+  (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
+  new="" swapping="" added="" locked=1
+  trap put_back EXIT
+  trap 'exit 1' HUP INT TERM
+  started="$(checked_out)" || die "지금 브랜치를 알 수 없다. 바꾼 것은 없다"
+}
+
 setup() {
   mode="$1"
   shift
@@ -306,6 +334,7 @@ setup() {
     shift 2
   done
   top="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || die "$repo 는 git 레포가 아니다. git init 을 먼저 한다"
+  [ "$mode" = on ] || lock
   other="$(other_hooks "$top")"
   if [ -n "$other" ] && [ "$replace" = 0 ]; then
     die "이 레포는 이미 다른 훅을 쓴다($other). 그 훅이 하던 일을 --lint, --test, --build 로 옮기고 --replace 를 붙인다. 옛 훅은 지우지 않고 끄기만 한다"
@@ -331,14 +360,6 @@ setup() {
     *) die ".gitignore 가 훅을 무시하는지 확인하지 못했다. 바꾼 것은 없다" ;;
   esac
   list="$(secret_names)" && [ -n "$list" ] || die "비밀 파일의 이름 목록을 만들지 못했다. 바꾼 것은 없다"
-  # 둘이 함께 설치하면 한쪽이 되돌리면서 다른 쪽이 만든 훅을 지운다.
-  [ -z "${GIT_INDEX_FILE:-}" ] || die "GIT_INDEX_FILE 이 설정돼 있다. 풀고 다시 한다. 바꾼 것은 없다"
-  # git 이 쓰는 잠금을 함께 써서, 설치하는 사이 git add 와도 섞이지 않게 한다.
-  index="$(cd "$top" && cd "$(git rev-parse --git-dir)" && pwd)/index"
-  (set -C && : >"$index.lock") 2>/dev/null || die "git 이나 다른 설치가 이 레포를 고치고 있다. 끝나면 다시 한다. 도는 것이 없으면 $index.lock 을 지운다. 바꾼 것은 없다"
-  new="" swapping="" added="" locked=1
-  trap put_back EXIT
-  trap 'exit 1' HUP INT TERM
   can_switch_on "$top"
   same_letters
   turned_off "$top"
@@ -389,6 +410,8 @@ setup() {
   # git add 는 사본에 하고 마지막에 바꿔 넣는다. 그 전에 멈추면 git add 해 둔 것이 그대로다.
   [ ! -f "$index" ] || cp -p "$index" "$new/index" || die "git 인덱스를 읽지 못했다. 바꾼 것은 없다"
   changing="$moved $made run.sh pre-commit pre-push pre-merge-commit"
+  # 인덱스를 따로 쓰는 git(GIT_INDEX_FILE)은 이 잠금에 막히지 않는다. 그 사이 브랜치가 바뀌었으면 앞에서 본 것이 맞지 않는다.
+  now="$(checked_out)" && [ "$now" = "$started" ] || die "설치하는 사이 브랜치나 커밋이 바뀌었거나, 그대로인지 확인하지 못했다. 다시 한다. 바꾼 것은 없다"
   swapping=1
   if [ -n "$moved" ]; then
     (cd "$top/.githooks" && rm -rf $moved) || die "옛 파일을 치우지 못했다. 사본은 $old 에 있다"

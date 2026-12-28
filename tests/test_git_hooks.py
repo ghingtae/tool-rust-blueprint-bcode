@@ -446,6 +446,77 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, self.commit().returncode)
         self.assertEqual([], list(hooks.glob(".new*")))
 
+    def install_while_switching(self, when, before="", instead='exec REAL "$@"', switch="REAL"):
+        """설치가 git -C <레포> <when> 을 부를 때마다, 먼저 팀의 훅이 있는 브랜치로 바꾸려 한다. (설치, 지금 브랜치, 훅의 내용)"""
+        self.setUp()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        self.git("switch", "-q", "-c", "team")
+        hook = self.repo / ".githooks/pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("echo TEAM\n")
+        self.git("add", ".githooks")
+        self.git("commit", "-q", "-m", "팀의 훅")
+        self.git("switch", "-q", "main")
+        if before:
+            self.assertEqual(0, self.run_in("sh", "-c", before).returncode)
+        tried = self.home / "tried"
+        path = self.stand_in("git", f"""case "${{3-}} ${{4-}} " in "{when} "*)
+          : >"{tried}"; {switch} -C "{self.repo}" switch -q team 2>/dev/null; {instead} ;; esac
+          exec REAL "$@"
+        """)
+        r = self.script("install", str(self.repo), "--lint", "true", "--test", "true", "--build", "true", **path)
+        self.assertTrue(tried.exists(), "브랜치를 바꿔 보지 못했다")
+        self.assertEqual([], [p.name for p in (self.repo / ".git").glob("*.lock")])
+        return r, self.git("branch", "--show-current").stdout.strip(), hook.read_text() if hook.exists() else ""
+
+    def test_hooks_of_a_branch_switched_to_meanwhile_are_not_replaced(self):
+        # 잠그기 전에 바뀌면 그 브랜치의 훅을 보고 멈춘다. 잠근 뒤에는 바꿀 수 없다.
+        with self.subTest("잠그기 전"):
+            r, branch, hook = self.install_while_switching("rev-parse --git-dir")
+            self.assertEqual((1, "team", "echo TEAM\n"), (r.returncode, branch, hook), r.stderr)
+        for when in ("config", "check-ignore", "ls-files"):
+            with self.subTest(when):
+                r, branch, hook = self.install_while_switching(when)
+                self.assertEqual((0, "main"), (r.returncode, branch), r.stderr)
+                self.assertIn("run.sh", hook)
+
+    def test_installing_stops_when_the_branch_changed_past_the_lock(self):
+        # 인덱스를 따로 쓰는 git 은 .git/index.lock 에 막히지 않는다.
+        r, branch, hook = self.install_while_switching("check-ignore", "cp .git/index .git/other", switch="GIT_INDEX_FILE=.git/other REAL")
+        self.assertEqual((1, "team", "echo TEAM\n"), (r.returncode, branch, hook), r.stderr)
+        self.assertEqual(["pre-commit"], [p.name for p in (self.repo / ".githooks").iterdir()])
+        self.assertEqual("", self.git("config", "core.hooksPath").stdout)
+
+    def test_installing_stops_when_the_branch_cannot_be_read(self):
+        for when in ("symbolic-ref -q", "rev-parse -q"):
+            with self.subTest(when):
+                self.setUp()
+                path = self.stand_in("git", f'[ "${{3-}} ${{4-}}" != "{when}" ] || exit 128\nexec REAL "$@"\n')
+                r = self.script("install", str(self.repo), **path)
+                self.assertEqual(1, r.returncode, r.stdout)
+                self.assertFalse((self.repo / ".githooks").exists())
+                self.assertFalse((self.repo / ".git/index.lock").exists())
+
+    def test_a_stop_signal_right_after_locking_leaves_no_lock(self):
+        path = self.stand_in("git", '[ "${3-}" != symbolic-ref ] || kill -TERM $PPID\nexec REAL "$@"\n')
+        # 셸이 $( ) 를 따로 떼어 돌리면 $PPID 는 그 안쪽이다. 어느 쪽이 멈춰도 잠금은 남지 않아야 한다.
+        self.assertNotEqual(0, self.script("install", str(self.repo), **path).returncode)
+        self.assertFalse((self.repo / ".git/index.lock").exists())
+        self.install()
+
+    def test_installing_stops_when_it_cannot_take_the_lock_git_uses(self):
+        for name, args in {
+            "git 폴더를 모른다": ("rev-parse --git-dir", "", "exit 128"),
+            "인덱스가 링크다": ("rev-parse --git-dir", "mv .git/index .git/data && ln -s data .git/index"),
+        }.items():
+            with self.subTest(name):
+                r, _, hook = self.install_while_switching(*args)
+                self.assertEqual(1, r.returncode, r.stdout)
+                self.assertIn("바꾼 것은 없다", r.stderr)
+                self.assertIn(hook, ("", "echo TEAM\n"))
+                self.assertFalse((self.repo / "index.lock").exists())
+
     def test_an_old_version_of_the_hooks_is_told(self):
         self.install()
         self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
