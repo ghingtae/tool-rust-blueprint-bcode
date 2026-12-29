@@ -126,7 +126,22 @@ class CoverageHook(unittest.TestCase):
         self.rule.unlink()
         r = self.git("commit", "-q", "--allow-empty", "-m", "x")
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("git restore .githooks/coverage.toml", r.stderr)
+        self.assertIn("되살린다", r.stderr)
+        self.measured(rule=(1, 10))
+        self.git("add", "-A")
+        r = self.git("commit", "-q", "-m", "x", "--", "src", "report.info")
+        self.assertNotEqual(0, r.returncode, "지운 것이 이 커밋에는 들지 않는다")
+        r = self.git("commit", "-q", "-m", "x")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_rule_changed_while_the_tests_run_is_not_used(self):
+        self.install(test='cp report.info "$BCODE_COVERAGE/" 2>/dev/null; if [ -e lower ]; then echo "minimum = 0" > .githooks/coverage.toml; fi')
+        self.commit()
+        self.measured(rule=(1, 10))
+        self.write("lower", "")
+        r = self.commit()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("커밋에 넣지 않았다", r.stderr)
 
     def test_a_rule_lowered_only_in_the_folder_is_not_used(self):
         self.install()
@@ -170,8 +185,8 @@ class CoverageHook(unittest.TestCase):
         self.assertFalse(self.rule.exists())
         self.assertIn("보고서를 만들게", told)
         commands = self.repo / ".githooks/commands.sh"
-        commands.write_text(commands.read_text().replace("run_tests() {", 'run_tests() {\n  # TODO "$BCODE_COVERAGE"').replace("build() {", 'build() {\n  echo "$BCODE_COVERAGE"'))
-        self.assertEqual(2, commands.read_text().count("BCODE_COVERAGE"))
+        commands.write_text(commands.read_text().replace("run_tests() {", 'run_tests() {\n  # TODO "$BCODE_COVERAGE"\n  true # "$BCODE_COVERAGE"').replace("build() {", 'build() {\n  echo "$BCODE_COVERAGE"'))
+        self.assertEqual(3, commands.read_text().count("BCODE_COVERAGE"))
         self.run_in("sh", str(SCRIPT), "install", str(self.repo))
         self.assertFalse(self.rule.exists(), "설명과 빌드 명령에만 적혀 있다")
         self.write(self.PATHS["rule"], "x = 1\n")

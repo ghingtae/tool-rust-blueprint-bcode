@@ -50,6 +50,8 @@ struct Source {
     file: DiskFile,
     /// 설정 폴더 기준 경로.
     path: String,
+    /// 이 파일이 든 소스 폴더(`[[root]]`). 설정 폴더 기준이다.
+    root: String,
     lang: Lang,
     group: Option<Group>,
     /// 비율에 넣는가. 넣지 않는 파일도 보고서의 경로를 맞출 때는 본다. 빼 두면 그 파일의 비율을 이름이 같은 다른 파일의 것으로 안다.
@@ -134,6 +136,8 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
                 continue;
             };
             let path = workspace.config_dir.report_path(file.as_path()).as_str().to_owned();
+            let above = path.len().saturating_sub(segments.joined().len());
+            let root = path.get(..above).unwrap_or("").trim_end_matches('/').to_owned();
             let lang = kind.lang(&decl.lang);
             let counted = counts(kind, lang, &segments.joined())
                 && !declared.generated.iter().any(|pattern| pattern.matches(&path))
@@ -142,6 +146,7 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             found.push(Source {
                 file,
                 path,
+                root,
                 lang,
                 group,
                 counted,
@@ -171,7 +176,8 @@ fn add<'s>(
     for Reported { at, hits } in reported {
         match at {
             ReportedAt::Package { package, name } => {
-                packaged.insert((package, nfc(&name)), hits);
+                let before: &mut Hits = packaged.entry((package, nfc(&name))).or_default();
+                *before = std::mem::take(before).merge(hits);
             }
             ReportedAt::Path(path) => {
                 let shown = path.replace('\\', "/");
@@ -206,6 +212,7 @@ fn add<'s>(
 }
 
 /// 상대 경로는 도구를 돌린 폴더 기준인데, 보고서에는 그 폴더가 없다. 한 보고서의 폴더는 하나이므로, 적힌 파일이 가장 많이 있는 곳을 고른다.
+/// 도구는 소스 폴더나 그 위에서 돌린다. 소스 폴더의 안쪽이 맞으면 다른 곳의 같은 이름이다.
 /// 파일마다 이름이 맞는 곳을 찾으면 `run.py` 의 비율을 `src/ordering/domain/run.py` 의 것으로 안다.
 fn folder_of<'s>(
     shown: &[&str],
@@ -213,7 +220,10 @@ fn folder_of<'s>(
     sources: &'s [Source],
     known: &BTreeMap<String, &str>,
 ) -> Result<&'s str, CoverageError> {
-    let above = |source: &'s Source| shown.iter().filter_map(|shown| folder_above(&source.path, shown));
+    let above = |source: &'s Source| {
+        let folders = shown.iter().filter_map(|shown| folder_above(&source.path, shown));
+        folders.filter(|folder| folder.len() <= source.root.len())
+    };
     let mut folders: BTreeSet<&str> = sources.iter().flat_map(above).collect();
     folders.insert("");
     let mut best: (usize, Vec<&str>) = (0, Vec::new());
@@ -239,12 +249,16 @@ fn folder_of<'s>(
     }
 }
 
+/// `web` 에서 본 `../shared/a.ts` 는 `shared/a.ts` 다.
 fn inside(folder: &str, shown: &str) -> String {
-    if folder.is_empty() {
-        shown.to_owned()
-    } else {
-        format!("{}/{shown}", nfc(folder))
+    let folder = nfc(folder);
+    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in shown.split('/') {
+        if part != ".." || parts.pop().is_none() {
+            parts.push(part);
+        }
     }
+    parts.join("/")
 }
 
 fn by_package<'s>(

@@ -49,16 +49,14 @@ pub(crate) fn inline_tests(lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
             continue;
         };
         let closing = format!("{}}}", line.get(..line.len() - trimmed.len()).unwrap_or(""));
-        let ends = |item: &str| {
-            let said = item.split(" //").next().unwrap_or(item);
-            [item, said].iter().any(|item| item.trim_end().ends_with([';', '}']))
-        };
+        let said = |line: &str| line.split(" //").next().unwrap_or(line).trim_end().to_owned();
+        let ends = |item: &str| [item.trim_end(), &said(item)].iter().any(|item| item.ends_with([';', '}']));
         let mut end = start;
         if !ends(same_line) {
             let mut opened = same_line.trim_end().ends_with('{');
             for (number, line) in lines.by_ref() {
                 end = number;
-                if line.trim_end() == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
+                if said(line) == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
                     break;
                 }
                 opened |= line.trim_end().ends_with('{');
@@ -85,7 +83,7 @@ fn python_runs(text: &str) -> bool {
     // r"""...""" 도 설명 글이다.
     let whole = kept.trim_start();
     let start = whole.trim_start_matches(['r', 'R', 'u', 'U']);
-    let described = ["\"\"\"", "'''"]
+    let described = ["\"\"\"", "'''", "\"", "'"]
         .iter()
         .find_map(|quote| start.strip_prefix(quote)?.split_once(quote));
     !described.map_or(whole, |(_, rest)| rest).trim().is_empty()
@@ -242,7 +240,8 @@ fn opens_code(code: &str, lang: Lang) -> bool {
 /// Swift 의 `let a = load()`. 인스턴스를 만들 때 불려 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
 fn is_called_property(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
-    line.starts_with([' ', '\t'])
+    let in_a_type = line.starts_with([' ', '\t']) || line.contains('{');
+    in_a_type
         && !line.contains("@Entry")
         && !words.contains(&"static")
         && (words.contains(&"let") || words.contains(&"var"))
@@ -326,6 +325,7 @@ mod tests {
             ),
             (Lang::Python, "\"\"\"설명\"\"\"\n# 설명\n"),
             (Lang::Python, "r\"\"\"설명\"\"\"\n"),
+            (Lang::Python, "\"설명\"\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
         ];
@@ -342,6 +342,7 @@ mod tests {
             (Lang::Swift, "class A {\n  class func f() {}\n}\n"),
             (Lang::Swift, "public let makeID: () -> Int = { return Int.random(in: 1...100) }\n"),
             (Lang::Swift, "struct S {\n  let a = load()\n}\n"),
+            (Lang::Swift, "struct S { let a = Int.random(in: 1...9) }\n"),
             (Lang::Rust, "impl A {\n    fn f(&self)\n    where\n        A: B,\n    {\n    }\n}\n"),
             (Lang::Rust, "static A: LazyLock<u8> = LazyLock::new(|| 1);\n"),
             (Lang::Rust, "pub static A: fn(i32) -> i32 = |x| x * 2;\n"),
@@ -366,6 +367,7 @@ mod tests {
             (Lang::TypeScript, "/* 닫지 않았다\nrun()\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "run()\n"),
+            (Lang::Python, "\"a\".join(load())\n"),
         ];
         for (lang, text) in with_code {
             assert!(runs(lang, "a", text), "{lang:?} {text}");
@@ -378,7 +380,7 @@ mod tests {
         let text = "fn a() {}\n#[cfg(test)]\nuse x;\nfn b() {}\nimpl A {\n    #[cfg(test)]\n    fn c() {\n        if x {\n        }\n    }\n    fn d() {}\n}\n#[cfg(test)]\n#[allow(x)]\nmod tests {\n    fn e() {}\n}\nfn f() {}\n";
         assert_eq!(vec![2..=3, 6..=10, 13..=17], inline_tests(Lang::Rust, text));
         assert!(inline_tests(Lang::Swift, text).is_empty());
-        let text = "#[cfg(test)]\nmod tests; // 설명\nfn a() {\n}\n#[test]\nfn b() {\n}\n#[tokio::test(flavor = \"x\")]\nasync fn c() {\n}\nfn d() {}\n#[cfg(not(test))]\nfn e() {}\n";
+        let text = "#[cfg(test)]\nmod tests; // 설명\nfn a() {\n}\n#[test]\nfn b() {\n} // b\n#[tokio::test(flavor = \"x\")]\nasync fn c() {\n}\nfn d() {}\n#[cfg(not(test))]\nfn e() {}\n";
         assert_eq!(vec![1..=2, 5..=7, 8..=10], inline_tests(Lang::Rust, text));
     }
 

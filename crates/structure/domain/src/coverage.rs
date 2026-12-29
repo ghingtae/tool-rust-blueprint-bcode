@@ -326,7 +326,8 @@ fn is_test_file(lang: Lang, path: &str) -> bool {
         Lang::Python => name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" || in_dir(&["tests"]),
         // `[lib] path` 로 src/ 없이 두는 crate 도 있다. src/ 밖에서는 cargo 가 정한 자리만 코드가 아니다.
         Lang::Rust => {
-            name == "tests.rs" || (!in_dir(&["src"]) && (name == "build.rs" || in_dir(&["tests", "benches", "examples", "build"])))
+            let beside = !in_dir(&["src"]) && (name == "build.rs" || in_dir(&["benches", "examples", "build"]));
+            name == "tests.rs" || in_dir(&["tests"]) || beside
         }
         Lang::Java | Lang::Kotlin | Lang::Swift => false,
     }
@@ -437,6 +438,8 @@ mod tests {
         for (path, test) in [
             ("ordering/domain/src/order.rs", false),
             ("ordering/domain/src/order/tests.rs", true),
+            ("ordering/domain/src/tests/mod.rs", true),
+            ("ordering/domain/src/build/plan.rs", false),
             ("ordering/domain/tests/order.rs", true),
             ("app/build.rs", true),
             ("app/build/watch.rs", true),

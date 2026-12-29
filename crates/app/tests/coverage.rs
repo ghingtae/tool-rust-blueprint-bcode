@@ -149,8 +149,45 @@ fn a_file_outside_the_sources_is_not_taken_for_one_of_them() -> Check {
     service.write("r.info", &lcov(&[("run.py", 2, 0), (inside, 0, 2)]))?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(1) && shown.contains("전체 0.0%"), "{shown}");
+    // 도구를 tests/ 에서 돌렸으면 어느 run.py 인지 이름만으로는 모른다.
+    fs::remove_file(service.path().join("run.py"))?;
+    service.write("tests/run.py", "a = 1\n")?;
     service.write("r.info", &lcov(&[("run.py", 2, 0)]))?;
     assert_eq!(Some(1), service.run(&["check", "r.info"])?.0);
+    Ok(())
+}
+
+/// 앱에서 돌린 테스트가 옆 폴더의 공용 코드도 지나간다.
+#[test]
+fn a_path_that_goes_up_is_followed() -> Check {
+    let service = Service::new(&[("web/src", "python"), ("shared/src", "python")])?;
+    for root in ["web", "shared"] {
+        service.write(&format!("{root}/src/ordering/domain/{root}.py"), "a = 1\n")?;
+    }
+    let (own, shared) = ("src/ordering/domain/web.py", "../shared/src/ordering/domain/shared.py");
+    service.write("r.info", &lcov(&[(own, 1, 0), (shared, 1, 1)]))?;
+    let (code, floor, shown) = service.run(&["floor", "r.info"])?;
+    assert!(code == Some(0) && floor.contains("total = 66.6"), "{floor} {shown}");
+    Ok(())
+}
+
+/// 모듈이나 테스트 묶음마다 같은 파일이 다시 나온다.
+#[test]
+fn a_file_named_twice_in_one_jacoco_report_adds_up() -> Check {
+    let service = Service::new(&[("src", "kotlin")])?;
+    service.write("src/ordering/domain/A.kt", "package ordering.domain\nfun a() = 1\nfun b() = 1\n")?;
+    let group = |lines: &str| {
+        format!(r#"<group name="g"><package name="ordering/domain"><sourcefile name="A.kt">{lines}</sourcefile></package></group>"#)
+    };
+    let (both, one) = (
+        group(r#"<line nr="2" ci="1"/><line nr="3" ci="0"/>"#),
+        group(r#"<line nr="2" ci="1"/>"#),
+    );
+    for groups in [format!("{both}{one}"), format!("{one}{both}")] {
+        service.write("j.xml", &format!("<report>{groups}</report>"))?;
+        let (_, floor, shown) = service.run(&["floor", "j.xml"])?;
+        assert!(floor.contains("total = 50.0"), "{floor} {shown}");
+    }
     Ok(())
 }
 

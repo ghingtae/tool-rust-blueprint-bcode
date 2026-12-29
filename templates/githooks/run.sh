@@ -401,6 +401,25 @@ structure() {
 
 # 기준 파일이 있는 레포만 잰다. 테스트 명령은 보고서를 $BCODE_COVERAGE 폴더에 만든다. 비어 있는 새 폴더라 지난번의 보고서를 읽지 않는다.
 coverage_rule=.githooks/coverage.toml
+# 만들고 있는 커밋(푸시는 HEAD)에 든 파일 $1 의 내용 번호. 들어 있지 않으면 빈 글이다. git commit <파일> 과 -a 는 따로 만든 인덱스를 쓴다.
+committed() {
+  if [ "$stage" = pre-push ]; then
+    git rev-parse -q --verify "HEAD:./$1"
+  else
+    GIT_INDEX_FILE="${index:-$(git rev-parse --git-path index)}" git rev-parse -q --verify ":./$1"
+  fi
+}
+
+# 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다. git diff 는 무시하라고 적어 둔 변경을 말하지 않아 내용을 견준다.
+same_as_committed() {
+  for file in "$coverage_rule" archcheck.toml; do
+    saved="$(committed "$file")"
+    [ -n "$saved" ] && [ "$saved" != "$(git hash-object "$file")" ] || continue
+    echo "bcode: $file 를 고쳐 놓고 커밋에 넣지 않았다. git add $file 로 넣거나 git restore $file 로 되돌린다." >&2
+    failed "커버리지"
+  done
+}
+
 tests() {
   # 기준을 켜기 전에도 준다. 보고서를 만드는 명령부터 넣고 지금 비율을 재기 때문이다.
   BCODE_COVERAGE="$(mktemp -d)" || failed "커버리지"
@@ -409,26 +428,18 @@ tests() {
   trap 'exit 1' HUP INT TERM
   if [ ! -e "$coverage_rule" ]; then
     # 지우기만 해서 검사를 끄지 못하게 한다. 끄려면 지운 것을 커밋하는 사람이 이 줄을 본다.
-    if git ls-files --error-unmatch "$coverage_rule" >/dev/null 2>&1; then
-      echo "bcode: $coverage_rule 가 지워졌다. git restore $coverage_rule 로 되살린다." >&2
+    if [ -n "$(committed "$coverage_rule")" ]; then
+      echo "bcode: $coverage_rule 가 지워졌는데 커밋에는 남아 있다. git restore --staged --worktree $coverage_rule 로 되살린다." >&2
       failed "커버리지"
     fi
     step "테스트" run_tests
     return
   fi
-  # 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다. git diff 는 무시하라고 적어 둔 변경을 말하지 않아 내용을 견준다.
-  for file in "$coverage_rule" archcheck.toml; do
-    if [ "$stage" = pre-push ]; then
-      saved="$(git rev-parse -q --verify "HEAD:./$file")"
-    else
-      saved="$(GIT_INDEX_FILE="${index:-$(git rev-parse --git-path index)}" git rev-parse -q --verify ":./$file")"
-    fi
-    [ -n "$saved" ] && [ "$saved" != "$(git hash-object "$file")" ] || continue
-    echo "bcode: $file 를 고쳐 놓고 커밋에 넣지 않았다. git add $file 로 넣거나 git restore $file 로 되돌린다." >&2
-    failed "커버리지"
-  done
+  same_as_committed
   step "테스트" run_tests
   echo "bcode: 커버리지" >&2
+  # 테스트가 도는 동안 바뀌었을 수 있다.
+  same_as_committed
   if [ -z "$plugin" ]; then
     echo "bcode: 이 컴퓨터에 bcode 가 없어 테스트가 덮은 비율을 재지 못했다." >&2
     [ "$stage" = pre-push ] || return 0
