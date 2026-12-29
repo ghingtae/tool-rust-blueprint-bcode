@@ -49,6 +49,10 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         return r
 
+    def without_coverage(self):
+        """비율은 test_coverage_hook.py 가 본다. 새 레포에 저절로 켜진 것을 끈다."""
+        self.git("rm", "-qf", ".githooks/coverage.toml")
+
     def package(self, folder, **scripts):
         (folder / "package.json").write_text(json.dumps({"scripts": scripts}))
 
@@ -160,6 +164,7 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)
+        self.without_coverage()
         r = self.commit("src/ordering/domain/order.ts", "export const x = 1;\n")
         self.assertNotEqual(0, r.returncode)
         self.assertIn("structure.md 이 코드와 다르다", r.stderr)
@@ -1677,6 +1682,9 @@ class GitHooks(unittest.TestCase):
 
     def test_this_repo_runs_the_same_hooks_it_hands_out(self):
         for file in (HARNESS / "templates/githooks").iterdir():
+            # 이 레포는 이미 있던 코드라 지금 비율을 바닥으로 적는다.
+            if file.name == "coverage.toml":
+                continue
             self.assertEqual(file.read_bytes(), (HARNESS / ".githooks" / file.name).read_bytes(), file.name)
 
     def test_tests_that_use_git_do_not_touch_this_repo(self):
@@ -1687,6 +1695,7 @@ class GitHooks(unittest.TestCase):
 
     def test_an_empty_new_repo_can_commit_and_starts_checking_when_code_appears(self):
         self.install()
+        self.without_coverage()
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("src 에 코드가 아직 없어", r.stderr)
@@ -1855,6 +1864,7 @@ class GitHooks(unittest.TestCase):
 
     def test_a_computer_without_the_plugin_says_the_structure_was_not_checked(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
+        self.without_coverage()
         del self.env["BCODE_HOME"]
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)

@@ -1,6 +1,6 @@
 #!/bin/sh
 # bcode 가 만든 파일이다. 레포마다 다른 명령은 commands.sh 에 적는다.
-#   pre-commit: 비밀 파일 검사, 구조와 문서 검사, 린트, 테스트
+#   pre-commit: 비밀 파일 검사, 구조와 문서 검사, 린트, 테스트, 테스트가 덮은 비율
 #   pre-push:   위의 것과 빌드
 # 손으로 돌려 볼 때: sh .githooks/run.sh pre-push (올릴 커밋을 몰라 비밀 파일은 보지 않는다)
 #   take-out:   비밀 파일을 git 에서 뺀다. 막혔을 때 화면에 나온 명령이 부른다
@@ -374,20 +374,23 @@ step() {
   sh -e .githooks/run.sh step "$2" </dev/null >&2 || failed "$1"
 }
 
+# 이 컴퓨터에 설치된 bcode 의 폴더. 없으면 빈 글이다.
+plugin="${BCODE_HOME:-}"
+if [ -z "$plugin" ]; then
+  # 마켓플레이스가 여럿일 수 있어 경로가 아니라 버전으로 가장 높은 것을 고른다.
+  plugin="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/bcode/*/scripts/git_hooks.sh 2>/dev/null |
+    sed 's|.*/bcode/\([^/]*\)/scripts/git_hooks\.sh$|\1 &|' | sort -V | tail -n 1 | cut -d ' ' -f 2-)"
+  plugin="${plugin%/scripts/git_hooks.sh}"
+fi
+install_it="claude plugin marketplace add ghingtae/tool-rust-blueprint-bcode#stable 과 claude plugin install bcode@blueprint 로 설치한다."
+
 structure() {
   echo "bcode: 구조 검사" >&2
-  plugin="${BCODE_HOME:-}"
-  if [ -z "$plugin" ]; then
-    # 마켓플레이스가 여럿일 수 있어 경로가 아니라 버전으로 가장 높은 것을 고른다.
-    plugin="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/bcode/*/scripts/git_hooks.sh 2>/dev/null |
-      sed 's|.*/bcode/\([^/]*\)/scripts/git_hooks\.sh$|\1 &|' | sort -V | tail -n 1 | cut -d ' ' -f 2-)"
-    plugin="${plugin%/scripts/git_hooks.sh}"
-  fi
   if [ -z "$plugin" ]; then
     echo "bcode: 이 컴퓨터에 bcode 0.2.9 이상이 없어 구조 검사를 하지 못했다." >&2
     # PR 에서 같은 검사를 하는 레포가 아니면 여기가 마지막이다.
     if [ "$stage" = pre-push ] && ! grep -qsE '^[^#]*/tool-rust-blueprint-bcode/\.github/workflows/arch\.yml@' .github/workflows/*; then
-      echo "claude plugin marketplace add ghingtae/tool-rust-blueprint-bcode#stable 과 claude plugin install bcode@blueprint 로 설치한다." >&2
+      echo "$install_it" >&2
       failed "구조 검사"
     fi
     return
@@ -396,8 +399,44 @@ structure() {
   BCODE_INDEX="$index" sh "$plugin/scripts/git_hooks.sh" structure </dev/null >&2 || failed "구조 검사"
 }
 
+# 기준 파일이 있는 레포만 잰다. 테스트 명령은 보고서를 $BCODE_COVERAGE 폴더에 만든다. 비어 있는 새 폴더라 지난번의 보고서를 읽지 않는다.
+coverage_rule=.githooks/coverage.toml
+tests() {
+  if [ ! -e "$coverage_rule" ]; then
+    # 지우기만 해서 검사를 끄지 못하게 한다. 끄려면 지운 것을 커밋하는 사람이 이 줄을 본다.
+    if git ls-files --error-unmatch "$coverage_rule" >/dev/null 2>&1; then
+      echo "bcode: $coverage_rule 가 지워졌다. git restore $coverage_rule 로 되살린다." >&2
+      failed "커버리지"
+    fi
+    step "테스트" run_tests
+    return
+  fi
+  BCODE_COVERAGE="$(mktemp -d)" || failed "커버리지"
+  export BCODE_COVERAGE
+  trap 'rm -rf "$BCODE_COVERAGE"' EXIT
+  trap 'exit 1' HUP INT TERM
+  step "테스트" run_tests
+  echo "bcode: 커버리지" >&2
+  if [ -z "$plugin" ]; then
+    echo "bcode: 이 컴퓨터에 bcode 가 없어 테스트가 덮은 비율을 재지 못했다." >&2
+    [ "$stage" = pre-push ] || return 0
+    echo "$install_it" >&2
+    failed "커버리지"
+  fi
+  # 보고서 폴더를 스스로 비우는 도구(Vitest)가 있어 하위 폴더를 하나씩 줄 수 있다. 맞는 것이 없으면 무늬가 그대로 남는다.
+  set --
+  for report in "$BCODE_COVERAGE"/*.info "$BCODE_COVERAGE"/*.json "$BCODE_COVERAGE"/*.xml "$BCODE_COVERAGE"/*/*.info "$BCODE_COVERAGE"/*/*.json "$BCODE_COVERAGE"/*/*.xml; do
+    [ ! -f "$report" ] || set -- "$@" "$report"
+  done
+  "$plugin/bin/bcode" coverage check --config archcheck.toml "$@" </dev/null >&2
+  code=$?
+  # 0.5.0 까지의 bcode 는 이 명령을 모른다.
+  [ "$code" != 2 ] || echo "bcode: 설치된 bcode 가 옛 버전이다. claude plugin update bcode@blueprint 로 올린다." >&2
+  [ "$code" = 0 ] || failed "커버리지"
+}
+
 structure
 step "린트" lint
-step "테스트" run_tests
+tests
 [ "$stage" = pre-push ] && step "빌드" build
 echo "bcode: 모두 통과했다." >&2

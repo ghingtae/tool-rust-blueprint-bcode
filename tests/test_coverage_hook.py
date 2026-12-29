@@ -1,0 +1,194 @@
+"""테스트가 덮은 비율이 모자라면 커밋이 멈추는지 실제 git 으로 확인한다."""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HARNESS = Path(__file__).resolve().parents[1]
+SCRIPT = HARNESS / "scripts" / "git_hooks.sh"
+
+
+class CoverageHook(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHEAD_", "BCODE_")) and k != "CLAUDE_CONFIG_DIR"}
+        self.env |= {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "BCODE_HOME": str(HARNESS)}
+        self.env |= {f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        self.repo = self.home / "내 레포"
+        (self.repo / "src").mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        self.write("archcheck.toml", 'contexts = ["ordering"]\n[[root]]\npath = "src"\nlang = "python"\n')
+        self.write("src/.gitkeep", "")
+        self.rule = self.repo / ".githooks/coverage.toml"
+
+    def run_in(self, *args, **env):
+        return subprocess.run(args, cwd=self.repo, env=self.env | env, capture_output=True, text=True)
+
+    def git(self, *args, **env):
+        return self.run_in("git", *args, **env)
+
+    def write(self, name, text):
+        (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / name).write_text(text)
+
+    def install(self, test='cp report.info "$BCODE_COVERAGE/" 2>/dev/null || true'):
+        r = self.run_in("sh", str(SCRIPT), "install", str(self.repo), "--lint", "true", "--test", test, "--build", "true")
+        self.assertEqual(0, r.returncode, r.stderr)
+        return r.stdout
+
+    def measured(self, **files):
+        """파일마다 (덮은 줄, 모든 줄). 진짜 도구처럼 LCOV 를 만든다."""
+        text = ""
+        for name, (covered, total) in files.items():
+            path = self.PATHS[name]
+            self.write(path, "def f():\n    return 1\n")
+            text += f"SF:{path}\n" + "".join(f"DA:{n},{int(n <= covered)}\n" for n in range(1, total + 1)) + "end_of_record\n"
+        self.write("report.info", text)
+
+    PATHS = {
+        "rule": "src/ordering/domain/rule.py",
+        "screen": "src/ordering/adapter/inbound/screen.py",
+        "other": "src/ordering/adapter/inbound/other.py",
+    }
+
+    def commit(self, **env):
+        self.git("add", "-A")
+        return self.git("commit", "-q", "--allow-empty", "-m", "x", **env)
+
+    def test_a_new_repo_keeps_the_minimum_from_the_first_code(self):
+        self.install()
+        self.assertTrue(self.rule.exists())
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.measured(rule=(95, 96), screen=(1, 9))
+        r = self.commit()
+        self.assertNotEqual(0, r.returncode, "안쪽이 잘 덮여도 화면이 비면 멈춘다")
+        self.assertIn("'커버리지' 에서 멈췄다", r.stderr)
+        self.assertRegex(r.stderr, r"모자람 화면과 API\(adapter/inbound\) 11\.1% \(기준 80\.0%\)")
+        self.assertRegex(r.stderr, r"통과 전체 91\.4%")
+        self.assertIn("screen.py 11.1% (8줄이 비었다)", r.stderr)
+        self.assertNotIn("rule.py", r.stderr)
+        self.measured(rule=(95, 96), screen=(8, 10))
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_an_old_repo_starts_where_it_is_and_does_not_go_down(self):
+        self.measured(rule=(9, 10), screen=(3, 10), other=(0, 10))
+        told = self.install()
+        self.assertFalse(self.rule.exists(), "이미 있는 코드를 바로 막지 않는다")
+        self.assertIn("references/coverage.md", told)
+        self.assertEqual(0, self.commit().returncode)
+        r = self.run_in(str(HARNESS / "bin/bcode"), "coverage", "floor", "report.info")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("inbound = 15.0", r.stdout)
+        self.assertNotIn("domain", r.stdout.split("[floor]")[1])
+        self.rule.write_text(r.stdout)
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.measured(rule=(9, 10), screen=(2, 10), other=(0, 10))
+        r = self.commit()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("10.0% (기준 15.0%)", r.stderr)
+        self.measured(rule=(9, 10), screen=(9, 10), other=(0, 10))
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("[floor] 를 올리면", r.stderr)
+
+    def test_what_was_not_measured_does_not_pass(self):
+        self.install()
+        self.commit()
+        self.measured(rule=(10, 10))
+        whole = (self.repo / "report.info").read_text()
+        self.write(self.PATHS["screen"], "def f():\n    return 1\n")
+        for name, text, why in (
+            ("부르지 않은 파일을 도구가 뺐다", whole, "adapter/inbound/screen.py"),
+            ("보고서가 없다", None, "보고서를 만들지 않았다"),
+            ("중간에서 끊겼다", whole[: len(whole) // 2], "끊겼다"),
+            ("다른 파일이다", "<html></html>", "읽을 수 없다"),
+        ):
+            with self.subTest(name):
+                (self.repo / "report.info").unlink(missing_ok=True)
+                if text is not None:
+                    self.write("report.info", text)
+                r = self.commit()
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("재지 못했다", r.stderr)
+                self.assertIn(why, r.stderr)
+
+    def test_the_rule_cannot_be_dropped_by_deleting_the_file(self):
+        self.install()
+        self.commit()
+        self.rule.unlink()
+        r = self.git("commit", "-q", "--allow-empty", "-m", "x")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("git restore .githooks/coverage.toml", r.stderr)
+
+    def test_a_wrong_rule_stops_and_says_why(self):
+        self.install()
+        self.measured(rule=(10, 10))
+        for text, why in (("minimun = 80\n", "minimun"), ("minimum = \n", "coverage.toml"), ("[floor]\nscreen = 1\n", "screen")):
+            with self.subTest(text):
+                self.rule.write_text(text)
+                r = self.commit()
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(why, r.stderr)
+
+    def test_a_computer_without_the_command_does_not_pass(self):
+        self.install()
+        self.measured(rule=(10, 10))
+        old = self.home / "old"
+        (old / "bin").mkdir(parents=True)
+        (old / "scripts").mkdir()
+        (old / "scripts/git_hooks.sh").write_text("exit 0\n")
+        (old / "bin/bcode").write_text("#!/bin/sh\nexit 2\n")
+        (old / "bin/bcode").chmod(0o755)
+        r = self.commit(BCODE_HOME=str(old))
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("옛 버전", r.stderr)
+        r = self.commit(BCODE_HOME="")
+        self.assertEqual(0, r.returncode, "bcode 가 없는 사람도 커밋은 한다")
+        self.assertIn("재지 못했다", r.stderr)
+        r = self.run_in("sh", ".githooks/run.sh", "pre-push", BCODE_HOME="")
+        self.assertNotEqual(0, r.returncode, "올리기 전에는 멈춘다")
+
+    def test_generated_and_excluded_files_and_tests_are_not_counted(self):
+        self.install()
+        self.write("archcheck.toml", 'contexts = ["ordering"]\ngenerated = ["**/gen.py"]\n[[root]]\npath = "src"\nlang = "python"\n')
+        self.rule.write_text('exclude = ["**/other.py"]\n')
+        self.measured(rule=(10, 10), other=(0, 10))
+        for name in ("gen.py", "test_rule.py"):
+            self.write(f"src/ordering/domain/{name}", "x = 1\n")
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("통과 전체 100.0%", r.stderr)
+
+    def test_a_session_is_told_once_when_coverage_is_off(self):
+        self.write(self.PATHS["rule"], "x = 1\n")
+        self.install()
+        told = lambda: self.run_in("sh", str(SCRIPT), "notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout
+        self.assertIn("얼마나 덮는지 보지 않는다", told())
+        self.rule.write_text("minimum = 80\n")
+        self.assertEqual("", told())
+
+    def test_changing_the_rule_asks_a_person(self):
+        self.install()
+        event = lambda tool, **given: json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": given, "cwd": str(self.repo)})
+        guard = lambda event: subprocess.run(
+            [str(HARNESS / "bin/bcode"), "hook", "guard"], input=event, cwd=self.repo, env=self.env | {"CLAUDE_PROJECT_DIR": str(self.repo)}, capture_output=True, text=True
+        ).stdout
+        for asked in (
+            event("Write", file_path=str(self.rule), content="minimum = 1\n"),
+            event("Bash", command="bcode coverage floor report.info > .githooks/coverage.toml"),
+            event("Bash", command="git rm .githooks/coverage.toml"),
+        ):
+            self.assertIn('"ask"', guard(asked), asked)
+        self.assertEqual("", guard(event("Bash", command="cat .githooks/coverage.toml")))
+
+
+if __name__ == "__main__":
+    unittest.main()

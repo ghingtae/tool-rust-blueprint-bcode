@@ -4,7 +4,7 @@
 //! 디스크를 만져야만 만들어지므로 가짜로 바꿀 수 없고, 그 절차는 여러 컨텍스트가 그대로 함께 쓴다.
 
 use core_platform::{DiskDir, DiskFile, RawPath};
-use structure_domain::{RawConfig, RawImport, SourceFacts, SourceKind, Unparseable};
+use structure_domain::{Lines, RawConfig, RawCoverageRule, RawImport, SourceFacts, SourceKind, Unparseable};
 
 /// archcheck.toml 의 글을 타입만 맞춘 값으로 읽는다. 뜻의 검증은 domain 이 한다.
 pub trait ConfigPort {
@@ -54,4 +54,20 @@ pub trait ChangedFilesPort {
 pub enum Changed {
     Files(Vec<RawPath>),
     Unknown,
+}
+
+/// 커버리지의 기준 파일과, 언어마다 다른 도구가 낸 보고서를 읽는다.
+pub trait CoveragePort {
+    /// 실패하면 무엇이 틀렸는지 적은 문장을 돌려준다.
+    fn rule(&self, text: &str) -> Result<RawCoverageRule, String>;
+    /// 보고서에 적힌 파일마다의 줄 수. 모르는 모양이면 실패한다.
+    fn report(&self, text: &str) -> Result<Vec<Reported>, String>;
+}
+
+/// 보고서가 말한 파일 하나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    /// 도구가 적은 그대로다. 절대 경로일 수도, 어떤 폴더 기준일 수도 있다.
+    pub path: String,
+    pub lines: Lines,
 }

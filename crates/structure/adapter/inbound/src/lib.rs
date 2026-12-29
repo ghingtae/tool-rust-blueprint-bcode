@@ -1,5 +1,6 @@
 //! structure 의 adapter/inbound. 바깥이 먼저 부르는 쪽이다. 명령줄의 글자를 유스케이스 입력으로 옮기고, 결과를 stdout, stderr, 종료 코드로 옮긴다.
 
+mod coverage;
 mod format;
 mod hook;
 
@@ -13,6 +14,7 @@ use structure_application::{CheckError, CheckRequest, Checker};
 
 use format::Format;
 
+pub use coverage::coverage;
 pub use hook::{Hook, HookPorts, QUIET, REPORTED, hook};
 
 /// `bcode check` 의 종료 코드.

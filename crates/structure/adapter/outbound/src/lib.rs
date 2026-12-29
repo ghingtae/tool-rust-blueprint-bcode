@@ -3,6 +3,7 @@
 
 mod cargo;
 mod config;
+mod coverage;
 mod git;
 mod java;
 mod line_based;
@@ -14,8 +15,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use core_platform::{DiskDir, DiskFile};
-use structure_application::port::{Changed, ChangedFilesPort, ConfigPort, ManifestPort, ScriptPort, ScriptToolError, SyntaxPort};
-use structure_domain::{RawConfig, RawImport, SourceFacts, SourceKind, Unparseable};
+use structure_application::port::{
+    Changed, ChangedFilesPort, ConfigPort, CoveragePort, ManifestPort, Reported, ScriptPort, ScriptToolError, SyntaxPort,
+};
+use structure_domain::{RawConfig, RawCoverageRule, RawImport, SourceFacts, SourceKind, Unparseable};
 
 /// archcheck.toml 을 `toml` crate 로 읽는다.
 pub struct TomlConfig;
@@ -23,6 +26,19 @@ pub struct TomlConfig;
 impl ConfigPort for TomlConfig {
     fn parse(&self, text: &str) -> Result<RawConfig, String> {
         config::parse(text)
+    }
+}
+
+/// 커버리지의 기준 파일과 도구의 보고서를 읽는다.
+pub struct CoverageReports;
+
+impl CoveragePort for CoverageReports {
+    fn rule(&self, text: &str) -> Result<RawCoverageRule, String> {
+        coverage::rule(text)
+    }
+
+    fn report(&self, text: &str) -> Result<Vec<Reported>, String> {
+        coverage::report(text)
     }
 }
 

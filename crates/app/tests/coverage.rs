@@ -1,0 +1,166 @@
+//! `bcode coverage` 를 실행 파일로 돌려 종료 코드와 출력을 확인한다. git 훅에서의 동작은 tests/test_coverage_hook.py 가 본다.
+
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+type Check = Result<(), Box<dyn Error>>;
+
+struct Service(tempfile::TempDir);
+
+impl Service {
+    fn new(roots: &[(&str, &str)]) -> Result<Self, Box<dyn Error>> {
+        let service = Self(tempfile::tempdir()?);
+        let mut config = "contexts = [\"ordering\"]\n".to_owned();
+        for (path, lang) in roots {
+            config.push_str(&format!("[[root]]\npath = \"{path}\"\nlang = \"{lang}\"\n"));
+            fs::create_dir_all(service.path().join(path))?;
+        }
+        service.write("archcheck.toml", &config)?;
+        Ok(service)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn write(&self, name: &str, text: &str) -> Check {
+        let file = self.path().join(name);
+        fs::create_dir_all(file.parent().ok_or("폴더가 없다")?)?;
+        Ok(fs::write(file, text)?)
+    }
+
+    /// 종료 코드, stdout, stderr.
+    fn run(&self, args: &[&str]) -> Result<(Option<i32>, String, String), Box<dyn Error>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_bcode"))
+            .arg("coverage")
+            .args(args)
+            .current_dir(self.path())
+            .output()?;
+        Ok((
+            output.status.code(),
+            String::from_utf8(output.stdout)?,
+            String::from_utf8(output.stderr)?,
+        ))
+    }
+}
+
+/// `covered` 줄을 덮고 `missed` 줄을 비운 LCOV.
+fn lcov(files: &[(&str, usize, usize)]) -> String {
+    let file = |(path, covered, missed): &(&str, usize, usize)| {
+        let lines: String = (1..=covered + missed)
+            .map(|n| format!("DA:{n},{}\n", u8::from(n <= *covered)))
+            .collect();
+        format!("SF:{path}\n{lines}end_of_record\n")
+    };
+    files.iter().map(file).collect()
+}
+
+#[test]
+fn an_empty_screen_fails_even_when_the_whole_is_enough() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let (rule, screen) = ("src/ordering/domain/rule.ts", "src/ordering/adapter/inbound/Screen.tsx");
+    service.write(rule, "export const a = 1\n")?;
+    service.write(screen, "export const b = 1\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    service.write("r.info", &lcov(&[(rule, 99, 1), (screen, 1, 4)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert_eq!(Some(1), code, "{shown}");
+    assert!(
+        shown.contains("통과 전체 95.2%") && shown.contains("모자람 화면과 API(adapter/inbound) 20.0% (기준 80.0%)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Screen.tsx 20.0% (4줄이 비었다)") && !shown.contains("rule.ts"),
+        "{shown}"
+    );
+
+    let (code, floor, _) = service.run(&["floor", "r.info"])?;
+    assert_eq!(Some(0), code);
+    assert!(floor.ends_with("[floor]\ninbound = 20.0\n"), "{floor}");
+    service.write(".githooks/coverage.toml", &floor)?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert_eq!(Some(0), code, "{shown}");
+    assert!(!shown.contains("올리면"), "{shown}");
+    service.write("r.info", &lcov(&[(rule, 99, 1), (screen, 2, 3)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(0) && shown.contains("[floor] 를 올리면"), "{shown}");
+    Ok(())
+}
+
+/// 앱과 서버, Gradle 의 모듈처럼 프로젝트가 여럿인 레포.
+#[test]
+fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {
+    let service = Service::new(&[("api/src", "python"), ("app/src/main/java/com/shop", "kotlin")])?;
+    let (rule, screen) = ("api/src/ordering/domain/a.py", "app/src/main/java/com/shop/ordering/domain/A.kt");
+    service.write(rule, "a = 1\n")?;
+    service.write(screen, "fun a() = 1\n")?;
+    let absolute = fs::canonicalize(service.path().join(rule))?;
+    let jacoco = r#"<report name="x"><package name="com/shop/ordering/domain"><sourcefile name="A.kt"><counter type="LINE" missed="5" covered="5"/></sourcefile></package></report>"#;
+    service.write("jvm.xml", jacoco)?;
+    for path in [
+        "src/ordering/domain/a.py",
+        "./src/ordering/domain/a.py",
+        &absolute.to_string_lossy(),
+    ] {
+        service.write("py.info", &lcov(&[(path, 5, 0), ("/somewhere/else/a.py", 0, 90)]))?;
+        let (code, floor, shown) = service.run(&["floor", "py.info", "jvm.xml"])?;
+        assert_eq!(Some(0), code, "{path} {shown}");
+        assert!(floor.contains("total = 66.6"), "{path} {floor}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_path_that_fits_two_files_is_not_guessed() -> Check {
+    let service = Service::new(&[("a/src", "python"), ("b/src", "python")])?;
+    for root in ["a", "b"] {
+        service.write(&format!("{root}/src/ordering/domain/x.py"), "a = 1\n")?;
+    }
+    service.write("r.info", &lcov(&[("src/ordering/domain/x.py", 5, 0)]))?;
+    let (code, _, shown) = service.run(&["floor", "r.info"])?;
+    assert!(
+        code == Some(1) && shown.contains("알 수 없다") && shown.contains("절대 경로"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn many_files_left_out_of_the_report_are_counted_for_the_reader() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    service.write("src/ordering/domain/seen.py", "a = 1\n")?;
+    for n in 0..12 {
+        service.write(&format!("src/ordering/domain/never{n}.py"), "a = 1\n")?;
+    }
+    service.write("r.info", &lcov(&[("src/ordering/domain/seen.py", 5, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(
+        code == Some(1) && shown.contains("never0.py") && shown.contains("그 밖에 2개"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_run_that_cannot_judge_never_passes() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    assert_eq!(Some(1), service.run(&["check"])?.0, "기준 파일이 없다");
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    let (code, _, shown) = service.run(&["check"])?;
+    assert!(code == Some(0) && shown.contains("아직 잴 코드가 없다"), "{shown}");
+    service.write("src/ordering/domain/a.py", "a = 1\n")?;
+    let (code, _, shown) = service.run(&["check"])?;
+    assert!(code == Some(1) && shown.contains("BCODE_COVERAGE"), "{shown}");
+    assert_eq!(Some(1), service.run(&["check", "없는파일.info"])?.0);
+    for wrong in [&[][..], &["show"], &["check", "--fast"], &["check", "--config"]] {
+        assert_eq!(Some(2), service.run(wrong)?.0, "{wrong:?}");
+    }
+    service.write("archcheck.toml", "contexts = [\n")?;
+    assert_eq!(Some(1), service.run(&["check"])?.0);
+    let nowhere = tempfile::tempdir()?;
+    let missing = nowhere.path().join("archcheck.toml");
+    assert_eq!(Some(1), service.run(&["check", "--config", &missing.to_string_lossy()])?.0);
+    Ok(())
+}

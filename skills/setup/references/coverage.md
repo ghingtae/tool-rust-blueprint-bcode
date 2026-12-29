@@ -1,0 +1,51 @@
+# 테스트가 덮은 비율(커버리지)
+
+`<bcode>` 는 `../SKILL.md` 에 적힌 플러그인 폴더다.
+
+`.githooks/coverage.toml` 이 있는 레포는 커밋하고 푸시할 때 테스트가 지나간 줄의 비율을 잰다. 전체와 계층(업무 규칙, 유스케이스, 화면과 API, 외부 연결, 조립, 공통)마다 80% 가 기준이다. 하나라도 낮으면 멈추고 지금 비율, 기준, 가장 많이 빈 파일을 보인다. 전체만 보면 잘 덮인 안쪽이 빈 화면을 가리기 때문이다.
+
+- 코드가 없는 새 레포는 `hooks.md` 의 `install` 이 이 파일을 만든다. 첫 코드부터 80% 를 지킨다.
+- 이미 코드가 있는 레포는 아래 "켜기"로 지금 비율에서 시작한다.
+
+## 켜기
+
+1. **테스트 명령이 보고서를 만들게 한다.** 훅이 비어 있는 폴더를 만들어 `$BCODE_COVERAGE` 로 알려 준다. 그 폴더나 바로 아래 폴더에 `.info`, `.json`, `.xml` 로 둔다. 테스트를 두 번 돌리지 않도록 원래 명령을 아래로 바꾼다. 처음 만드는 훅이면 `install` 의 `--test` 로 준다. 이미 있으면 `.githooks/commands.sh` 의 `run_tests` 를 고친다(사람이 승인한다).
+
+   | 도구 | 명령 |
+   |---|---|
+   | Rust | `cargo llvm-cov --workspace --lcov --output-path "$BCODE_COVERAGE/rust.info"` (`cargo install cargo-llvm-cov`). 문서 속 예제 테스트가 있으면 `cargo test --workspace --doc` 을 한 줄 더한다 |
+   | pytest | `python3 -m coverage run --source=. -m pytest` 다음 줄에 `python3 -m coverage lcov -o "$BCODE_COVERAGE/python.info"`. `pyproject.toml` 의 `[tool.coverage.report]` 에 `include_namespace_packages = true` 를 적는다 |
+   | Vitest | `npx --no vitest run --coverage --coverage.include='src/**' --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"` (`@vitest/coverage-v8`) |
+   | Jest | `npx --no jest --coverage --collectCoverageFrom='src/**/*.{ts,tsx,js,jsx}' --coverageReporters=lcovonly --coverageDirectory="$BCODE_COVERAGE/web"` |
+   | SwiftPM | `swift test --enable-code-coverage` 다음 줄에 `cp "$(swift test --show-codecov-path)" "$BCODE_COVERAGE/swift.json"` |
+   | Xcode | `xcodebuild test -scheme <스킴> -destination '<시뮬레이터>' -enableCodeCoverage YES -resultBundlePath "$BCODE_COVERAGE/app.xcresult"` 다음 줄에 `xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"` |
+   | Gradle | JaCoCo 플러그인에 `xml.required = true` 를 켜고 `./gradlew test jacocoTestReport` 다음 줄에 `cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"` |
+
+   화면을 누르는 테스트(XCUITest 등)가 있으면 같은 명령에 넣는다. 도구를 새로 설치하기 전에 사용자에게 묻는다.
+2. **지금 비율을 잰다.** 위 명령을 임시 폴더로 한 번 돌리고, 나온 보고서로 기준 파일의 글을 만든다.
+   ```bash
+   "<bcode>/bin/bcode" coverage floor <보고서>...
+   ```
+   80% 에 모자란 묶음만 `[floor]` 에 지금 비율로 적혀 나온다. 그 아래로 내려가면 멈춘다. 지금 비율을 사용자에게 보이고, 이 글을 `.githooks/coverage.toml` 로 저장한다. 보호 파일이라 사람에게 묻는다.
+   방금 새로 만든 코드(new, rebuild)면 `[floor]` 를 쓰지 않는다. 80% 를 채운다.
+3. **막히는 것을 본다.** `sh .githooks/run.sh pre-commit` 이 통과하는지 보고, 테스트 하나를 잠깐 빼서 멈추는지도 본 뒤 되돌린다.
+4. `.githooks/` 를 커밋한다.
+
+비율이 오르면 `[floor]` 를 올리라는 안내가 나온다. 사용자에게 알리고 올린다. 80 에 닿은 줄은 지운다.
+
+## 재지 못했다고 나올 때
+
+재지 못한 것은 통과가 아니다.
+
+- **보고서에 없는 파일이 있다**: 여러 도구가 테스트가 한 번도 부르지 않은 파일을 말없이 뺀다. 그대로 세면 비율이 실제보다 높게 나온다. 위 표의 `include`, `--source`, `collectCoverageFrom` 을 확인한다.
+- **보고서를 만들지 않았다**: 테스트 명령이 `$BCODE_COVERAGE` 에 쓰는지 본다.
+- **어느 파일인지 알 수 없다**: 프로젝트가 여럿인 레포에서 상대 경로가 겹친 것이다. 도구가 절대 경로를 적게 한다.
+- 이 컴퓨터에서 잴 수 없는 파일(다른 운영체제용 코드)이나 도구가 만든 코드는 `exclude` 에 적는다. 만든 코드는 `archcheck.toml` 의 `generated` 에 있으면 이미 빠진다. 사람이 승인한다.
+
+## 알아 둘 것
+
+- 비율은 테스트가 지나간 줄이다. 결과를 확인했는지는 모른다. 그것은 리뷰가 본다.
+- 테스트 파일과 타입만 있는 파일은 세지 않는다. 자리가 틀린 파일은 전체에만 센다.
+- 한 레포에 언어가 여럿이면 같은 계층끼리 더한다.
+- bcode 가 없는 컴퓨터에서는 재지 못한다. 커밋할 때는 알리기만 하고, 푸시할 때 멈춘다.
+- 재면 테스트가 느려진다. 오래 걸리면 커밋 명령의 제한 시간을 늘리거나 백그라운드로 돌린다.

@@ -14,7 +14,7 @@ unset CDPATH
 home="$(cd "$(dirname "$0")/.." && pwd)"
 nl='
 '
-hook_files="pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes"
+hook_files="pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt coverage.toml .gitattributes"
 
 die() {
   echo "git_hooks: $1" >&2
@@ -180,6 +180,18 @@ git_dir() {
 # 비밀 파일 검사가 없는 0.4.0 까지의 훅인가.
 outdated() {
   ! grep -q 'secret_names\.txt' "$1/.githooks/run.sh"
+}
+
+# 커버리지를 모르는 0.5.0 까지의 훅인가.
+without_coverage() {
+  ! grep -q 'coverage\.toml' "$1/.githooks/run.sh"
+}
+
+# 소스 루트에 코드가 있는가. 아직 git add 하지 않은 것도 본다. $1 레포, $2 roots 의 출력
+has_code() {
+  printf '%s\n' "$2" | while read -r _ path; do
+    git -C "$1" ls-files --cached --others --exclude-standard -- "$path"
+  done | grep -qE '\.(rs|pyi?|[cm]?[jt]sx?|kts?|java|swift)"?$'
 }
 
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
@@ -388,7 +400,7 @@ setup() {
   if ours "$top" && [ -f "$top/.githooks/commands.sh" ] && [ -n "$lint$test$build" ]; then
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
-  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes)"
+  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/coverage.toml .githooks/.gitattributes)"
   # 무시하는 것이 없으면 1, 확인하지 못하면 그보다 크다.
   case $? in
     0) die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)" ;;
@@ -438,6 +450,16 @@ setup() {
     sh -n "$new/commands.sh" || die "명령을 셸이 읽지 못한다. --lint, --test, --build 를 본다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
+  measure=""
+  if [ ! -e "$top/.githooks/coverage.toml" ]; then
+    if has_code "$top" "$found"; then
+      measure=1
+    else
+      # 코드가 없는 새 레포는 처음부터 기준을 지킨다. 이미 있는 코드에 기준을 바로 대면 아무도 커밋하지 못한다.
+      cp "$home/templates/githooks/coverage.toml" "$new/coverage.toml" || die "coverage.toml 을 만들지 못했다. 바꾼 것은 없다"
+      made="$made coverage.toml"
+    fi
+  fi
   keep_unsaved $made run.sh $hooks
   mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
   for name in $hook_files; do
@@ -476,7 +498,7 @@ setup() {
   tracked="$(git -C "$top" ls-files .githooks/commands.sh)" && empty="$(git -C "$top" diff-files --name-only --diff-filter=A -- .githooks/commands.sh)" ||
     die "commands.sh 를 git 이 아는지 확인하지 못했다"
   # git add -N 만 한 파일은 이름만 있고 내용이 없다.
-  [ -n "$tracked" ] && [ -z "$empty" ] || staged="run.sh commands.sh secret_names.txt .gitattributes"
+  [ -n "$tracked" ] && [ -z "$empty" ] || case " $staged " in *" commands.sh "*) ;; *) staged="$staged commands.sh" ;; esac
   (
     export GIT_INDEX_FILE="$new/index"
     # 바뀌어도 모른 척하라고 해 둔 파일은 git add 가 말없이 건너뛴다. 풀고 넣은 뒤 정말 들어갔는지 본다.
@@ -498,14 +520,20 @@ setup() {
   rm -f "$index.lock"
   locked=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
+  [ -z "$measure" ] || echo "남은 일: 이 레포는 아직 테스트가 덮은 비율을 보지 않는다. setup 스킬의 references/coverage.md 대로 지금 비율을 재서 켠다."
 }
 
 notice() {
   top="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -f "$top/archcheck.toml" ] || return 0
   if [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top" && runnable "$top"; then
-    ! outdated "$top" ||
+    if outdated "$top"; then
       echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
+    elif without_coverage "$top"; then
+      echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 테스트가 코드를 얼마나 덮는지 보지 않는다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\". 이어서 setup 스킬로 커버리지를 켠다."
+    elif [ ! -e "$top/.githooks/coverage.toml" ]; then
+      echo "이 레포는 테스트가 코드를 얼마나 덮는지 보지 않는다. 사용자에게 한 번 알리고, 원하면 setup 스킬로 커버리지를 켠다."
+    fi
     return 0
   fi
   [ -z "$(other_hooks "$top")" ] || return 0
