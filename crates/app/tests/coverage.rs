@@ -153,6 +153,12 @@ fn a_run_that_cannot_judge_never_passes() -> Check {
     service.write("src/ordering/domain/a.py", "a = 1\n")?;
     let (code, _, shown) = service.run(&["check"])?;
     assert!(code == Some(1) && shown.contains("BCODE_COVERAGE"), "{shown}");
+    service.write("empty.info", "SF:src/ordering/domain/a.py\nend_of_record\n")?;
+    let (code, _, shown) = service.run(&["check", "empty.info"])?;
+    assert!(
+        code == Some(1) && shown.contains("만들지 않았다"),
+        "줄이 하나도 없는 보고서: {shown}"
+    );
     assert_eq!(Some(1), service.run(&["check", "없는파일.info"])?.0);
     for wrong in [&[][..], &["show"], &["check", "--fast"], &["check", "--config"]] {
         assert_eq!(Some(2), service.run(wrong)?.0, "{wrong:?}");

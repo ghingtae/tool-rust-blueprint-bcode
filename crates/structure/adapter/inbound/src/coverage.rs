@@ -7,14 +7,12 @@ use std::path::PathBuf;
 use core_platform::RawPath;
 use structure_application::port::{ConfigPort, CoveragePort};
 use structure_application::{Coverage, CoverageError, CoverageRequest, RULE_FILE, measure, rule};
-use structure_domain::{CoverageRule, MeasuredFile, by_group};
+use structure_domain::{CoverageRule, by_group, emptiest};
 
 use crate::{BAD_USAGE, FAILED, PASSED};
 
 /// 비어 있는 파일을 몇 개까지 보이는가.
 const SHOWN_FILES: usize = 10;
-/// 바닥보다 이만큼(0.1% 단위) 오르면 바닥을 올리자고 알린다.
-const WORTH_RAISING: u16 = 10;
 
 const USAGE: &str = "쓰는 법:
   bcode coverage check [--config PATH] REPORT...   기준과 견준다
@@ -51,7 +49,11 @@ pub fn coverage(
         }
     };
     if action == Action::Floor {
-        write!(out, "{}", floor(&coverage))?;
+        write!(
+            out,
+            "{}",
+            written(&rule.unwrap_or_default().starting_from(&by_group(&coverage.files)))
+        )?;
         return Ok(PASSED);
     }
     match rule {
@@ -127,7 +129,7 @@ fn judged(coverage: &Coverage, rule: &CoverageRule, err: &mut dyn Write) -> io::
         if !enough {
             short.push(group.group);
         }
-        risen |= rule.has_floor(group.group) && now.tenths() >= needed.tenths().saturating_add(WORTH_RAISING);
+        risen |= rule.outgrown(group);
     }
     if short.is_empty() {
         if risen {
@@ -138,13 +140,8 @@ fn judged(coverage: &Coverage, rule: &CoverageRule, err: &mut dyn Write) -> io::
         }
         return Ok(PASSED);
     }
-    // 모자란 묶음의 파일만 보인다. 전체만 모자라면 모든 파일이 후보다.
-    let whole = short.iter().all(|group| *group == structure_domain::Group::Total);
-    let mut empty: Vec<&MeasuredFile> = coverage.files.iter().filter(|file| file.lines.missed() > 0).collect();
-    empty.retain(|file| whole || file.group.is_some_and(|group| short.contains(&group)));
-    empty.sort_by(|a, b| b.lines.missed().cmp(&a.lines.missed()).then_with(|| a.path.cmp(&b.path)));
     writeln!(err, "가장 많이 빈 파일:")?;
-    for file in empty.iter().take(SHOWN_FILES) {
+    for file in emptiest(&coverage.files, &short).into_iter().take(SHOWN_FILES) {
         writeln!(
             err,
             "  {} {}% ({}줄이 비었다)",
@@ -157,18 +154,24 @@ fn judged(coverage: &Coverage, rule: &CoverageRule, err: &mut dyn Write) -> io::
     Ok(FAILED)
 }
 
-/// 지금 기준에 모자란 묶음만 바닥을 적는다. 나머지는 처음부터 기준을 지킨다.
-fn floor(coverage: &Coverage) -> String {
-    let mut text = "# 테스트가 덮어야 하는 줄의 비율(%). 전체와 자리(계층)마다 지킨다. 고치려면 사람이 승인한다.\nminimum = 80\n# 세지 않을 파일. 도구가 만든 코드처럼 사람이 쓰지 않은 것만 적는다.\nexclude = []\n".to_owned();
-    let short: Vec<_> = by_group(&coverage.files)
-        .into_iter()
-        .filter(|group| !group.enough(&CoverageRule::default()))
-        .collect();
-    if !short.is_empty() {
-        text.push_str("\n# 켤 때의 비율. 이 아래로 내려가면 멈춘다. 80 에 닿을 때까지 올려 가고, 닿으면 줄을 지운다.\n[floor]\n");
-        for group in short {
-            text.push_str(&format!("{} = {}\n", group.group.key(), group.lines.percent()));
+/// 기준 파일의 글.
+fn written(rule: &CoverageRule) -> String {
+    let minimum = rule.minimum();
+    let exclude: Vec<String> = rule.exclude().map(quoted).collect();
+    let mut text = format!(
+        "# 테스트가 덮어야 하는 줄의 비율(%). 전체와 자리(계층)마다 지킨다. 고치려면 사람이 승인한다.\nminimum = {minimum}\n# 세지 않을 파일. 도구가 만든 코드처럼 사람이 쓰지 않은 것만 적는다.\nexclude = [{}]\n",
+        exclude.join(", ")
+    );
+    if !rule.floor().is_empty() {
+        text.push_str("\n# 켤 때의 비율. 이 아래로 내려가면 멈춘다. minimum 에 닿을 때까지 올려 가고, 닿으면 줄을 지운다.\n[floor]\n");
+        for (group, now) in rule.floor() {
+            text.push_str(&format!("{} = {now}\n", group.key()));
         }
     }
     text
+}
+
+/// TOML 의 문자열.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }

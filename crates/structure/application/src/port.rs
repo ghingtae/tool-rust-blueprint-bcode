@@ -4,6 +4,7 @@
 //! 디스크를 만져야만 만들어지므로 가짜로 바꿀 수 없고, 그 절차는 여러 컨텍스트가 그대로 함께 쓴다.
 
 use core_platform::{DiskDir, DiskFile, RawPath};
+use core_types::Lang;
 use structure_domain::{Lines, RawConfig, RawCoverageRule, RawImport, SourceFacts, SourceKind, Unparseable};
 
 /// archcheck.toml 의 글을 타입만 맞춘 값으로 읽는다. 뜻의 검증은 domain 이 한다.
@@ -62,6 +63,9 @@ pub trait CoveragePort {
     fn rule(&self, text: &str) -> Result<RawCoverageRule, String>;
     /// 보고서에 적힌 파일마다의 줄 수. 모르는 모양이면 실패한다.
     fn report(&self, text: &str) -> Result<Vec<Reported>, String>;
+    /// 이 소스에 실행할 코드가 있는가. 타입만 적은 파일은 도구가 원래 보고서에 넣지 않는다.
+    /// 없음이 확실할 때만 거짓이다. 모르면서 없다고 하면 재지 않은 파일이 통과한다.
+    fn runs(&self, lang: Lang, text: &str) -> bool;
 }
 
 /// 보고서가 말한 파일 하나.

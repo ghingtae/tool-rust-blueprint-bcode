@@ -3,9 +3,12 @@
 use core_types::{Lang, Pattern};
 
 use crate::place::{Layer, Place};
+use crate::source::SourceFile;
 
 /// 기준을 적지 않은 레포의 기준.
 const DEFAULT_MINIMUM: Percent = Percent(800);
+/// 바닥보다 이만큼(0.1% 단위) 오르면 바닥을 올릴 만하다.
+const WORTH_RAISING: u16 = 10;
 
 /// 비율. 0.1% 를 하나로 센다. 소수를 그대로 견주면 80.0 과 79.99999 가 갈린다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -17,10 +20,6 @@ impl Percent {
         // 범위를 확인한 뒤라 잘리지 않는다.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         (0.0..=1000.0).contains(&tenths).then_some(Self(tenths as u16))
-    }
-
-    pub const fn tenths(self) -> u16 {
-        self.0
     }
 }
 
@@ -47,6 +46,11 @@ impl Lines {
 
     pub const fn missed(self) -> u64 {
         self.total.saturating_sub(self.covered)
+    }
+
+    /// 같은 파일을 잰 둘 가운데 많이 덮은 쪽. 더하면 줄을 두 번 센다.
+    pub const fn better(self, other: Self) -> Self {
+        if other.covered > self.covered { other } else { self }
     }
 
     /// 내림한 비율. 올려 적으면 바닥으로 적은 값에 지금 코드가 닿지 못한다. 줄이 없으면 모자란 것도 없다.
@@ -146,8 +150,30 @@ impl Default for CoverageRule {
 }
 
 impl CoverageRule {
-    pub fn has_floor(&self, group: Group) -> bool {
-        self.floor.iter().any(|(at, _)| *at == group)
+    /// 지금 비율에서 시작하는 규칙. 기준에 모자란 묶음만 바닥을 적고, 나머지는 처음부터 기준을 지킨다.
+    /// 이미 적어 둔 기준과 뺀 파일은 그대로 둔다. 비율을 그것으로 쟀다.
+    pub fn starting_from(self, groups: &[GroupCoverage]) -> Self {
+        let measured = groups.iter().map(|group| (group.group, group.lines.percent()));
+        let floor = measured.filter(|(_, now)| *now < self.minimum).collect();
+        Self { floor, ..self }
+    }
+
+    pub const fn minimum(&self) -> Percent {
+        self.minimum
+    }
+
+    pub fn exclude(&self) -> impl Iterator<Item = &str> {
+        self.exclude.iter().map(Pattern::as_str)
+    }
+
+    pub fn floor(&self) -> &[(Group, Percent)] {
+        &self.floor
+    }
+
+    /// 바닥으로 적어 둔 비율보다 눈에 띄게 올랐는가.
+    pub fn outgrown(&self, coverage: &GroupCoverage) -> bool {
+        let has_floor = self.floor.iter().any(|(at, _)| *at == coverage.group);
+        has_floor && coverage.lines.percent().0 >= self.needed(coverage.group).0.saturating_add(WORTH_RAISING)
     }
 
     /// 실패하면 무엇이 틀렸는지 적은 문장이다. 모르는 이름을 넘기면 바닥을 적은 줄이 조용히 쓰이지 않는다.
@@ -220,8 +246,22 @@ pub fn by_group(files: &[MeasuredFile]) -> Vec<GroupCoverage> {
     all.filter(|coverage| coverage.lines.total > 0).collect()
 }
 
+/// 모자란 묶음에서 줄이 빈 파일. 많이 빈 것부터다. 전체만 모자라면 모든 파일이 후보다.
+pub fn emptiest<'f>(files: &'f [MeasuredFile], short: &[Group]) -> Vec<&'f MeasuredFile> {
+    let whole = short.iter().all(|group| *group == Group::Total);
+    let blamed = |file: &&MeasuredFile| whole || file.group.is_some_and(|group| short.contains(&group));
+    let mut empty: Vec<&MeasuredFile> = files.iter().filter(|file| file.lines.missed() > 0).filter(blamed).collect();
+    empty.sort_by(|a, b| b.lines.missed().cmp(&a.lines.missed()).then_with(|| a.path.cmp(&b.path)));
+    empty
+}
+
+/// 비율에 넣는 파일인가. 의존 목록, 타입만 적는 파일, 빌드 스크립트, 테스트는 넣지 않는다.
+pub fn counts(kind: SourceFile, lang: Lang, path: &str) -> bool {
+    kind != SourceFile::Manifest && !path.ends_with(".d.ts") && !path.ends_with(".kts") && !is_test_file(lang, path)
+}
+
 /// 소스 폴더에 함께 두는 테스트인가. 테스트가 테스트를 덮은 비율은 세지 않는다.
-pub fn is_test_file(lang: Lang, path: &str) -> bool {
+fn is_test_file(lang: Lang, path: &str) -> bool {
     let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
     let in_dir = |names: &[&str]| dirs.split('/').any(|dir| names.contains(&dir));
     match lang {
@@ -231,99 +271,6 @@ pub fn is_test_file(lang: Lang, path: &str) -> bool {
         Lang::Rust => !in_dir(&["src"]) || name == "tests.rs",
         Lang::Java | Lang::Kotlin | Lang::Swift => false,
     }
-}
-
-/// 보고서에 없는 파일에 실행할 코드가 있는가. 타입만 적은 파일은 도구가 원래 보고서에 넣지 않는다.
-/// 구문을 다 읽지 않고 어림한다. 모르면 있다고 본다. 재지 않은 것을 통과시키는 것보다 묻는 것이 낫다.
-pub fn runs(lang: Lang, text: &str) -> bool {
-    let code = without_comments(lang, text);
-    match lang {
-        // 테스트가 부르지 않은 파일을 도구가 빼놓는 언어다.
-        Lang::Python => !code.trim().is_empty(),
-        Lang::TypeScript => code.lines().any(is_script_code),
-        Lang::Rust => bodies(&code.replace('\n', " "), &["fn"], false),
-        Lang::Swift => bodies(&code, &["func", "init", "var", "subscript", "deinit"], false),
-        Lang::Kotlin => bodies(&code, &["fun", "init", "get"], true) || code.contains(" by "),
-        Lang::Java => code.split(')').skip(1).any(|after| {
-            let after = after.trim_start();
-            // 몸통이 `;` 보다 먼저 나오면 선언만 있는 것이 아니다.
-            after.starts_with('{') || (after.starts_with("throws ") && after.chars().find(|c| ['{', ';'].contains(c)) == Some('{'))
-        }),
-    }
-}
-
-/// 줄 앞의 설명과 `/* */` 를 뺀 글. Python 은 맨 앞의 설명 글도 뺀다.
-fn without_comments(lang: Lang, text: &str) -> String {
-    if lang == Lang::Python {
-        let kept = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let start = kept.trim_start();
-        for quote in ["\"\"\"", "'''"] {
-            if let Some((_, rest)) = start.strip_prefix(quote).and_then(|rest| rest.split_once(quote)) {
-                return rest.to_owned();
-            }
-        }
-        return kept;
-    }
-    let mut kept = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once("/*") {
-        kept.push_str(before);
-        rest = after.split_once("*/").map_or("", |(_, after)| after);
-    }
-    kept.push_str(rest);
-    kept.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// 타입 선언과 다시 내보내기만 있는 파일에는 실행할 줄이 없다.
-fn is_script_code(line: &str) -> bool {
-    const RUNS: [&str; 9] = ["function", "=>", "class ", "const ", "let ", "var ", "return", "await ", "enum "];
-    !line.trim_start().starts_with("declare ") && RUNS.iter().any(|word| line.contains(word))
-}
-
-/// `keywords` 로 시작한 선언에 몸통이 있는가. `assigned` 면 `fun a() = b` 도 몸통이다. Swift 의 `var a = b` 는 매크로가 대신 쓰는 것일 수 있어 세지 않는다.
-/// 몸통 없는 선언(trait, protocol, interface)은 실행되지 않는다.
-fn bodies(code: &str, keywords: &[&str], assigned: bool) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    keywords.iter().any(|keyword| {
-        code.match_indices(keyword).any(|(at, _)| {
-            let before = code.get(..at).and_then(|text| text.chars().next_back());
-            let after = code.get(at + keyword.len()..).unwrap_or("");
-            !before.is_some_and(is_word) && !after.starts_with(is_word) && has_body(after, assigned)
-        })
-    })
-}
-
-fn has_body(declaration: &str, assigned: bool) -> bool {
-    let mut depth = 0_i32;
-    for (at, c) in declaration.char_indices() {
-        let rest = declaration.get(at + c.len_utf8()..).unwrap_or("").trim_start();
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            _ if depth > 0 => {}
-            // `var x: Int { get }` 은 protocol 의 요구다.
-            '{' => {
-                let accessor = rest.split('}').next().unwrap_or("").trim();
-                return !accessor
-                    .split_whitespace()
-                    .all(|word| ["get", "set", "async", "throws"].contains(&word))
-                    || accessor.is_empty();
-            }
-            '=' if assigned && !rest.starts_with(['=', '>']) => return true,
-            ';' => return false,
-            // Rust 는 부르기 전에 줄을 이어 붙인다. 다음 줄에서 이어지는 선언(`where`, `->`, `{`)이 아니면 몸통이 없다.
-            '\n' if !rest.starts_with(['{', '-', ':', '=']) && !rest.starts_with("where") => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -440,39 +387,20 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_only_types_has_nothing_to_run() {
-        let only_types = [
-            (
-                Lang::Swift,
-                "public protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\n",
-            ),
-            (
-                Lang::Rust,
-                "/// fn x() { }\npub trait P {\n    fn f(\n        &self,\n    ) -> Result<(), E>;\n}\npub struct S(fn(u8) -> u8);\n",
-            ),
-            (Lang::Kotlin, "interface P {\n    fun f(a: Int): Int\n}\ndata class S(val a: Int)\n"),
-            (Lang::Java, "interface P {\n  int f(int a) throws E;\n}\n"),
-            (Lang::TypeScript, "// const a\nexport type A = { a: string }\nexport * from './b'\n"),
-            (Lang::Python, "\"\"\"설명\"\"\"\n# 설명\n"),
-        ];
-        for (lang, text) in only_types {
-            assert!(!runs(lang, text), "{lang:?}");
-        }
-    }
-
-    #[test]
-    fn a_file_with_a_body_has_something_to_run() {
-        let with_code = [
-            (Lang::Swift, "struct V: View {\n  var body: some View {\n    Text(\"a\")\n  }\n}\n"),
-            (Lang::Swift, "func f()\n{\n}\n"),
-            (Lang::Rust, "impl A {\n    fn f(&self)\n    where\n        A: B,\n    {\n    }\n}\n"),
-            (Lang::Kotlin, "fun f(a: Int) = a\n"),
-            (Lang::Java, "class A {\n  int f() throws E {\n    return 1;\n  }\n}\n"),
-            (Lang::TypeScript, "export const f = () => 1\n"),
-            (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
-        ];
-        for (lang, text) in with_code {
-            assert!(runs(lang, text), "{lang:?} {text}");
-        }
+    fn starting_again_keeps_what_the_team_already_decided() {
+        let raw = RawCoverageRule {
+            minimum: Some(Some(70.0)),
+            exclude: Some(vec!["src/gen/**".to_owned()]),
+            floor: vec![("total".to_owned(), Some(10.0))],
+            ..RawCoverageRule::default()
+        };
+        let groups = by_group(&[file(Group::App, 75, 100), file(Group::Core, 50, 100)]);
+        let rule = CoverageRule::declare(&raw).unwrap().starting_from(&groups);
+        assert_eq!(Percent::new(70.0), Some(rule.minimum()));
+        assert!(rule.excludes("src/gen/a.ts"));
+        assert_eq!(
+            vec![Group::Total, Group::Core],
+            rule.floor().iter().map(|(at, _)| *at).collect::<Vec<_>>()
+        );
     }
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use core_platform::{DiskFile, FsError, Presence, RawPath, read_text};
 use core_types::{Lang, Segments};
-use structure_domain::{ConfigError, CoverageRule, Group, Lines, MeasuredFile, SourceFile, classify, is_test_file, locate_file, runs};
+use structure_domain::{ConfigError, CoverageRule, Group, Lines, MeasuredFile, classify, counts, locate_file};
 
 use crate::check::{find_config, list_sources};
 use crate::port::{ConfigPort, CoveragePort, Reported};
@@ -85,6 +85,7 @@ pub fn measure(
         reported.extend(read.map_err(|why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", file.as_path().display())))?);
     }
     let measured = matched(&workspace, &sources, &reported)?;
+    let has_code = |source: &Source| Ok::<_, CoverageError>(port.runs(source.lang, &text_of(&source.file)?));
     let mut files = Vec::new();
     let mut unmeasured = Vec::new();
     for source in &sources {
@@ -94,14 +95,22 @@ pub fn measure(
                 group: source.group,
                 lines: *lines,
             }),
-            None if runs(source.lang, &text_of(&source.file)?) => unmeasured.push(source.path.clone()),
+            None if has_code(source)? => unmeasured.push(source.path.clone()),
             None => {}
         }
     }
-    match (files.iter().any(|file| file.lines.total > 0), unmeasured.is_empty()) {
-        (_, true) => Ok(Coverage { files }),
-        (true, false) => Err(CoverageError::Unmeasured(unmeasured)),
-        (false, false) => Err(CoverageError::NoReport),
+    if files.iter().all(|file| file.lines.total == 0) {
+        // 파일 이름만 있고 줄이 하나도 없는 보고서도 재지 못한 것이다.
+        for source in &sources {
+            if has_code(source)? {
+                return Err(CoverageError::NoReport);
+            }
+        }
+    }
+    if unmeasured.is_empty() {
+        Ok(Coverage { files })
+    } else {
+        Err(CoverageError::Unmeasured(unmeasured))
     }
 }
 
@@ -129,10 +138,7 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             };
             let path = workspace.config_dir.report_path(file.as_path()).as_str().to_owned();
             let lang = kind.lang(&decl.lang);
-            let left_out = kind == SourceFile::Manifest
-                || path.ends_with(".d.ts")
-                || path.ends_with(".kts")
-                || is_test_file(lang, &segments.joined())
+            let left_out = !counts(kind, lang, &segments.joined())
                 || declared.generated.iter().any(|pattern| pattern.matches(&path))
                 || rule.is_some_and(|rule| rule.excludes(&path));
             if !left_out {
@@ -150,7 +156,7 @@ fn group_of(segments: &Segments, workspace: &Workspace, index: usize) -> Option<
     Group::of(&locate_file(segments, &workspace.declared, lang).ok()?)
 }
 
-/// 소스마다의 줄 수. 같은 파일을 여러 보고서가 말하면 가장 많이 덮은 것 하나를 쓴다. 더하면 줄을 두 번 센다.
+/// 소스마다의 줄 수. 같은 파일을 여러 보고서가 말하면 가장 많이 덮은 것 하나를 쓴다.
 fn matched<'s>(workspace: &Workspace, sources: &'s [Source], reported: &[Reported]) -> Result<BTreeMap<&'s str, Lines>, CoverageError> {
     let mut measured: BTreeMap<&str, Lines> = BTreeMap::new();
     for report in reported {
@@ -159,7 +165,7 @@ fn matched<'s>(workspace: &Workspace, sources: &'s [Source], reported: &[Reporte
         let absolute = shown.starts_with('/') || shown.get(1..3) == Some(":/");
         let found: Vec<&Source> = if absolute {
             // 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).
-            let Ok(ends) = RawPath::new(shown).file_ends() else { continue };
+            let ends = RawPath::new(shown).file_ends()?;
             let here: Vec<String> = ends
                 .each()
                 .map(|file| workspace.config_dir.report_path(file.as_path()).as_str().to_owned())
@@ -176,9 +182,7 @@ fn matched<'s>(workspace: &Workspace, sources: &'s [Source], reported: &[Reporte
             [] => {}
             [source] => {
                 let best = measured.entry(source.path.as_str()).or_insert(report.lines);
-                if report.lines.covered > best.covered {
-                    *best = report.lines;
-                }
+                *best = best.better(report.lines);
             }
             [first, second, ..] => {
                 return Err(CoverageError::Unreadable(format!(

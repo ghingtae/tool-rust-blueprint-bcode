@@ -150,6 +150,9 @@ fn jacoco(text: &str) -> Result<Vec<Reported>, String> {
     if !text.contains("<report") {
         return Err("JaCoCo 의 XML 이 아니다".to_owned());
     }
+    if !text.trim_end().ends_with("</report>") {
+        return Err("JaCoCo 의 XML 이 중간에서 끊겼다".to_owned());
+    }
     let (mut package, mut file, mut found) = (String::new(), None::<String>, Vec::new());
     for tag in tags.captures_iter(text) {
         let part = |index: usize| tag.get(index).map_or("", |m| m.as_str());
@@ -158,11 +161,12 @@ fn jacoco(text: &str) -> Result<Vec<Reported>, String> {
             all.find(|pair| pair.get(1).is_some_and(|key| key.as_str() == name))
                 .and_then(|pair| pair.get(2).map(|value| value.as_str().to_owned()))
         };
+        let named = || value("name").ok_or_else(|| format!("JaCoCo 의 {} 에 name 이 없다", part(2)));
         match (part(1), part(2)) {
             ("/", "sourcefile") => file = None,
-            ("", "package") => package = value("name").unwrap_or_default(),
+            ("", "package") => package = named()?,
             // 줄 정보가 없는 파일은 `<sourcefile name="A.java"/>` 로 끝난다.
-            ("", "sourcefile") if !part(3).ends_with('/') => file = value("name"),
+            ("", "sourcefile") if !part(3).ends_with('/') => file = Some(named()?),
             ("", "counter") if value("type").as_deref() == Some("LINE") => {
                 let Some(name) = &file else { continue };
                 let number = |key: &str| value(key).and_then(|n| n.parse::<u64>().ok());
@@ -209,6 +213,20 @@ mod tests {
         assert!(report(r#"{"data":[{"files":[{"filename":"a"}]}]}"#).is_err());
         assert!(report("").is_err());
         assert!(report("<html></html>").is_err());
+        let counter = r#"<counter type="LINE" missed="1" covered="1"/>"#;
+        assert!(
+            report(&format!(
+                r#"<report><package name=""><sourcefile name="A.kt">{counter}</sourcefile>"#
+            ))
+            .is_err()
+        );
+        assert!(
+            report(&format!(
+                "<report><package name=\"\"><sourcefile>{counter}</sourcefile></package></report>"
+            ))
+            .is_err()
+        );
+        assert!(report("<report><package></package></report>").is_err());
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub use config::{
     ConfigError, Declared, Framework, PythonMinor, RawConfig, RawRoot, RawText, RootDecl, RootLang, RootPresence, declare_head,
     declare_root, nested_roots, no_roots, no_roots_of,
 };
-pub use coverage::{CoverageRule, Group, GroupCoverage, Lines, MeasuredFile, Percent, RawCoverageRule, by_group, is_test_file, runs};
+pub use coverage::{CoverageRule, Group, GroupCoverage, Lines, MeasuredFile, Percent, RawCoverageRule, by_group, counts, emptiest};
 pub use judge::judge;
 pub use place::{Layer, Misplaced, Place, locate_file, locate_target, rust_crate_dir};
 pub use resolve::{Import, RootShape, Scope, code_behind, jvm_prefix, resolve};

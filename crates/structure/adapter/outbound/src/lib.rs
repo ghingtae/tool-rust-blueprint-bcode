@@ -8,6 +8,7 @@ mod git;
 mod java;
 mod line_based;
 mod python;
+mod runs;
 mod text;
 mod tsc;
 
@@ -15,6 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use core_platform::{DiskDir, DiskFile};
+use core_types::Lang;
 use structure_application::port::{
     Changed, ChangedFilesPort, ConfigPort, CoveragePort, ManifestPort, Reported, ScriptPort, ScriptToolError, SyntaxPort,
 };
@@ -39,6 +41,10 @@ impl CoveragePort for CoverageReports {
 
     fn report(&self, text: &str) -> Result<Vec<Reported>, String> {
         coverage::report(text)
+    }
+
+    fn runs(&self, lang: Lang, text: &str) -> bool {
+        runs::runs(lang, text)
     }
 }
 
