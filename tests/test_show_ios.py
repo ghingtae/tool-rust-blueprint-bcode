@@ -41,7 +41,12 @@ elif args[:2] == ["xcresulttool", "export"]:
 json.dump(devices, open(home + "/devices", "w"))
 """
 XCODEBUILD = """#!/bin/sh
-case "$*" in *-showBuildSettings*) cat "$FAKE/settings" ;; esac
+echo "$*" >> "$FAKE/builds"
+case "$*" in
+  *-showBuildSettings*) cat "$FAKE/settings" ;;
+  *"Other.xcodeproj -list"*) echo '{"project": {"schemes": ["Other"]}}' ;;
+  *-list*) echo '{"project": {"schemes": ["App", "Both"]}}' ;;
+esac
 """
 
 
@@ -85,13 +90,15 @@ class ShowIos(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n창 띄우지 못했다", r.stdout)
         self.assertIn("simctl install NEW /build path/Main/Main.app\n", self.log())
+        self.assertIn("simctl launch NEW org.Main\n", self.log())
         self.assertNotIn("THEIRS", self.log())
+        self.assertNotIn("-configuration", (self.home / "builds").read_text(), "빌드 설정은 스킴이 정한다")
         self.assertEqual(0, self.ios("close", "NEW").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_device_it_did_not_make_is_left_alone(self):
-        (self.home / "devices").write_text(json.dumps([self.theirs, self.theirs | {"udid": "NAMED", "name": "bcode show QA"}, self.theirs | {"udid": "LINES", "name": "iPhone\nbcode show 1-2\nQA"}]))
-        for device in ("THEIRS", "NAMED", "LINES", "booted", "없는 기기"):
+        (self.home / "devices").write_text(json.dumps([self.theirs, self.theirs | {"udid": "NAMED", "name": "bcode show QA"}, self.theirs | {"udid": "LINES", "name": "iPhone\nbcode show 1-2\nQA"}, self.theirs | {"udid": "TAIL", "name": "bcode show 1-2\n"}]))
+        for device in ("THEIRS", "NAMED", "LINES", "TAIL", "booted", "없는 기기"):
             self.assertNotEqual(0, self.ios("close", device).returncode)
             self.assertNotEqual(0, self.ios("shot", device, str(self.home / "a.png")).returncode)
         self.assertNotIn("screenshot", self.log())
@@ -108,6 +115,32 @@ class ShowIos(unittest.TestCase):
         self.assertNotEqual(0, self.ios("open", str(self.project), "App", STOP="1").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
+    def test_the_device_is_removed_even_when_the_list_cannot_be_read(self):
+        xcrun = self.home / "bin/xcrun"
+        xcrun.write_text(XCRUN.replace('if args[1] == os.environ.get("FAIL"):', 'if args[1] == "launch" or args[1:] == ["list", "devices", "-j"]:'))
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+
+    def test_the_project_that_has_the_scheme_is_chosen(self):
+        (self.project / "Other.xcodeproj").mkdir()
+        chosen = lambda *args: self.ios("open", str(self.project), *args)
+        self.assertIn("프로젝트 -project App.xcodeproj\n", chosen("App").stdout)
+        self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout)
+        self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("App", "--", "-project", "Other.xcodeproj").stdout)
+        self.assertNotIn("-project App.xcodeproj", (self.home / "builds").read_text().splitlines()[-1])
+        (self.project / "Third.xcodeproj").mkdir()
+        for scheme, why in (("Both", "모두 있다"), ("None", "없다")):
+            r = chosen(scheme)
+            self.assertNotEqual(0, r.returncode)
+            self.assertIn(why, r.stderr)
+
+    def test_settings_that_were_not_read_are_not_taken_as_no_app(self):
+        settings = json.loads((self.home / "settings").read_text())
+        (self.home / "settings").write_text(json.dumps([*settings, {"target": "Main2", "buildSettings": {}, "error": "Code=513"}]))
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("Code=513", r.stderr)
+
     def test_the_app_that_the_scheme_runs_is_chosen(self):
         self.builds("Helper", "Main")
         r = self.ios("open", str(self.project), "App")
@@ -123,6 +156,16 @@ class ShowIos(unittest.TestCase):
         (self.schemes / "[Dev] App.xcscheme").write_text(launch.format("Main"))
         (self.schemes / "D App.xcscheme").write_text(launch.format("Helper"))
         self.assertIn("앱 org.Main", self.ios("open", str(self.project), "[Dev] App").stdout)
+        # Xcode 가 읽지 않는 스킴: 다른 사용자의 것, 워크스페이스에 들지 않은 프로젝트의 것.
+        for unused in ("App.xcodeproj/xcuserdata/other.xcuserdatad", "Sample/Old.xcodeproj/xcshareddata"):
+            folder = self.project / unused / "xcschemes"
+            folder.mkdir(parents=True)
+            (folder / "App.xcscheme").write_text(launch.format("Helper"))
+        self.assertIn("앱 org.Main", self.ios("open", str(self.project), "App").stdout)
+        (self.project / "App.xcworkspace").mkdir()
+        (self.project / "App.xcworkspace/contents.xcworkspacedata").write_text('<Workspace><Group location="group:"><FileRef location="group:App.xcodeproj"/></Group></Workspace>')
+        r = self.ios("open", str(self.project), "App")
+        self.assertIn("앱 org.Main\n프로젝트 -workspace App.xcworkspace", r.stdout, r.stderr)
 
     def test_the_project_can_be_pasted_into_a_command(self):
         (self.project / "App.xcodeproj").rename(self.project / "John's App.xcodeproj")

@@ -47,27 +47,42 @@ if found:
     print(found[-1][0]["deviceTypeIdentifier"], found[-1][1])' "$1"
 }
 
-# 스킴이 실행하는 앱의 "번들 id 경로". 한 스킴이 앱을 여럿 빌드하면 스킴 파일에서 실행 대상을 찾는다.
+# 스킴이 실행하는 앱의 "번들 id 경로". 한 스킴이 앱을 여럿 빌드하면 고른 프로젝트의 스킴 파일에서 실행 대상을 찾는다.
 app_of() {
   python3 -I -c '
-import json, pathlib, sys
+import getpass, json, pathlib, sys
 import xml.etree.ElementTree as xml
-scheme, project = sys.argv[1:]
+scheme, project = sys.argv[1], pathlib.Path(sys.argv[2])
 apps = []
 for target in json.load(sys.stdin):
     b = target["buildSettings"]
+    # 읽지 못한 타깃을 없는 것으로 보면 다른 앱을 켠다.
+    if target.get("error") or not b:
+        sys.exit("show: 타깃 " + target["target"] + " 의 빌드 설정을 읽지 못했다: " + str(target.get("error")))
     if b.get("WRAPPER_EXTENSION") == "app":
         apps.append((target["target"], b["PRODUCT_BUNDLE_IDENTIFIER"] + " " + b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"]))
+
+def projects(node, folder):
+    """워크스페이스에 든 프로젝트. 폴더에만 있는 예제 프로젝트는 들지 않는다."""
+    for child in node:
+        kind, _, where = child.get("location", "group:").partition(":")
+        path = pathlib.Path(where) if kind == "absolute" else (project.parent if kind == "container" else folder) / where
+        if child.tag == "Group":
+            yield from projects(child, path)
+        elif path.suffix == ".xcodeproj":
+            yield path
+
 if len(apps) > 1:
+    places = [project]
+    if project.suffix == ".xcworkspace":
+        places += projects(xml.parse(project / "contents.xcworkspacedata").getroot(), project.parent)
     run = set()
-    # 고른 프로젝트의 스킴을 본다. 워크스페이스의 스킴은 그 안의 프로젝트에 있기도 하다.
-    for folder in [project] + ["."] * project.endswith(".xcworkspace"):
-        files = [file for file in pathlib.Path(folder).rglob("*.xcscheme") if file.stem == scheme]
-        for file in files:
-            for product in xml.parse(file).findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
-                run.add(product.get("BlueprintName"))
-        if files:
-            break
+    for place in places:
+        for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):
+            file = folder / "xcschemes" / (scheme + ".xcscheme")
+            if file.exists():
+                for product in xml.parse(file).findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
+                    run.add(product.get("BlueprintName"))
     # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다.
     apps = [app for app in apps if app[0] in run] if len(run) == 1 else apps
 if not apps:
@@ -75,6 +90,33 @@ if not apps:
 if len(apps) > 1:
     sys.exit("show: 스킴이 앱을 여럿 만들고 어느 것을 켜는지 알 수 없다: " + ", ".join(sorted(target for target, _ in apps)))
 print(apps[0][1])' "$@"
+}
+
+# 스킴 $1 이 든 프로젝트. 워크스페이스가 있으면 그것이 먼저다. 여럿이면 스킴이 든 것을 고르고, 그래도 여럿이면 짐작하지 않는다.
+project_with() {
+  scheme="$1"
+  for kind in xcworkspace xcodeproj; do
+    set -- *."$kind"
+    [ -e "$1" ] || continue
+    if [ $# -eq 1 ]; then
+      echo "$1"
+      return
+    fi
+    option=-project
+    [ "$kind" = xcodeproj ] || option=-workspace
+    has=""
+    for file in "$@"; do
+      listed="$(xcodebuild "$option" "$file" -list -json 2>/dev/null)" || die "스킴의 목록을 읽지 못했다: $file"
+      if printf '%s' "$listed" | python3 -I -c '
+import json, sys
+sys.exit(not any(sys.argv[1] in part.get("schemes", []) for part in json.load(sys.stdin).values()))' "$scheme"; then
+        [ -z "$has" ] || die "스킴 $scheme 이 $has 와 $file 에 모두 있다. -- $option <파일> 로 고른다"
+        has="$file"
+      fi
+    done
+    [ -z "$has" ] || { echo "$has"; return; }
+  done
+  die "스킴 $scheme 이 든 Xcode 프로젝트가 없다: $PWD"
 }
 
 open_app() {
@@ -92,20 +134,25 @@ open_app() {
   fi
   kind="$(kind_of_device "$wanted")"
   [ -n "$kind" ] || die "쓸 수 있는 시뮬레이터가 없다${wanted:+: $wanted}. xcrun simctl list devices available 로 이름을 본다"
-  # 워크스페이스가 있으면 그것이 먼저다.
-  for file in *.xcworkspace *.xcodeproj; do [ -e "$file" ] && break; done
-  case "$file" in
-    *.xcworkspace) kind_of_file=-workspace ;;
-    *) [ -e "$file" ] || die "Xcode 프로젝트가 없다: $PWD"; kind_of_file=-project ;;
-  esac
-  set -- "$@" "$kind_of_file" "$file"
-  chosen="$kind_of_file $(python3 -I -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$file")"
+  # -- 뒤에 프로젝트를 적었으면 그것을 쓴다.
+  file="" option=""
+  for given in "$@"; do
+    case "$option" in -project | -workspace) file="$given"; break ;; esac
+    option="$given"
+  done
+  if [ -z "$file" ]; then
+    file="$(project_with "$scheme")"
+    case "$file" in *.xcworkspace) option=-workspace ;; *) option=-project ;; esac
+    set -- "$@" "$option" "$file"
+  fi
+  chosen="$option $(python3 -I -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$file")"
   name="$prefix $$-$(date +%s)"
-  # 끝까지 켜지 못했으면 만든 기기를 남기지 않는다. 만드는 도중에 멈춰도 지울 수 있게 id 가 아니라 이름으로 찾는다.
-  trap 'made="$(find_device name "$name" udid)"; [ -z "$made" ] || remove "$made"' EXIT
+  # 끝까지 켜지 못했으면 만든 기기를 남기지 않는다. 만드는 도중에 멈춰 id 를 모르면 이름으로 찾는다.
+  device=""
+  trap '[ -n "$device" ] || device="$(device_named "$name")"; [ -z "$device" ] || remove "$device"' EXIT
   trap 'exit 1' HUP INT TERM
   device="$(xcrun simctl create "$name" "${kind% *}" "${kind#* }")"
-  set -- "$@" -scheme "$scheme" -destination "id=$device" -configuration Debug
+  set -- "$@" -scheme "$scheme" -destination "id=$device"
   log="$(mktemp)"
   if ! xcodebuild "$@" build >"$log" 2>&1; then
     grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
@@ -177,19 +224,21 @@ remove() {
   xcrun simctl delete "$1"
 }
 
-# 값이 $2 인 기기를 찾아 $3 을 낸다. 없으면 빈 글이다.
-find_device() {
+device_named() {
   xcrun simctl list devices -j | python3 -I -c '
 import json, sys
-key, value, wanted = sys.argv[1:]
-print(next((d[wanted] for found in json.load(sys.stdin)["devices"].values() for d in found if d[key] == value), ""))' "$@"
+print(next((d["udid"] for found in json.load(sys.stdin)["devices"].values() for d in found if d["name"] == sys.argv[1]), ""))' "$1"
 }
 
 must_be_ours() {
-  name="$(find_device udid "$1" name)"
-  [ -n "$name" ] || die "그런 기기가 없다: $1"
-  python3 -I -c 'import re, sys; sys.exit(not re.fullmatch(sys.argv[1] + " [0-9]+-[0-9]+", sys.argv[2]))' "$prefix" "$name" ||
-    die "open 이 만든 기기가 아니라 손대지 않았다: $name"
+  xcrun simctl list devices -j | python3 -I -c '
+import json, re, sys
+prefix, wanted = sys.argv[1:]
+name = next((d["name"] for found in json.load(sys.stdin)["devices"].values() for d in found if d["udid"] == wanted), None)
+if name is None:
+    sys.exit("show: 그런 기기가 없다: " + wanted)
+if not re.fullmatch(re.escape(prefix) + " [0-9]+-[0-9]+", name):
+    sys.exit("show: open 이 만든 기기가 아니라 손대지 않았다: " + name)' "$prefix" "$1"
 }
 
 close_device() {
