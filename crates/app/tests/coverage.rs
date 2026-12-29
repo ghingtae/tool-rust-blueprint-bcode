@@ -97,7 +97,7 @@ fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {
     service.write(rule, "a = 1\n")?;
     service.write(screen, "fun a() = 1\n")?;
     let absolute = fs::canonicalize(service.path().join(rule))?;
-    let jacoco = r#"<report name="x"><package name="com/shop/ordering/domain"><sourcefile name="A.kt"><counter type="LINE" missed="5" covered="5"/></sourcefile></package></report>"#;
+    let jacoco = r#"<report name="x"><package name="com/shop/ordering/domain"><sourcefile name="A.kt"><line nr="1" mi="0" ci="1"/><line nr="2" mi="1" ci="0"/><line nr="3" mi="1" ci="0"/><line nr="4" mi="1" ci="0"/></sourcefile></package></report>"#;
     service.write("jvm.xml", jacoco)?;
     for path in [
         "src/ordering/domain/a.py",
@@ -109,6 +109,65 @@ fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {
         assert_eq!(Some(0), code, "{path} {shown}");
         assert!(floor.contains("total = 66.6"), "{path} {floor}");
     }
+    Ok(())
+}
+
+/// 도구를 돌린 폴더는 보고서에 적히지 않는다. 다른 프로젝트의 비율로 알면 재지 않은 것이 통과한다.
+#[test]
+fn a_report_belongs_to_the_folder_its_other_files_are_in() -> Check {
+    let service = Service::new(&[("src", "python"), ("server/src", "python")])?;
+    for path in [
+        "src/ordering/domain/a.py",
+        "server/src/ordering/domain/a.py",
+        "server/src/ordering/domain/b.py",
+    ] {
+        service.write(path, "a = 1\n")?;
+    }
+    let (a, b) = ("src/ordering/domain/a.py", "src/ordering/domain/b.py");
+    service.write("server.info", &lcov(&[(a, 5, 0), (b, 5, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "server.info"])?;
+    assert!(code == Some(1) && shown.contains("  src/ordering/domain/a.py"), "{shown}");
+    assert!(!shown.contains("server/src"), "{shown}");
+    // 뺀 파일의 비율을 이름이 같은 다른 프로젝트의 것으로 알지 않는다.
+    service.write(".githooks/coverage.toml", "exclude = [\"src/**\", \"**/b.py\"]\n")?;
+    service.write("root.info", &lcov(&[(a, 5, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "root.info"])?;
+    assert_eq!(Some(1), code, "{shown}");
+    Ok(())
+}
+
+/// 단위 테스트와 화면 테스트가 서로 다른 줄을 덮는다. 보고서의 순서가 결과를 바꾸지 않는다.
+#[test]
+fn reports_of_one_file_add_up_line_by_line() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    let path = "src/ordering/domain/결제.py";
+    service.write(path, "a = 1\nb = 2\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    service.write("one.info", &format!("SF:{path}\nDA:1,1\nDA:2,0\nend_of_record\n"))?;
+    // macOS 의 도구는 한글을 풀어 적기도 한다.
+    let apart = "src/ordering/domain/\u{1100}\u{1167}\u{11af}\u{110c}\u{1166}.py";
+    service.write("two.info", &format!("SF:{apart}\nDA:1,0\nDA:2,1\nend_of_record\n"))?;
+    for order in [["one.info", "two.info"], ["two.info", "one.info"]] {
+        let (code, _, shown) = service.run(&["check", order[0], order[1]])?;
+        assert!(code == Some(0) && shown.contains("전체 100.0%"), "{shown}");
+    }
+    assert_eq!(Some(1), service.run(&["check", "one.info"])?.0);
+    Ok(())
+}
+
+/// 같은 파일에 적은 테스트가 스스로 지나간 줄로 비율을 올리지 않는다.
+#[test]
+fn tests_beside_the_code_do_not_raise_the_share() -> Check {
+    let service = Service::new(&[("crates", "rust")])?;
+    let path = "crates/ordering/domain/src/lib.rs";
+    service.write(
+        path,
+        "fn a() {}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn c() {}\n    fn d() {}\n}\n",
+    )?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    service.write("r.info", &format!("SF:{path}\nDA:1,1\nDA:2,0\nDA:5,1\nDA:6,1\nend_of_record\n"))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("전체 50.0%"), "{shown}");
     Ok(())
 }
 
@@ -158,6 +217,16 @@ fn a_run_that_cannot_judge_never_passes() -> Check {
     assert!(
         code == Some(1) && shown.contains("만들지 않았다"),
         "줄이 하나도 없는 보고서: {shown}"
+    );
+    service.write("src/ordering/domain/b.py", "a = 1\n")?;
+    service.write(
+        "half.info",
+        "SF:src/ordering/domain/a.py\nDA:1,1\nend_of_record\nSF:src/ordering/domain/b.py\nend_of_record\n",
+    )?;
+    let (code, _, shown) = service.run(&["check", "half.info"])?;
+    assert!(
+        code == Some(1) && shown.contains("  src/ordering/domain/b.py"),
+        "한 파일만 줄이 없다: {shown}"
     );
     assert_eq!(Some(1), service.run(&["check", "없는파일.info"])?.0);
     for wrong in [&[][..], &["show"], &["check", "--fast"], &["check", "--config"]] {

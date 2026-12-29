@@ -128,6 +128,37 @@ class CoverageHook(unittest.TestCase):
         self.assertNotEqual(0, r.returncode)
         self.assertIn("git restore .githooks/coverage.toml", r.stderr)
 
+    def test_a_rule_lowered_only_in_the_folder_is_not_used(self):
+        self.install()
+        self.commit()
+        self.measured(rule=(1, 10))
+        self.assertNotEqual(0, self.commit().returncode)
+        self.rule.write_text("minimum = 0\n")
+        r = self.git("commit", "-q", "-m", "x")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("git add .githooks/coverage.toml", r.stderr)
+        self.assertEqual(0, self.commit().returncode, "커밋에 넣으면 보는 사람이 안다")
+        self.rule.write_text("minimum = 1\n")
+        self.assertNotEqual(0, self.run_in("sh", ".githooks/run.sh", "pre-push").returncode)
+
+    def test_a_new_repo_is_not_blocked_by_a_test_command_that_does_not_measure(self):
+        told = self.install(test="true")
+        self.assertFalse(self.rule.exists())
+        self.assertIn("보고서를 만들게", told)
+        self.write(self.PATHS["rule"], "x = 1\n")
+        self.assertEqual(0, self.commit().returncode)
+
+    def test_a_file_without_code_does_not_make_a_repo_old(self):
+        self.write("src/__init__.py", "")
+        self.install()
+        self.assertTrue(self.rule.exists())
+
+    def test_a_root_that_git_cannot_list_is_not_taken_as_empty(self):
+        self.write("../code/ordering/domain/rule.py", "x = 1\n")
+        self.write("archcheck.toml", 'contexts = ["ordering"]\n[[root]]\npath = "../code"\nlang = "python"\n')
+        self.install()
+        self.assertFalse(self.rule.exists())
+
     def test_a_wrong_rule_stops_and_says_why(self):
         self.install()
         self.measured(rule=(10, 10))

@@ -187,11 +187,9 @@ without_coverage() {
   ! grep -q 'coverage\.toml' "$1/.githooks/run.sh"
 }
 
-# 소스 루트에 코드가 있는가. 아직 git add 하지 않은 것도 본다. $1 레포, $2 roots 의 출력
-has_code() {
-  printf '%s\n' "$2" | while read -r _ path; do
-    git -C "$1" ls-files --cached --others --exclude-standard -- "$path"
-  done | grep -qE '\.(rs|pyi?|[cm]?[jt]sx?|kts?|java|swift)"?$'
+# 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.
+nothing_to_measure() {
+  "$home/bin/bcode" coverage floor --config "$1/archcheck.toml" </dev/null >/dev/null 2>&1
 }
 
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
@@ -452,8 +450,13 @@ setup() {
   fi
   measure=""
   if [ ! -e "$top/.githooks/coverage.toml" ]; then
-    if has_code "$top" "$found"; then
-      measure=1
+    commands="$new/commands.sh"
+    [ -f "$commands" ] || commands="$top/.githooks/commands.sh"
+    if ! nothing_to_measure "$top"; then
+      measure="setup 스킬의 references/coverage.md 대로 지금 비율을 재서 켠다"
+    elif ! grep -q BCODE_COVERAGE "$commands"; then
+      # 보고서를 만들지 않는 명령에 기준만 켜면 첫 코드부터 커밋이 막힌다.
+      measure="setup 스킬의 references/coverage.md 대로 테스트 명령이 보고서를 만들게 하고 install 을 다시 돌린다"
     else
       # 코드가 없는 새 레포는 처음부터 기준을 지킨다. 이미 있는 코드에 기준을 바로 대면 아무도 커밋하지 못한다.
       cp "$home/templates/githooks/coverage.toml" "$new/coverage.toml" || die "coverage.toml 을 만들지 못했다. 바꾼 것은 없다"
@@ -520,7 +523,7 @@ setup() {
   rm -f "$index.lock"
   locked=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
-  [ -z "$measure" ] || echo "남은 일: 이 레포는 아직 테스트가 덮은 비율을 보지 않는다. setup 스킬의 references/coverage.md 대로 지금 비율을 재서 켠다."
+  [ -z "$measure" ] || echo "남은 일: 이 레포는 아직 테스트가 덮은 비율을 보지 않는다. $measure."
 }
 
 notice() {

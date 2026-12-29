@@ -3,9 +3,11 @@
 //! 경로를 다루는 일(디스크 표기, 있는지 묻기, 폴더 훑기, 글 읽기)은 포트가 아니다. core-platform 의 타입이
 //! 디스크를 만져야만 만들어지므로 가짜로 바꿀 수 없고, 그 절차는 여러 컨텍스트가 그대로 함께 쓴다.
 
+use std::ops::RangeInclusive;
+
 use core_platform::{DiskDir, DiskFile, RawPath};
 use core_types::Lang;
-use structure_domain::{Lines, RawConfig, RawCoverageRule, RawImport, SourceFacts, SourceKind, Unparseable};
+use structure_domain::{Hits, RawConfig, RawCoverageRule, RawImport, SourceFacts, SourceKind, Unparseable};
 
 /// archcheck.toml 의 글을 타입만 맞춘 값으로 읽는다. 뜻의 검증은 domain 이 한다.
 pub trait ConfigPort {
@@ -66,6 +68,8 @@ pub trait CoveragePort {
     /// 이 소스에 실행할 코드가 있는가. 타입만 적은 파일은 도구가 원래 보고서에 넣지 않는다.
     /// 없음이 확실할 때만 거짓이다. 모르면서 없다고 하면 재지 않은 파일이 통과한다.
     fn runs(&self, lang: Lang, text: &str) -> bool;
+    /// 소스 안에 함께 적은 테스트의 줄 번호.
+    fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>>;
 }
 
 /// 보고서가 말한 파일 하나.
@@ -73,5 +77,5 @@ pub trait CoveragePort {
 pub struct Reported {
     /// 도구가 적은 그대로다. 절대 경로일 수도, 어떤 폴더 기준일 수도 있다.
     pub path: String,
-    pub lines: Lines,
+    pub hits: Hits,
 }

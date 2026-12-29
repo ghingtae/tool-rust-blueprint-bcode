@@ -411,6 +411,12 @@ tests() {
     step "테스트" run_tests
     return
   fi
+  # 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다.
+  if [ "$stage" = pre-push ]; then same="git diff --quiet HEAD"; else same="git diff --quiet"; fi
+  if git ls-files --error-unmatch "$coverage_rule" >/dev/null 2>&1 && ! $same -- "$coverage_rule"; then
+    echo "bcode: $coverage_rule 를 고쳐 놓고 커밋에 넣지 않았다. git add $coverage_rule 로 넣거나 git restore $coverage_rule 로 되돌린다." >&2
+    failed "커버리지"
+  fi
   BCODE_COVERAGE="$(mktemp -d)" || failed "커버리지"
   export BCODE_COVERAGE
   trap 'rm -rf "$BCODE_COVERAGE"' EXIT

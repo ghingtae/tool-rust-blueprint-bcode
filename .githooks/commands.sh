@@ -33,7 +33,8 @@ lint() {
 run_tests() {
   sh scripts/dev_bin.sh
   # 테스트를 돌리며 덮은 줄도 잰다. 손으로 돌리면 보고서를 버린다.
-  set -- "cargo llvm-cov --workspace --locked --lcov --output-path '${BCODE_COVERAGE:-$(mktemp -d)}/rust.info'"
+  export BCODE_COVERAGE="${BCODE_COVERAGE:-$(mktemp -d)}"
+  set -- 'cargo llvm-cov --workspace --locked --lcov --output-path "$BCODE_COVERAGE/rust.info"'
   for file in tests/test_*.py; do
     name="${file##*/}"
     set -- "$@" "python3 -m unittest tests.${name%.py}"

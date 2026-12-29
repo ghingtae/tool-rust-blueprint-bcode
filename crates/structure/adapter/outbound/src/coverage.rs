@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use regex::Regex;
+use quick_xml::events::{BytesStart, Event};
 use serde::Deserialize;
 use structure_application::port::Reported;
-use structure_domain::{Lines, RawCoverageRule};
+use structure_domain::{Hits, Lines, RawCoverageRule};
 use toml::Value;
 
 use crate::config::table;
@@ -67,13 +67,9 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     if current.is_some() {
         return Err("LCOV 가 중간에서 끊겼다".to_owned());
     }
-    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let files = files.into_iter().map(|(path, lines)| Reported {
         path: path.to_owned(),
-        lines: Lines {
-            covered: count(lines.values().filter(|hit| **hit).count()),
-            total: count(lines.len()),
-        },
+        hits: Hits::ByLine(lines),
     });
     Ok(files.collect())
 }
@@ -123,12 +119,17 @@ struct XcodeFile {
 }
 
 fn json(text: &str) -> Result<Vec<Reported>, String> {
-    let of = |path, covered, total| Reported {
-        path,
-        lines: Lines { covered, total },
+    let of = |path: String, covered, total| {
+        if covered > total {
+            return Err(format!("덮은 줄이 모든 줄보다 많다: {path}"));
+        }
+        Ok(Reported {
+            path,
+            hits: Hits::Counts(Lines { covered, total }),
+        })
     };
     let read = serde_json::from_str(text).map_err(|_| "llvm-cov 나 xccov 의 JSON 이 아니다".to_owned())?;
-    Ok(match read {
+    match read {
         Json::Llvm { data } => {
             let files = data.into_iter().flat_map(|export| export.files);
             files
@@ -139,56 +140,66 @@ fn json(text: &str) -> Result<Vec<Reported>, String> {
             let files = targets.into_iter().flat_map(|target| target.files);
             files.map(|file| of(file.path, file.covered_lines, file.executable_lines)).collect()
         }
-    })
+    }
 }
 
-/// `<package name="com/shop"><sourcefile name="Order.kt"><counter type="LINE" missed="1" covered="2"/>`.
-/// class 와 method 에도 같은 counter 가 있어 sourcefile 안의 것만 센다.
+/// `<package name="com/shop"><sourcefile name="Order.kt"><line nr="3" mi="0" ci="4"/>`. `ci` 는 지나간 명령의 수다.
 fn jacoco(text: &str) -> Result<Vec<Reported>, String> {
-    let tags = Regex::new(r#"<(/?)(package|sourcefile|counter)\b([^>]*)>"#).map_err(|e| e.to_string())?;
-    let attributes = Regex::new(r#"(\w+)="([^"]*)""#).map_err(|e| e.to_string())?;
-    if !text.contains("<report") {
-        return Err("JaCoCo 의 XML 이 아니다".to_owned());
-    }
-    if !text.trim_end().ends_with("</report>") {
-        return Err("JaCoCo 의 XML 이 중간에서 끊겼다".to_owned());
-    }
-    let (mut package, mut file, mut found) = (String::new(), None::<String>, Vec::new());
-    for tag in tags.captures_iter(text) {
-        let part = |index: usize| tag.get(index).map_or("", |m| m.as_str());
-        let value = |name: &str| {
-            let mut all = attributes.captures_iter(part(3));
-            all.find(|pair| pair.get(1).is_some_and(|key| key.as_str() == name))
-                .and_then(|pair| pair.get(2).map(|value| value.as_str().to_owned()))
+    let broken = |e: &dyn std::fmt::Display| format!("JaCoCo 의 XML 을 읽지 못했다: {e}");
+    let mut reader = quick_xml::Reader::from_str(text);
+    let (mut package, mut file, mut found) = (String::new(), None::<(String, BTreeMap<u64, bool>)>, Vec::new());
+    let (mut depth, mut is_report) = (0_u32, false);
+    loop {
+        let event = reader.read_event().map_err(|e| broken(&e))?;
+        let (tag, empty) = match &event {
+            Event::Start(tag) => (tag, false),
+            Event::Empty(tag) => (tag, true),
+            Event::End(tag) => {
+                depth = depth.saturating_sub(1);
+                if tag.name().as_ref() == b"sourcefile" {
+                    found.extend(file.take().map(|(path, lines)| Reported {
+                        path,
+                        hits: Hits::ByLine(lines),
+                    }));
+                }
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
         };
-        let named = || value("name").ok_or_else(|| format!("JaCoCo 의 {} 에 name 이 없다", part(2)));
-        match (part(1), part(2)) {
-            ("/", "sourcefile") => file = None,
-            ("", "package") => package = named()?,
+        depth += u32::from(!empty);
+        match tag.name().as_ref() {
+            b"report" => is_report = true,
+            b"package" => package = attribute(tag, "name")?,
             // 줄 정보가 없는 파일은 `<sourcefile name="A.java"/>` 로 끝난다.
-            ("", "sourcefile") if !part(3).ends_with('/') => file = Some(named()?),
-            ("", "counter") if value("type").as_deref() == Some("LINE") => {
-                let Some(name) = &file else { continue };
-                let number = |key: &str| value(key).and_then(|n| n.parse::<u64>().ok());
-                let (Some(missed), Some(covered)) = (number("missed"), number("covered")) else {
-                    return Err(format!("JaCoCo 의 줄 수를 읽지 못했다: {name}"));
-                };
-                found.push(Reported {
-                    path: if package.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{package}/{name}")
-                    },
-                    lines: Lines {
-                        covered,
-                        total: missed.saturating_add(covered),
-                    },
-                });
+            b"sourcefile" if !empty => {
+                let name = attribute(tag, "name")?;
+                let path = if package.is_empty() { name } else { format!("{package}/{name}") };
+                file = Some((path, BTreeMap::new()));
+            }
+            b"line" => {
+                let number = |name: &str| attribute(tag, name)?.parse::<u64>().map_err(|e| broken(&e));
+                let (at, covered) = (number("nr")?, number("ci")? > 0);
+                if let Some((_, lines)) = &mut file {
+                    lines.insert(at, covered);
+                }
             }
             _ => {}
         }
     }
+    if !is_report {
+        return Err("JaCoCo 의 XML 이 아니다".to_owned());
+    }
+    if depth > 0 {
+        return Err("JaCoCo 의 XML 이 중간에서 끊겼다".to_owned());
+    }
     Ok(found)
+}
+
+fn attribute(tag: &BytesStart<'_>, name: &str) -> Result<String, String> {
+    let missing = || format!("JaCoCo 의 {} 에 {name} 이 없다", String::from_utf8_lossy(tag.name().as_ref()));
+    let found = tag.try_get_attribute(name).map_err(|e| e.to_string())?.ok_or_else(missing)?;
+    Ok(found.unescape_value().map_err(|e| e.to_string())?.into_owned())
 }
 
 #[cfg(test)]
@@ -197,7 +208,8 @@ mod tests {
 
     fn read(text: &str) -> Vec<(String, u64, u64)> {
         let files = report(text).unwrap();
-        files.into_iter().map(|f| (f.path, f.lines.covered, f.lines.total)).collect()
+        let counted = files.into_iter().map(|f| (f.path, f.hits.lines()));
+        counted.map(|(path, lines)| (path, lines.covered, lines.total)).collect()
     }
 
     #[test]
@@ -213,20 +225,17 @@ mod tests {
         assert!(report(r#"{"data":[{"files":[{"filename":"a"}]}]}"#).is_err());
         assert!(report("").is_err());
         assert!(report("<html></html>").is_err());
-        let counter = r#"<counter type="LINE" missed="1" covered="1"/>"#;
-        assert!(
-            report(&format!(
-                r#"<report><package name=""><sourcefile name="A.kt">{counter}</sourcefile>"#
-            ))
-            .is_err()
-        );
-        assert!(
-            report(&format!(
-                "<report><package name=\"\"><sourcefile>{counter}</sourcefile></package></report>"
-            ))
-            .is_err()
-        );
-        assert!(report("<report><package></package></report>").is_err());
+        let line = r#"<line nr="1" mi="0" ci="1"/>"#;
+        for broken in [
+            format!(r#"<report><package name=""><sourcefile name="A.kt">{line}</sourcefile>"#),
+            format!(r#"<report><package name=""><sourcefile name="A.kt">{line}</report>"#),
+            format!(r#"<report><package name=""><sourcefile>{line}</sourcefile></package></report>"#),
+            r#"<report><package name=""><sourcefile name="A.kt"><line nr="1"/></sourcefile></package></report>"#.to_owned(),
+            "<report><package></package></report>".to_owned(),
+        ] {
+            assert!(report(&broken).is_err(), "{broken}");
+        }
+        assert!(report(r#"{"targets":[{"files":[{"path":"a","coveredLines":7,"executableLines":1}]}]}"#).is_err());
     }
 
     #[test]
@@ -238,9 +247,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_file_counter_of_jacoco_counts() {
-        let text = r#"<?xml version="1.0"?><report name="x"><package name="com/shop"><class name="com/shop/A" sourcefilename="A.kt"><method name="f"><counter type="LINE" missed="9" covered="9"/></method></class><sourcefile name="Empty.kt"/><sourcefile name="A.kt"><line nr="1"/><counter type="INSTRUCTION" missed="7" covered="7"/><counter type="LINE" missed="1" covered="3"/></sourcefile><counter type="LINE" missed="8" covered="8"/></package></report>"#;
-        assert_eq!(vec![("com/shop/A.kt".to_owned(), 3, 4)], read(text));
+    fn the_lines_of_a_jacoco_file_are_read() {
+        let text = r#"<?xml version="1.0"?><!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd"><report name="x"><package name="com/shop"><class name="com/shop/A" sourcefilename="A.kt"><method name="f"><counter type="LINE" missed="9" covered="9"/></method></class><sourcefile name="Empty.kt"/><sourcefile name="A&amp;B.kt"><line nr="1" mi="0" ci="3" mb="0" cb="0"/><line nr="2" mi="1" ci="0" mb="0" cb="0"/><counter type="LINE" missed="1" covered="1"/></sourcefile></package></report>"#;
+        assert_eq!(vec![("com/shop/A&B.kt".to_owned(), 1, 2)], read(text));
     }
 
     #[test]

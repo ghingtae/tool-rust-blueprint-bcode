@@ -1,5 +1,8 @@
 //! 테스트가 코드의 줄을 얼마나 덮었는가. 전체와 자리(계층)마다 기준과 견준다. 전체만 보면 잘 덮인 안쪽이 빈 화면을 가린다.
 
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+
 use core_types::{Lang, Pattern};
 
 use crate::place::{Layer, Place};
@@ -48,15 +51,66 @@ impl Lines {
         self.total.saturating_sub(self.covered)
     }
 
-    /// 같은 파일을 잰 둘 가운데 많이 덮은 쪽. 더하면 줄을 두 번 센다.
-    pub const fn better(self, other: Self) -> Self {
-        if other.covered > self.covered { other } else { self }
-    }
-
     /// 내림한 비율. 올려 적으면 바닥으로 적은 값에 지금 코드가 닿지 못한다. 줄이 없으면 모자란 것도 없다.
     pub fn percent(self) -> Percent {
         let tenths = self.covered.saturating_mul(1000).checked_div(self.total).unwrap_or(1000);
         Percent(u16::try_from(tenths).unwrap_or(1000).min(1000))
+    }
+}
+
+/// 파일 하나에서 테스트가 지나간 줄.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hits {
+    /// 줄 번호마다 지나갔는가.
+    ByLine(BTreeMap<u64, bool>),
+    /// 줄 번호 없이 수만 적는 도구가 있다.
+    Counts(Lines),
+}
+
+impl Hits {
+    pub fn lines(&self) -> Lines {
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        match self {
+            Self::ByLine(lines) => Lines {
+                covered: count(lines.values().filter(|hit| **hit).count()),
+                total: count(lines.len()),
+            },
+            Self::Counts(lines) => *lines,
+        }
+    }
+
+    /// 같은 파일을 잰 두 보고서를 합친다. 어느 쪽에서든 지나갔으면 덮은 줄이다.
+    /// 줄 번호를 모르면 많이 덮은 쪽을 쓴다. 더하면 줄을 두 번 센다. 덮은 수가 같으면 빈 줄이 많은 쪽이다. 순서에 따라 달라지지 않는다.
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::ByLine(mut lines), Self::ByLine(more)) => {
+                for (number, hit) in more {
+                    *lines.entry(number).or_default() |= hit;
+                }
+                Self::ByLine(lines)
+            }
+            (one, other) => {
+                let (one, other) = (one.lines(), other.lines());
+                Self::Counts(if (other.covered, other.total) > (one.covered, one.total) {
+                    other
+                } else {
+                    one
+                })
+            }
+        }
+    }
+
+    /// 소스 안에 함께 적은 테스트의 줄을 뺀다. 테스트가 스스로 지나간 줄이 비율을 올린다.
+    #[must_use]
+    pub fn without(self, tests: &[RangeInclusive<u64>]) -> Self {
+        match self {
+            Self::ByLine(mut lines) => {
+                lines.retain(|number, _| !tests.iter().any(|range| range.contains(number)));
+                Self::ByLine(lines)
+            }
+            counts @ Self::Counts(_) => counts,
+        }
     }
 }
 
@@ -267,8 +321,10 @@ fn is_test_file(lang: Lang, path: &str) -> bool {
     match lang {
         Lang::TypeScript => name.contains(".test.") || name.contains(".spec.") || in_dir(&["__tests__", "__mocks__"]),
         Lang::Python => name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" || in_dir(&["tests"]),
-        // crate 의 코드는 src/ 안에만 있다. 밖에는 tests/, benches/, 빌드 스크립트가 있다.
-        Lang::Rust => !in_dir(&["src"]) || name == "tests.rs",
+        // `[lib] path` 로 src/ 없이 두는 crate 도 있다. src/ 밖에서는 cargo 가 정한 자리만 코드가 아니다.
+        Lang::Rust => {
+            name == "tests.rs" || (!in_dir(&["src"]) && (name == "build.rs" || in_dir(&["tests", "benches", "examples", "build"])))
+        }
         Lang::Java | Lang::Kotlin | Lang::Swift => false,
     }
 }
@@ -381,6 +437,7 @@ mod tests {
             ("ordering/domain/tests/order.rs", true),
             ("app/build.rs", true),
             ("app/build/watch.rs", true),
+            ("ordering/domain/rule.rs", false),
         ] {
             assert_eq!(test, is_test_file(Lang::Rust, path), "{path}");
         }
@@ -402,5 +459,18 @@ mod tests {
             vec![Group::Total, Group::Core],
             rule.floor().iter().map(|(at, _)| *at).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn two_reports_of_one_file_add_up_in_any_order() {
+        let by_line = |lines: &[(u64, bool)]| Hits::ByLine(lines.iter().copied().collect());
+        let (one, two) = (by_line(&[(1, true), (2, false)]), by_line(&[(1, false), (2, true)]));
+        assert_eq!(Lines { covered: 2, total: 2 }, one.clone().merge(two).lines());
+        let (few, many) = (
+            Hits::Counts(Lines { covered: 1, total: 1 }),
+            Hits::Counts(Lines { covered: 1, total: 2 }),
+        );
+        assert_eq!(few.clone().merge(many.clone()), many.clone().merge(few));
+        assert_eq!(Lines { covered: 1, total: 2 }, one.merge(many).lines());
     }
 }

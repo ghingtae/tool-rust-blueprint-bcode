@@ -1,10 +1,10 @@
 //! 테스트가 덮은 비율을 재는 유스케이스. 도구가 낸 보고서를 소스 폴더의 파일과 맞추고, 재지 않은 파일을 찾는다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use core_platform::{DiskFile, FsError, Presence, RawPath, read_text};
+use core_platform::{DiskFile, FsError, Presence, RawPath, nfc, read_text};
 use core_types::{Lang, Segments};
-use structure_domain::{ConfigError, CoverageRule, Group, Lines, MeasuredFile, classify, counts, locate_file};
+use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file};
 
 use crate::check::{find_config, list_sources};
 use crate::port::{ConfigPort, CoveragePort, Reported};
@@ -45,13 +45,15 @@ pub struct Coverage {
     pub files: Vec<MeasuredFile>,
 }
 
-/// 재야 하는 소스 파일.
+/// 소스 파일.
 struct Source {
     file: DiskFile,
     /// 설정 폴더 기준 경로.
     path: String,
     lang: Lang,
     group: Option<Group>,
+    /// 비율에 넣는가. 넣지 않는 파일도 보고서의 경로를 맞출 때는 본다. 빼 두면 그 파일의 비율을 이름이 같은 다른 파일의 것으로 안다.
+    counted: bool,
 }
 
 /// 기준 파일을 읽는다. 파일이 없으면 `None`.
@@ -75,42 +77,37 @@ pub fn measure(
 ) -> Result<Coverage, CoverageError> {
     let workspace = open(config, request)?;
     let sources = sources(&workspace, rule)?;
-    if sources.is_empty() {
+    let counted = || sources.iter().filter(|source| source.counted);
+    if counted().next().is_none() {
         return Ok(Coverage { files: Vec::new() });
     }
-    let mut reported = Vec::new();
+    let mut measured = BTreeMap::new();
     for raw in &request.reports {
         let file = raw.file_ends()?.here;
-        let read = port.report(&text_of(&file)?);
-        reported.extend(read.map_err(|why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", file.as_path().display())))?);
+        let unreadable = |why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", file.as_path().display()));
+        let reported = port.report(&text_of(&file)?).map_err(unreadable)?;
+        add(&mut measured, &workspace, &sources, reported)?;
     }
-    let measured = matched(&workspace, &sources, &reported)?;
-    let has_code = |source: &Source| Ok::<_, CoverageError>(port.runs(source.lang, &text_of(&source.file)?));
     let mut files = Vec::new();
     let mut unmeasured = Vec::new();
-    for source in &sources {
-        match measured.get(source.path.as_str()) {
-            Some(lines) => files.push(MeasuredFile {
+    for source in counted() {
+        let text = text_of(&source.file)?;
+        let hits = measured.remove(source.path.as_str());
+        // 이름만 있고 줄이 하나도 없는 파일도 재지 못한 것이다.
+        match hits.filter(|hits: &Hits| hits.lines().total > 0) {
+            Some(hits) => files.push(MeasuredFile {
                 path: source.path.clone(),
                 group: source.group,
-                lines: *lines,
+                lines: hits.without(&port.inline_tests(source.lang, &text)).lines(),
             }),
-            None if has_code(source)? => unmeasured.push(source.path.clone()),
+            None if port.runs(source.lang, &text) => unmeasured.push(source.path.clone()),
             None => {}
         }
     }
-    if files.iter().all(|file| file.lines.total == 0) {
-        // 파일 이름만 있고 줄이 하나도 없는 보고서도 재지 못한 것이다.
-        for source in &sources {
-            if has_code(source)? {
-                return Err(CoverageError::NoReport);
-            }
-        }
-    }
-    if unmeasured.is_empty() {
-        Ok(Coverage { files })
-    } else {
-        Err(CoverageError::Unmeasured(unmeasured))
+    match (files.is_empty(), unmeasured.is_empty()) {
+        (_, true) => Ok(Coverage { files }),
+        (false, false) => Err(CoverageError::Unmeasured(unmeasured)),
+        (true, false) => Err(CoverageError::NoReport),
     }
 }
 
@@ -138,13 +135,17 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             };
             let path = workspace.config_dir.report_path(file.as_path()).as_str().to_owned();
             let lang = kind.lang(&decl.lang);
-            let left_out = !counts(kind, lang, &segments.joined())
-                || declared.generated.iter().any(|pattern| pattern.matches(&path))
-                || rule.is_some_and(|rule| rule.excludes(&path));
-            if !left_out {
-                let group = group_of(&segments, workspace, index);
-                found.push(Source { file, path, lang, group });
-            }
+            let counted = counts(kind, lang, &segments.joined())
+                && !declared.generated.iter().any(|pattern| pattern.matches(&path))
+                && !rule.is_some_and(|rule| rule.excludes(&path));
+            let group = group_of(&segments, workspace, index);
+            found.push(Source {
+                file,
+                path,
+                lang,
+                group,
+                counted,
+            });
         }
     }
     Ok(found)
@@ -156,41 +157,73 @@ fn group_of(segments: &Segments, workspace: &Workspace, index: usize) -> Option<
     Group::of(&locate_file(segments, &workspace.declared, lang).ok()?)
 }
 
-/// 소스마다의 줄 수. 같은 파일을 여러 보고서가 말하면 가장 많이 덮은 것 하나를 쓴다.
-fn matched<'s>(workspace: &Workspace, sources: &'s [Source], reported: &[Reported]) -> Result<BTreeMap<&'s str, Lines>, CoverageError> {
-    let mut measured: BTreeMap<&str, Lines> = BTreeMap::new();
+/// 보고서 하나를 소스와 맞춰 더한다. 상대 경로는 도구를 돌린 폴더 기준이라 어느 폴더인지 찾아야 한다.
+/// 두 곳에 맞으면, 이 보고서의 다른 파일이 한 곳에만 맞는 폴더를 고른다. 그래도 모르면 짐작하지 않는다.
+fn add<'s>(
+    measured: &mut BTreeMap<&'s str, Hits>,
+    workspace: &Workspace,
+    sources: &'s [Source],
+    reported: Vec<Reported>,
+) -> Result<(), CoverageError> {
+    let mut placed = Vec::new();
     for report in reported {
         let shown = report.path.replace('\\', "/");
-        let shown = shown.strip_prefix("./").unwrap_or(&shown);
+        let shown = nfc(shown.strip_prefix("./").unwrap_or(&shown));
         let absolute = shown.starts_with('/') || shown.get(1..3) == Some(":/");
-        let found: Vec<&Source> = if absolute {
+        let found: Vec<(&str, &str)> = if absolute {
             // 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).
-            let ends = RawPath::new(shown).file_ends()?;
+            let ends = RawPath::new(&shown).file_ends()?;
             let here: Vec<String> = ends
                 .each()
                 .map(|file| workspace.config_dir.report_path(file.as_path()).as_str().to_owned())
                 .collect();
-            sources.iter().filter(|source| here.contains(&source.path)).collect()
+            let same = sources.iter().filter(|source| here.contains(&source.path));
+            same.map(|source| (source.path.as_str(), "")).collect()
         } else {
-            let tail = format!("/{shown}");
-            let exact = sources.iter().filter(|source| source.path == shown);
-            let below = sources.iter().filter(|source| source.path.ends_with(&tail));
-            let exact: Vec<&Source> = exact.collect();
-            if exact.is_empty() { below.collect() } else { exact }
+            sources
+                .iter()
+                .filter_map(|source| Some((source.path.as_str(), folder_above(&source.path, &shown)?)))
+                .collect()
         };
+        placed.push((shown, found, report.hits));
+    }
+    let sure: BTreeSet<&str> = placed
+        .iter()
+        .filter_map(|(_, found, _)| match found.as_slice() {
+            [(_, folder)] => Some(*folder),
+            _ => None,
+        })
+        .collect();
+    for (shown, mut found, hits) in placed {
+        if found.len() > 1 {
+            let likely: Vec<_> = found.iter().copied().filter(|(_, folder)| sure.contains(folder)).collect();
+            if let [one] = likely.as_slice() {
+                found = vec![*one];
+            }
+        }
         match found.as_slice() {
             [] => {}
-            [source] => {
-                let best = measured.entry(source.path.as_str()).or_insert(report.lines);
-                *best = best.better(report.lines);
+            [(path, _)] => {
+                let hits = match measured.remove(path) {
+                    Some(before) => before.merge(hits),
+                    None => hits,
+                };
+                measured.insert(path, hits);
             }
-            [first, second, ..] => {
+            [(first, _), (second, _), ..] => {
                 return Err(CoverageError::Unreadable(format!(
-                    "보고서의 '{shown}' 이 {} 인지 {} 인지 알 수 없다. 도구가 절대 경로를 적게 한다",
-                    first.path, second.path
+                    "보고서의 '{shown}' 이 {first} 인지 {second} 인지 알 수 없다. 도구가 절대 경로를 적게 한다"
                 )));
             }
         }
     }
-    Ok(measured)
+    Ok(())
+}
+
+/// `path` 가 어느 폴더 아래의 `shown` 이면 그 폴더. macOS 의 도구는 한글을 풀어 적기도 해서 모아 견준다.
+fn folder_above<'p>(path: &'p str, shown: &str) -> Option<&'p str> {
+    let depth = shown.split('/').count();
+    let start = path.rmatch_indices('/').nth(depth - 1).map(|(at, _)| at);
+    let (folder, tail) = start.map_or(("", path), |at| (path.get(..at).unwrap_or(""), path.get(at + 1..).unwrap_or("")));
+    (tail == shown || nfc(tail) == shown).then_some(folder)
 }

@@ -49,9 +49,13 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         return r
 
-    def without_coverage(self):
-        """비율은 test_coverage_hook.py 가 본다. 새 레포에 저절로 켜진 것을 끈다."""
-        self.git("rm", "-qf", ".githooks/coverage.toml")
+    def notice_when_measured(self, repo):
+        """커버리지까지 켠 레포에서 세션을 시작할 때의 안내. 켜지 않은 레포의 안내는 test_coverage_hook.py 가 본다."""
+        rule = repo / ".githooks/coverage.toml"
+        rule.write_text("minimum = 80\n")
+        said = self.script("notice", CLAUDE_PROJECT_DIR=str(repo)).stdout
+        rule.unlink()
+        return said
 
     def package(self, folder, **scripts):
         (folder / "package.json").write_text(json.dumps({"scripts": scripts}))
@@ -164,7 +168,6 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)
-        self.without_coverage()
         r = self.commit("src/ordering/domain/order.ts", "export const x = 1;\n")
         self.assertNotEqual(0, r.returncode)
         self.assertIn("structure.md 이 코드와 다르다", r.stderr)
@@ -524,7 +527,7 @@ class GitHooks(unittest.TestCase):
 
     def test_an_old_version_of_the_hooks_is_told(self):
         self.install()
-        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+        self.assertEqual("", self.notice_when_measured(self.repo))
         (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
         self.assertIn(" install ", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
 
@@ -1354,7 +1357,7 @@ class GitHooks(unittest.TestCase):
         self.assertIn("꺼져 있다", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
         self.assertEqual(0, self.script("on", str(self.repo)).returncode)
         self.assertTrue(os.access(self.repo / ".githooks/pre-commit", os.X_OK))
-        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+        self.assertEqual("", self.notice_when_measured(self.repo))
 
     def test_a_failed_install_leaves_what_another_worktree_turned_on(self):
         self.commit()
@@ -1682,9 +1685,6 @@ class GitHooks(unittest.TestCase):
 
     def test_this_repo_runs_the_same_hooks_it_hands_out(self):
         for file in (HARNESS / "templates/githooks").iterdir():
-            # 이 레포는 이미 있던 코드라 지금 비율을 바닥으로 적는다.
-            if file.name == "coverage.toml":
-                continue
             self.assertEqual(file.read_bytes(), (HARNESS / ".githooks" / file.name).read_bytes(), file.name)
 
     def test_tests_that_use_git_do_not_touch_this_repo(self):
@@ -1695,7 +1695,6 @@ class GitHooks(unittest.TestCase):
 
     def test_an_empty_new_repo_can_commit_and_starts_checking_when_code_appears(self):
         self.install()
-        self.without_coverage()
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("src 에 코드가 아직 없어", r.stderr)
@@ -1762,7 +1761,7 @@ class GitHooks(unittest.TestCase):
         self.assertTrue(os.access(clone / ".githooks/pre-commit", os.X_OK))
         r = self.script("on", str(clone))
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(clone)).stdout)
+        self.assertEqual("", self.notice_when_measured(clone))
         self.assertIn("mine", self.git("commit", "--allow-empty", "-m", "x", cwd=clone).stderr)
 
     def test_hooks_the_repo_made_itself_in_the_same_folder_are_kept(self):
@@ -1864,7 +1863,6 @@ class GitHooks(unittest.TestCase):
 
     def test_a_computer_without_the_plugin_says_the_structure_was_not_checked(self):
         self.install("--lint", "true", "--test", "true", "--build", "true")
-        self.without_coverage()
         del self.env["BCODE_HOME"]
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)

@@ -12,6 +12,7 @@ mod runs;
 mod text;
 mod tsc;
 
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
@@ -45,6 +46,10 @@ impl CoveragePort for CoverageReports {
 
     fn runs(&self, lang: Lang, text: &str) -> bool {
         runs::runs(lang, text)
+    }
+
+    fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
+        runs::inline_tests(lang, text)
     }
 }
 
