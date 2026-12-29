@@ -141,7 +141,7 @@ class CoverageHook(unittest.TestCase):
         self.write("lower", "")
         r = self.commit()
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("커밋에 넣지 않았다", r.stderr)
+        self.assertIn("커밋에 들어 있지 않다", r.stderr)
 
     def test_a_rule_lowered_only_in_the_folder_is_not_used(self):
         self.install()
@@ -151,7 +151,7 @@ class CoverageHook(unittest.TestCase):
         self.rule.write_text("minimum = 0\n")
         r = self.git("commit", "-q", "-m", "x")
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("git add .githooks/coverage.toml", r.stderr)
+        self.assertIn("git add -f .githooks/coverage.toml", r.stderr)
         self.assertEqual(0, self.commit().returncode, "커밋에 넣으면 보는 사람이 안다")
         self.rule.write_text("minimum = 1\n")
         self.assertNotEqual(0, self.run_in("sh", ".githooks/run.sh", "pre-push").returncode)
@@ -178,7 +178,7 @@ class CoverageHook(unittest.TestCase):
             self.write("archcheck.toml", (self.repo / "archcheck.toml").read_text().replace("[[root]]", 'generated = ["**/rule.py"]\n[[root]]', 1))
             r = self.git("commit", "-q", "--allow-empty", "-m", "x")
             self.assertNotEqual(0, r.returncode)
-            self.assertIn("git add archcheck.toml", r.stderr)
+            self.assertIn("git add -f archcheck.toml", r.stderr)
 
     def test_a_new_repo_is_not_blocked_by_a_test_command_that_does_not_measure(self):
         told = self.install(test="true")
@@ -197,6 +197,27 @@ class CoverageHook(unittest.TestCase):
         self.assertIn(".gitignore", self.install())
         self.assertFalse(self.rule.exists())
         self.assertTrue((self.repo / ".githooks/pre-commit").exists())
+        self.rule.write_text("minimum = 0\n")
+        r = self.commit()
+        self.assertNotEqual(0, r.returncode, "커밋에 들지 않는 기준은 다른 사람의 컴퓨터에서 쓰이지 않는다")
+        self.assertIn("git add -f", r.stderr)
+
+    def test_a_command_written_on_one_line_is_read_to_its_end(self):
+        self.install(test="true")
+        commands = self.repo / ".githooks/commands.sh"
+        commands.write_text('lint() { :; }\nrun_tests() { :; }\nbuild() {\n  echo "$BCODE_COVERAGE"\n}\n')
+        self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+        self.assertFalse(self.rule.exists())
+
+    def test_a_repo_without_the_rule_needs_no_report_folder(self):
+        self.install(test="true")
+        self.git("add", "-A")
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "mktemp").write_text("#!/bin/sh\nexit 1\n")
+        (bin_dir / "mktemp").chmod(0o755)
+        r = self.run_in("sh", ".githooks/run.sh", "pre-commit", PATH=f"{bin_dir}:{self.env['PATH']}")
+        self.assertEqual(0, r.returncode, r.stderr)
 
     def test_the_report_folder_is_given_before_the_rule_is_on(self):
         self.write(self.PATHS["rule"], "x = 1\n")

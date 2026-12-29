@@ -1,6 +1,7 @@
 //! 테스트가 덮은 비율을 재는 유스케이스. 도구가 낸 보고서를 소스 폴더의 파일과 맞추고, 재지 않은 파일을 찾는다.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use core_platform::{DiskFile, FsError, Presence, RawPath, nfc, read_text};
 use core_types::{Lang, Segments};
@@ -78,7 +79,8 @@ pub fn measure(
     request: &CoverageRequest,
 ) -> Result<Coverage, CoverageError> {
     let workspace = open(config, request)?;
-    let sources = sources(&workspace, rule)?;
+    let mut sources = sources(&workspace, rule)?;
+    leave_out_test_modules(port, &mut sources)?;
     let counted = || sources.iter().filter(|source| source.counted);
     if counted().next().is_none() {
         return Ok(Coverage { files: Vec::new() });
@@ -94,15 +96,16 @@ pub fn measure(
     let mut unmeasured = Vec::new();
     for source in counted() {
         let text = text_of(&source.file)?;
-        let hits = measured.remove(source.path.as_str());
+        let tests = port.inline_tests(source.lang, &text);
+        let hits = measured.remove(source.path.as_str()).map(|hits: Hits| hits.without(&tests));
         // 이름만 있고 줄이 하나도 없는 파일도 재지 못한 것이다.
-        match hits.filter(|hits: &Hits| hits.lines().total > 0) {
+        match hits.filter(|hits| hits.lines().total > 0) {
             Some(hits) => files.push(MeasuredFile {
                 path: source.path.clone(),
                 group: source.group,
-                lines: hits.without(&port.inline_tests(source.lang, &text)).lines(),
+                lines: hits.lines(),
             }),
-            None if port.runs(source.lang, &source.path, &text) => unmeasured.push(source.path.clone()),
+            None if port.runs(source.lang, &source.path, &outside(&text, &tests)) => unmeasured.push(source.path.clone()),
             None => {}
         }
     }
@@ -111,6 +114,37 @@ pub fn measure(
         (false, false) => Err(CoverageError::Unmeasured(unmeasured)),
         (true, false) => Err(CoverageError::NoReport),
     }
+}
+
+/// `#[cfg(test)] mod support;` 로 부르는 `support.rs` 는 테스트다.
+fn leave_out_test_modules(port: &dyn CoveragePort, sources: &mut [Source]) -> Result<(), CoverageError> {
+    let mut tests = Vec::new();
+    for source in sources.iter().filter(|source| source.lang == Lang::Rust) {
+        let (folder, name) = source.path.rsplit_once('/').unwrap_or(("", &source.path));
+        let inside = match name {
+            "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
+            _ => source.path.trim_end_matches(".rs").to_owned(),
+        };
+        let modules = port.test_modules(source.lang, &text_of(&source.file)?);
+        tests.extend(modules.into_iter().map(|module| format!("{inside}/{module}")));
+    }
+    for source in sources {
+        let of = |module: &String| {
+            source
+                .path
+                .strip_prefix(module.as_str())
+                .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+        };
+        source.counted &= !tests.iter().any(of);
+    }
+    Ok(())
+}
+
+/// 테스트의 줄을 뺀 글.
+fn outside(text: &str, tests: &[RangeInclusive<u64>]) -> String {
+    let lines = (1_u64..).zip(text.lines());
+    let kept = lines.filter(|(number, _)| !tests.iter().any(|range| range.contains(number)));
+    kept.map(|(_, line)| line).collect::<Vec<_>>().join("\n")
 }
 
 fn open(config: &dyn ConfigPort, request: &CoverageRequest) -> Result<Workspace, CoverageError> {
@@ -186,20 +220,23 @@ fn add<'s>(
                     relative.push((shown, hits));
                     continue;
                 }
-                // 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).
-                let ends = RawPath::new(&shown).file_ends()?;
-                let mut here = ends
-                    .each()
-                    .map(|file| nfc(workspace.config_dir.report_path(file.as_path()).as_str()));
-                found.extend(here.find_map(|path| known.get(&path)).map(|path| (*path, hits)));
+                found.extend(on_disk(&RawPath::new(&shown), workspace, &known)?.map(|path| (path, hits)));
             }
         }
     }
     if !relative.is_empty() {
         let shown: Vec<&str> = relative.iter().map(|(shown, _)| shown.as_str()).collect();
         let folder = folder_of(&shown, workspace, sources, &known)?;
-        let joined = relative.into_iter().map(|(shown, hits)| (known.get(&inside(folder, &shown)), hits));
-        found.extend(joined.filter_map(|(path, hits)| Some((*path?, hits))));
+        for (shown, hits) in relative {
+            let path = inside(folder, &shown);
+            // 설정 폴더 밖의 소스 폴더는 절대 경로로 안다.
+            let source = if path.starts_with("../") {
+                on_disk(&workspace.config_dir.join_raw(&path), workspace, &known)?
+            } else {
+                known.get(&path).copied()
+            };
+            found.extend(source.map(|source| (source, hits)));
+        }
     }
     if !packaged.is_empty() {
         found.extend(by_package(port, sources, packaged)?);
@@ -209,6 +246,15 @@ fn add<'s>(
         measured.insert(path, before.merge(hits));
     }
     Ok(())
+}
+
+/// 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).
+fn on_disk<'s>(path: &RawPath, workspace: &Workspace, known: &BTreeMap<String, &'s str>) -> Result<Option<&'s str>, CoverageError> {
+    let ends = path.file_ends()?;
+    let mut here = ends
+        .each()
+        .map(|file| nfc(workspace.config_dir.report_path(file.as_path()).as_str()));
+    Ok(here.find_map(|path| known.get(&path).copied()))
 }
 
 /// 상대 경로는 도구를 돌린 폴더 기준인데, 보고서에는 그 폴더가 없다. 한 보고서의 폴더는 하나이므로, 적힌 파일이 가장 많이 있는 곳을 고른다.
@@ -254,7 +300,9 @@ fn inside(folder: &str, shown: &str) -> String {
     let folder = nfc(folder);
     let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
     for part in shown.split('/') {
-        if part != ".." || parts.pop().is_none() {
+        if part == ".." && parts.last().is_some_and(|last| *last != "..") {
+            parts.pop();
+        } else {
             parts.push(part);
         }
     }

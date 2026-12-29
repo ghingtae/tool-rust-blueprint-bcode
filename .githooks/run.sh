@@ -413,19 +413,21 @@ committed() {
 # 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다. git diff 는 무시하라고 적어 둔 변경을 말하지 않아 내용을 견준다.
 same_as_committed() {
   for file in "$coverage_rule" archcheck.toml; do
-    saved="$(committed "$file")"
-    [ -n "$saved" ] && [ "$saved" != "$(git hash-object "$file")" ] || continue
-    echo "bcode: $file 를 고쳐 놓고 커밋에 넣지 않았다. git add $file 로 넣거나 git restore $file 로 되돌린다." >&2
+    [ "$(committed "$file")" != "$(git hash-object "$file")" ] || continue
+    echo "bcode: $file 의 지금 내용이 커밋에 들어 있지 않다. git add -f $file 로 넣거나 git restore $file 로 되돌린다." >&2
     failed "커버리지"
   done
 }
 
 tests() {
   # 기준을 켜기 전에도 준다. 보고서를 만드는 명령부터 넣고 지금 비율을 재기 때문이다.
-  BCODE_COVERAGE="$(mktemp -d)" || failed "커버리지"
-  export BCODE_COVERAGE
-  trap 'rm -rf "$BCODE_COVERAGE"' EXIT
-  trap 'exit 1' HUP INT TERM
+  if BCODE_COVERAGE="$(mktemp -d)"; then
+    export BCODE_COVERAGE
+    trap 'rm -rf "$BCODE_COVERAGE"' EXIT
+    trap 'exit 1' HUP INT TERM
+  elif [ -e "$coverage_rule" ]; then
+    failed "커버리지"
+  fi
   if [ ! -e "$coverage_rule" ]; then
     # 지우기만 해서 검사를 끄지 못하게 한다. 끄려면 지운 것을 커밋하는 사람이 이 줄을 본다.
     if [ -n "$(committed "$coverage_rule")" ]; then

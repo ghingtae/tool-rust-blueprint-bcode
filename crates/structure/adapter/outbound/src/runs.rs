@@ -16,22 +16,25 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
         // 함수 밖에서 실행되는 것은 `LazyLock::new(|| ...)` 같은 클로저뿐이다.
         Lang::Rust => has_function(&code.replace('\n', " "), &["fn"], false) || has_closure(&code),
         // 맨 바깥의 글이 그대로 실행되는 파일은 main.swift 하나다.
-        Lang::Swift => path.rsplit('/').next() == Some("main.swift") || opens_code(&code, lang) || code.lines().any(is_called_property),
+        Lang::Swift => path.rsplit('/').next() == Some("main.swift") || opens_code(&code, lang) || code.lines().any(is_set_property),
         // const 는 컴파일할 때 값으로 바뀐다.
         Lang::Kotlin => {
-            opens_code(&code, lang)
+            makes_class(&code)
+                || opens_code(&code, lang)
                 || code.contains(" by ")
                 || has_function(&code.replace("const val", "const"), &["fun", "get", "val", "var"], true)
         }
-        // `static final Map M = Map.of();` 처럼 값을 불러서 넣는 필드.
-        Lang::Java => opens_code(&code, lang) || code.lines().any(is_called_field),
+        // 남은 것은 interface 다. `Map M = Map.of();` 처럼 값을 불러서 넣는 필드는 실행된다.
+        Lang::Java => makes_class(&code) || opens_code(&code, lang) || without_arguments(&code).split(';').any(is_called_field),
     }
 }
 
 /// `package com.shop.ordering;` 의 이름. 적지 않았으면 빈 글이다.
 pub(crate) fn package(text: &str) -> String {
     let code = bare(Lang::Java, text);
-    let declared = code.lines().find_map(|line| line.trim().strip_prefix("package "));
+    let declared = code
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("package").filter(|name| name.starts_with([' ', '\t'])));
     let name = declared.and_then(|name| name.split(';').next()).unwrap_or("");
     name.trim().replace('`', "")
 }
@@ -67,11 +70,30 @@ pub(crate) fn inline_tests(lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
     found
 }
 
+/// `#[cfg(test)] mod support;` 로 따로 둔 파일의 이름.
+pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let ranges = inline_tests(lang, text).into_iter();
+    let named = ranges.filter_map(|range| {
+        let index = |number: u64| usize::try_from(number).ok()?.checked_sub(1);
+        let item = lines.get(index(*range.start())?..=index(*range.end())?)?.join(" ");
+        let (_, declared) = item.split_once("mod ")?;
+        let (name, _) = declared.split_once(';')?;
+        name.chars().all(|c| c.is_alphanumeric() || c == '_').then(|| name.to_owned())
+    });
+    named.collect()
+}
+
 /// 줄이 테스트에만 붙는 표시로 시작하면 그 뒤의 글. `#[tokio::test]` 처럼 도구마다 이름이 있다.
 fn after_test_attribute(line: &str) -> Option<&str> {
     let inside = line.strip_prefix("#[")?;
     let name = inside.split(['(', ']', ' ', '=']).next()?;
-    let only_in_tests = ["cfg(test)", "cfg(all(test,"].iter().any(|start| inside.starts_with(start));
+    // `cfg(all(unix, test))` 도 테스트에만 있다. `not` 과 `any` 가 들면 제품에도 들어갈 수 있다.
+    let mut words = inside
+        .split(']')
+        .next()?
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '"');
+    let only_in_tests = name == "cfg" && words.clone().any(|word| word == "test") && !words.any(|word| word == "not" || word == "any");
     let marks_a_test = ["test", "rstest", "test_case"].contains(&name.rsplit("::").next()?);
     (only_in_tests || marks_a_test).then(|| inside.split_once(']').map_or("", |(_, rest)| rest))
 }
@@ -86,7 +108,8 @@ fn python_runs(text: &str) -> bool {
     let described = ["\"\"\"", "'''", "\"", "'"]
         .iter()
         .find_map(|quote| start.strip_prefix(quote)?.split_once(quote));
-    !described.map_or(whole, |(_, rest)| rest).trim().is_empty()
+    let rest = described.map_or(whole, |(_, rest)| rest);
+    rest.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
 /// 설명을 빼고 문자열의 속을 비운 글. 줄은 그대로 나뉜다. 닫히지 않은 것은 설명이나 문자열이 아닐 수 있어 남긴다.
@@ -185,7 +208,14 @@ fn is_type_only(statement: &str) -> bool {
     let starts = |text: &str, words: &[&str]| words.iter().any(|word| text.starts_with(word));
     match statement.strip_prefix("export ") {
         Some(shared) => starts(shared, &["interface ", "type ", "declare ", "default interface ", "{", "*"]),
-        None => statement.is_empty() || statement == "\"\"" || starts(statement, &["interface ", "type ", "declare ", "import "]),
+        None if statement.is_empty() || statement == "\"\"" => true,
+        None => {
+            // `import ("./a").then(...)` 은 부르는 것이다.
+            let imports = statement
+                .strip_prefix("import ")
+                .is_some_and(|what| !what.trim_start().starts_with('('));
+            imports || starts(statement, &["interface ", "type ", "declare "])
+        }
     }
 }
 
@@ -237,19 +267,42 @@ fn opens_code(code: &str, lang: Lang) -> bool {
     false
 }
 
-/// Swift 의 `let a = load()`. 인스턴스를 만들 때 불려 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
-fn is_called_property(line: &str) -> bool {
+/// Swift 의 `var a = true`. 인스턴스를 만들 때 넣는 값이라 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
+fn is_set_property(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
     let in_a_type = line.starts_with([' ', '\t']) || line.contains('{');
     in_a_type
         && !line.contains("@Entry")
         && !words.contains(&"static")
         && (words.contains(&"let") || words.contains(&"var"))
-        && line.split_once(" = ").is_some_and(|(_, value)| value.contains('('))
+        && line.contains('=')
 }
 
-fn is_called_field(line: &str) -> bool {
-    !line.trim_start().starts_with('@') && line.split_once('=').is_some_and(|(_, value)| value.contains('('))
+/// JVM 의 클래스는 적지 않아도 생성자가 있어 보고서에 줄이 나온다. 나오지 않았으면 재지 않은 것이다.
+fn makes_class(code: &str) -> bool {
+    let code = code.replace("annotation class", "").replace("::class", "").replace(".class", "");
+    let words: Vec<&str> = code.split_whitespace().collect();
+    words.windows(2).any(|pair| match pair {
+        [word, name] => ["class", "enum", "record", "object"].contains(word) && name.starts_with(|c: char| c.is_alphabetic() || c == '{'),
+        _ => false,
+    })
+}
+
+/// 괄호의 속을 비운 글. 어노테이션의 `=` 가 필드의 것으로 보이지 않는다.
+fn without_arguments(code: &str) -> String {
+    let (mut out, mut depth) = (String::new(), 0_i32);
+    for c in code.chars() {
+        depth -= i32::from(c == ')');
+        if depth <= 0 {
+            out.push(c);
+        }
+        depth += i32::from(c == '(');
+    }
+    out
+}
+
+fn is_called_field(statement: &str) -> bool {
+    statement.split_once('=').is_some_and(|(_, value)| value.contains('('))
 }
 
 /// 값의 자리에 온 `|`. 패턴과 비트 연산의 `|` 앞에는 다른 값이 있다.
@@ -312,11 +365,11 @@ mod tests {
             ),
             (
                 Lang::Kotlin,
-                "interface P {\n    fun f(a: Int): Int\n    val b: Int\n}\ndata class S(val a: Int)\nenum class E(val a: Int) {\n}\nconst val A = 1\n",
+                "interface P {\n    fun f(a: Int): Int\n    val b: Int\n}\n@Uses(A::class)\nannotation class C(val a: Int)\nconst val A = 1\n",
             ),
             (
                 Lang::Java,
-                "@Tags({\"a\"})\npublic interface P {\n  int f(int a) throws E;\n}\nclass A {\n  static final int B = 1;\n  record C(int a) {}\n}\n",
+                "@Tags({\"a\"})\npublic interface P {\n  int f(int a) throws E;\n  @Named(value = \"a\") int B = 1;\n}\n",
             ),
             (Lang::TypeScript, "// const a\nexport type A = { a: string }\nexport * from './b'\n"),
             (
@@ -326,6 +379,8 @@ mod tests {
             (Lang::Python, "\"\"\"설명\"\"\"\n# 설명\n"),
             (Lang::Python, "r\"\"\"설명\"\"\"\n"),
             (Lang::Python, "\"설명\"\n"),
+            (Lang::Python, "\"\"\"설명\"\"\"  # 덧붙임\n"),
+            (Lang::Swift, "enum T {\n  static let a = Color()\n  case b\n}\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
         ];
@@ -347,6 +402,13 @@ mod tests {
             (Lang::Rust, "static A: LazyLock<u8> = LazyLock::new(|| 1);\n"),
             (Lang::Rust, "pub static A: fn(i32) -> i32 = |x| x * 2;\n"),
             (Lang::Kotlin, "fun f(a: Int) = a\n"),
+            (Lang::Kotlin, "class A : B(System.nanoTime())\n"),
+            (Lang::Kotlin, "data class S(val a: Int)\n"),
+            (Lang::Java, "class A {\n  private final long time =\n      System.nanoTime();\n}\n"),
+            (Lang::Java, "public interface A {\n  @Deprecated long T =\n      now();\n}\n"),
+            (Lang::Java, "public record C(int a) {}\n"),
+            (Lang::Swift, "struct Flag {\n  var enabled = true\n}\n"),
+            (Lang::TypeScript, "import (\"./a\").then(() => 1)\n"),
             (Lang::Kotlin, "class A {\n  init {\n    f()\n  }\n}\n"),
             (Lang::Kotlin, "val x = load()\n"),
             (Lang::Java, "class A {\n  int f() throws E {\n    return 1;\n  }\n}\n"),
@@ -382,6 +444,9 @@ mod tests {
         assert!(inline_tests(Lang::Swift, text).is_empty());
         let text = "#[cfg(test)]\nmod tests; // 설명\nfn a() {\n}\n#[test]\nfn b() {\n} // b\n#[tokio::test(flavor = \"x\")]\nasync fn c() {\n}\nfn d() {}\n#[cfg(not(test))]\nfn e() {}\n";
         assert_eq!(vec![1..=2, 5..=7, 8..=10], inline_tests(Lang::Rust, text));
+        assert_eq!(vec!["tests"], test_modules(Lang::Rust, text));
+        let text = "#[cfg(all(unix, test))]\nmod a {\n}\n#[cfg(any(test, unix))]\nmod b {\n}\n#[cfg(feature = \"test\")]\nmod c {\n}\n";
+        assert_eq!(vec![1..=3], inline_tests(Lang::Rust, text));
     }
 
     #[test]
@@ -391,7 +456,7 @@ mod tests {
                 "/* package a */\n@file:JvmName(\"A\")\npackage com.`in`.shop\nclass A\n",
                 "com.in.shop",
             ),
-            ("package com.shop; // 설명\nclass A {}\n", "com.shop"),
+            ("package\tcom.shop; // 설명\nclass A {}\n", "com.shop"),
             ("class A {}\n", ""),
         ] {
             assert_eq!(name, package(text));

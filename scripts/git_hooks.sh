@@ -189,7 +189,7 @@ without_coverage() {
 
 # commands.sh($1)의 테스트 명령이 보고서를 만드는가. 설명이나 다른 명령에 적힌 이름은 세지 않는다.
 makes_report() {
-  sed -n '/^run_tests()/,/^}/p' "$1" | sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' | grep -q BCODE_COVERAGE
+  awk '/^run_tests\(\)/ { on = 1 } on { print } on && (/^}/ || /^run_tests.*}[[:space:]]*$/) { exit }' "$1" | sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' | grep -q BCODE_COVERAGE
 }
 
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.

@@ -110,9 +110,13 @@ impl Hits {
     }
 
     /// 소스 안에 함께 적은 테스트의 줄을 뺀다. 테스트가 스스로 지나간 줄이 비율을 올린다.
+    /// 줄 번호가 없는 보고서에서는 뺄 수 없으므로 쓰지 않는다.
     #[must_use]
     pub fn without(mut self, tests: &[RangeInclusive<u64>]) -> Self {
         self.by_line.retain(|number, _| !tests.iter().any(|range| range.contains(number)));
+        if !tests.is_empty() {
+            self.counts = Lines::default();
+        }
         self
     }
 }
@@ -314,7 +318,10 @@ pub fn emptiest<'f>(files: &'f [MeasuredFile], short: &[Group]) -> Vec<&'f Measu
 
 /// 비율에 넣는 파일인가. 의존 목록, 타입만 적는 파일, 빌드 스크립트, 테스트는 넣지 않는다.
 pub fn counts(kind: SourceFile, lang: Lang, path: &str) -> bool {
-    kind != SourceFile::Manifest && !path.ends_with(".d.ts") && !path.ends_with(".kts") && !is_test_file(lang, path)
+    kind != SourceFile::Manifest
+        && ![".d.ts", ".d.mts", ".d.cts"].iter().any(|end| path.ends_with(end))
+        && !path.ends_with(".kts")
+        && !is_test_file(lang, path)
 }
 
 /// 소스 폴더에 함께 두는 테스트인가. 테스트가 테스트를 덮은 비율은 세지 않는다.

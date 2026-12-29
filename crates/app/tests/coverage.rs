@@ -210,6 +210,29 @@ fn reports_of_one_file_add_up_line_by_line() -> Check {
     Ok(())
 }
 
+/// 두 단계 위의 이름이 같은 파일은 다른 레포의 것이다. 설정 폴더 밖이라도 소스 폴더로 적었으면 안다.
+#[test]
+fn a_file_above_the_repo_is_known_only_when_it_is_a_source() -> Check {
+    let outer = tempfile::tempdir()?;
+    let service = Service::new(&[("src", "python")])?;
+    let rule = "src/ordering/domain/a.py";
+    service.write(rule, "a = 1\n")?;
+    service.write("r.info", &lcov(&[(&format!("../../{rule}"), 1, 0)]))?;
+    assert_eq!(Some(1), service.run(&["floor", "r.info"])?.0);
+
+    let repo = Service(tempfile::tempdir_in(outer.path())?);
+    fs::create_dir_all(outer.path().join("shared/src/ordering/domain"))?;
+    fs::write(outer.path().join("shared").join(rule), "a = 1\n")?;
+    repo.write(
+        "archcheck.toml",
+        "contexts = [\"ordering\"]\n[[root]]\npath = \"../shared/src\"\nlang = \"python\"\n",
+    )?;
+    repo.write("r.info", &lcov(&[(&format!("../shared/{rule}"), 1, 1)]))?;
+    let (code, floor, shown) = repo.run(&["floor", "r.info"])?;
+    assert!(code == Some(0) && floor.contains("total = 50.0"), "{floor} {shown}");
+    Ok(())
+}
+
 /// 같은 파일에 적은 테스트가 스스로 지나간 줄로 비율을 올리지 않는다.
 #[test]
 fn tests_beside_the_code_do_not_raise_the_share() -> Check {
@@ -223,6 +246,24 @@ fn tests_beside_the_code_do_not_raise_the_share() -> Check {
     service.write("r.info", &format!("SF:{path}\nDA:1,1\nDA:2,0\nDA:5,1\nDA:6,1\nend_of_record\n"))?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(1) && shown.contains("전체 50.0%"), "{shown}");
+    // 수만 적은 보고서에서는 테스트를 뺄 수 없다.
+    let counts = format!(
+        r#"{{"data":[{{"files":[{{"filename":"{}","summary":{{"lines":{{"count":9,"covered":9}}}}}}]}}]}}"#,
+        fs::canonicalize(service.path().join(path))?.to_string_lossy()
+    );
+    service.write("r.json", &counts)?;
+    assert_eq!(Some(1), service.run(&["check", "r.json"])?.0);
+    // 테스트의 줄만 나온 보고서는 제품의 코드를 재지 않은 것이다.
+    service.write("only.info", &format!("SF:{path}\nDA:5,1\nDA:6,1\nend_of_record\n"))?;
+    let (code, _, shown) = service.run(&["check", "only.info"])?;
+    assert!(code == Some(1) && shown.contains("재지 못했다"), "{shown}");
+    // 테스트에서만 부르는 다른 파일도 테스트다.
+    let support = "crates/ordering/domain/src/support.rs";
+    service.write(path, "fn a() {}\n#[cfg(test)]\nmod support;\n")?;
+    service.write(support, "pub fn help() {}\n")?;
+    service.write("r.info", &lcov(&[(path, 0, 1), (support, 9, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("전체 0.0%"), "{shown}");
     Ok(())
 }
 

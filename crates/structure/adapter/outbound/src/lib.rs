@@ -52,6 +52,10 @@ impl CoveragePort for CoverageReports {
         runs::package(text)
     }
 
+    fn test_modules(&self, lang: Lang, text: &str) -> Vec<String> {
+        runs::test_modules(lang, text)
+    }
+
     fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
         runs::inline_tests(lang, text)
     }
