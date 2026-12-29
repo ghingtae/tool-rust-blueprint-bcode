@@ -22,6 +22,9 @@ if args[:2] == ["simctl", "list"]:
     print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": devices}}))
 elif args[1] == "create":
     devices.append({"udid": "NEW", "name": args[2], "deviceTypeIdentifier": args[3]})
+    json.dump(devices, open(home + "/devices", "w"))
+    if os.environ.get("STOP"):
+        os.kill(os.getppid(), 15)
     print("NEW")
 elif args[1] == "delete":
     devices = [d for d in devices if d["udid"] != args[2]]
@@ -31,6 +34,8 @@ elif args[:2] == ["xcresulttool", "export"]:
     for n, name in enumerate(names):
         open(f"{out}/{n}.png", "w").write(str(n))
     shots = [{"exportedFileName": f"{n}.png", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
+    if os.environ.get("CASE"):
+        shots[1]["suggestedHumanReadableName"] = names[1].replace("Home", "home")
     json.dump([{"attachments": [shot]} for shot in shots], open(out + "/manifest.json", "w"))
 json.dump(devices, open(home + "/devices", "w"))
 """
@@ -60,9 +65,9 @@ class ShowIos(unittest.TestCase):
             "WRAPPER_EXTENSION": "app",
             "WRAPPER_NAME": f"{app}.app",
             "PRODUCT_BUNDLE_IDENTIFIER": f"org.{app}",
-            "TARGET_BUILD_DIR": "/build path",
-        }
-        (self.home / "settings").write_text(json.dumps([{"buildSettings": settings(app)} for app in apps]))
+            "TARGET_BUILD_DIR": f"/build path/{app}",
+        } | ({"WRAPPER_NAME": "Demo.app"} if len(apps) > 1 else {})
+        (self.home / "settings").write_text(json.dumps([{"target": app, "buildSettings": settings(app)} for app in apps]))
 
     def ios(self, *args, **env):
         env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
@@ -77,15 +82,18 @@ class ShowIos(unittest.TestCase):
     def test_the_app_runs_on_a_device_of_its_own(self):
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertIn("기기 NEW\n앱 org.Main\n창 띄우지 못했다", r.stdout)
-        self.assertIn("simctl install NEW /build path/Main.app\n", self.log())
+        self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project 'App.xcodeproj'\n창 띄우지 못했다", r.stdout)
+        self.assertIn("simctl install NEW /build path/Main/Main.app\n", self.log())
         self.assertNotIn("THEIRS", self.log())
         self.assertEqual(0, self.ios("close", "NEW").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_device_it_did_not_make_is_left_alone(self):
-        for device in ("THEIRS", "없는 기기"):
+        (self.home / "devices").write_text(json.dumps([self.theirs, self.theirs | {"udid": "NAMED", "name": "bcode show QA"}]))
+        for device in ("THEIRS", "NAMED", "booted", "없는 기기"):
             self.assertNotEqual(0, self.ios("close", device).returncode)
+            self.assertNotEqual(0, self.ios("shot", device, str(self.home / "a.png")).returncode)
+        self.assertNotIn("screenshot", self.log())
         self.assertNotIn("shutdown", self.log())
         self.assertNotIn("delete", self.log())
 
@@ -95,14 +103,18 @@ class ShowIos(unittest.TestCase):
                 self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL=step).returncode)
                 self.assertEqual(["THEIRS"], self.devices())
 
+    def test_nothing_is_left_when_it_is_stopped_while_making_the_device(self):
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App", STOP="1").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+
     def test_the_app_that_the_scheme_runs_is_chosen(self):
         self.builds("Helper", "Main")
         r = self.ios("open", str(self.project), "App")
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("알 수 없다: Helper.app, Main.app", r.stderr)
+        self.assertIn("알 수 없다: Helper, Main", r.stderr)
         self.assertNotIn("install", self.log())
         (self.schemes / "App.xcscheme").write_text(
-            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BuildableName = "Main.app"/></BuildableProductRunnable></LaunchAction></Scheme>'
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BuildableName = "Demo.app" BlueprintName = "Main"/></BuildableProductRunnable></LaunchAction></Scheme>'
         )
         self.assertIn("앱 org.Main", self.ios("open", str(self.project), "App").stdout)
 
@@ -114,7 +126,13 @@ class ShowIos(unittest.TestCase):
     def test_screens_with_the_same_name_are_all_kept(self):
         out = self.home / "out"
         self.assertEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode)
-        self.assertEqual({"Home.png": "0", "Home (2).png": "1"}, {p.name: p.read_text() for p in out.iterdir()})
+        kept = {p.name: p.read_text() for p in out.iterdir()}
+        self.assertEqual({"Home.png": "0", "Home (2).png": "1"}, kept)
+        self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode, "지난번의 그림을 덮어쓰지 않는다")
+        self.assertEqual(kept, {p.name: p.read_text() for p in out.iterdir()})
+        other = self.home / "other"
+        self.assertEqual(0, self.ios("shots", "ui.xcresult", str(other), CASE="1").returncode)
+        self.assertEqual(["0", "1"], sorted(p.read_text() for p in other.iterdir()))
 
 
 if __name__ == "__main__":

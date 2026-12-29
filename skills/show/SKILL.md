@@ -39,13 +39,13 @@ sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
    ```
    ```bash
    cd <프로젝트 폴더>
-   xcodebuild test -scheme <스킴> -destination 'id=<기기 id>' -only-testing:<타깃/클래스/메서드> -resultBundlePath <새 폴더>/ui.xcresult
-   sh "<bcode>/skills/show/scripts/ios.sh" shots <새 폴더>/ui.xcresult <그림 폴더>
+   xcodebuild test <open 이 낸 프로젝트> -scheme <스킴> -destination 'id=<기기 id>' -only-testing:<타깃/클래스/메서드> -resultBundlePath <새 폴더>/ui.xcresult
+   sh "<bcode>/skills/show/scripts/ios.sh" shots <새 폴더>/ui.xcresult <빈 그림 폴더>
    ```
 2. **바로 여는 주소.** 앱이 딥링크를 받으면 `xcrun simctl openurl <기기 id> <주소>` 로 그 화면을 연다.
 3. **화면 조작 도구.** Mac 화면을 누를 수 있는 도구가 있으면 시뮬레이터 창을 누른다.
 
-셋 다 안 되면 첫 화면까지만 봤다고 말한다. 사용자가 다 봤다고 하면(다른 스킬이 불렀으면 확인을 마치면) `ios.sh close <기기 id>` 로 끄고 지운다. 다른 기기의 id 를 주면 끄지 않는다. 창을 띄운 앱은 그대로 둔다.
+셋 다 안 되면 첫 화면까지만 봤다고 말한다. 사용자가 다 봤다고 하면(다른 스킬이 불렀으면 확인을 마치면) `sh "<bcode>/skills/show/scripts/ios.sh" close <기기 id>` 로 끄고 지운다. `open` 이 만들지 않은 기기는 찍지도 끄지도 않는다. 창을 띄운 앱은 그대로 둔다.
 
 ## 웹
 
