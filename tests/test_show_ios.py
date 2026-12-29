@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -82,15 +83,15 @@ class ShowIos(unittest.TestCase):
     def test_the_app_runs_on_a_device_of_its_own(self):
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project 'App.xcodeproj'\n창 띄우지 못했다", r.stdout)
+        self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n창 띄우지 못했다", r.stdout)
         self.assertIn("simctl install NEW /build path/Main/Main.app\n", self.log())
         self.assertNotIn("THEIRS", self.log())
         self.assertEqual(0, self.ios("close", "NEW").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_device_it_did_not_make_is_left_alone(self):
-        (self.home / "devices").write_text(json.dumps([self.theirs, self.theirs | {"udid": "NAMED", "name": "bcode show QA"}]))
-        for device in ("THEIRS", "NAMED", "booted", "없는 기기"):
+        (self.home / "devices").write_text(json.dumps([self.theirs, self.theirs | {"udid": "NAMED", "name": "bcode show QA"}, self.theirs | {"udid": "LINES", "name": "iPhone\nbcode show 1-2\nQA"}]))
+        for device in ("THEIRS", "NAMED", "LINES", "booted", "없는 기기"):
             self.assertNotEqual(0, self.ios("close", device).returncode)
             self.assertNotEqual(0, self.ios("shot", device, str(self.home / "a.png")).returncode)
         self.assertNotIn("screenshot", self.log())
@@ -117,6 +118,16 @@ class ShowIos(unittest.TestCase):
             '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BuildableName = "Demo.app" BlueprintName = "Main"/></BuildableProductRunnable></LaunchAction></Scheme>'
         )
         self.assertIn("앱 org.Main", self.ios("open", str(self.project), "App").stdout)
+        # 이름이 무늬로 읽히는 스킴, 실행 전 스크립트가 다른 타깃을 가리키는 스킴.
+        launch = '<Scheme><LaunchAction><PreActions><BuildableReference BlueprintName = "Helper"/></PreActions><BuildableProductRunnable><BuildableReference BlueprintName = "{}"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        (self.schemes / "[Dev] App.xcscheme").write_text(launch.format("Main"))
+        (self.schemes / "D App.xcscheme").write_text(launch.format("Helper"))
+        self.assertIn("앱 org.Main", self.ios("open", str(self.project), "[Dev] App").stdout)
+
+    def test_the_project_can_be_pasted_into_a_command(self):
+        (self.project / "App.xcodeproj").rename(self.project / "John's App.xcodeproj")
+        shown = self.ios("open", str(self.project), "App").stdout.split("프로젝트 ")[1].splitlines()[0]
+        self.assertEqual(["-project", "John's App.xcodeproj"], shlex.split(shown))
 
     def test_a_device_kind_that_is_not_here_is_reported(self):
         r = self.ios("open", str(self.project), "App", "iPhone 3")
