@@ -1,0 +1,121 @@
+"""show 스킬의 ios.sh 가 남의 기기와 앱을 건드리지 않는지 가짜 xcrun, xcodebuild 로 확인한다."""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/show/scripts/ios.sh"
+
+# 부른 명령을 적고, 기기 목록을 파일로 흉내 낸다. FAIL 에 적은 명령은 실패한다.
+XCRUN = """#!/usr/bin/env python3
+import json, os, sys
+home = os.environ["FAKE"]
+args = sys.argv[1:]
+open(home + "/log", "a").write(" ".join(args) + "\\n")
+devices = json.load(open(home + "/devices"))
+if args[1] == os.environ.get("FAIL"):
+    sys.exit("fail")
+if args[:2] == ["simctl", "list"]:
+    print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": devices}}))
+elif args[1] == "create":
+    devices.append({"udid": "NEW", "name": args[2], "deviceTypeIdentifier": args[3]})
+    print("NEW")
+elif args[1] == "delete":
+    devices = [d for d in devices if d["udid"] != args[2]]
+elif args[:2] == ["xcresulttool", "export"]:
+    out = args[args.index("--output-path") + 1]
+    names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + ".png" for n in "12"]
+    for n, name in enumerate(names):
+        open(f"{out}/{n}.png", "w").write(str(n))
+    shots = [{"exportedFileName": f"{n}.png", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
+    json.dump([{"attachments": [shot]} for shot in shots], open(out + "/manifest.json", "w"))
+json.dump(devices, open(home + "/devices", "w"))
+"""
+XCODEBUILD = """#!/bin/sh
+case "$*" in *-showBuildSettings*) cat "$FAKE/settings" ;; esac
+"""
+
+
+class ShowIos(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.project = self.home / "내 앱"
+        self.schemes = self.project / "App.xcodeproj/xcshareddata/xcschemes"
+        self.schemes.mkdir(parents=True)
+        (self.home / "bin").mkdir()
+        for name, text in {"xcrun": XCRUN, "xcodebuild": XCODEBUILD, "xcode-select": '#!/bin/sh\necho "$FAKE/no/Developer"\n'}.items():
+            (self.home / "bin" / name).write_text(text)
+            (self.home / "bin" / name).chmod(0o755)
+        self.theirs = {"udid": "THEIRS", "name": "iPhone 17", "state": "Booted", "deviceTypeIdentifier": "type.iPhone-17"}
+        (self.home / "devices").write_text(json.dumps([self.theirs]))
+        self.builds("Main")
+
+    def builds(self, *apps):
+        settings = lambda app: {
+            "WRAPPER_EXTENSION": "app",
+            "WRAPPER_NAME": f"{app}.app",
+            "PRODUCT_BUNDLE_IDENTIFIER": f"org.{app}",
+            "TARGET_BUILD_DIR": "/build path",
+        }
+        (self.home / "settings").write_text(json.dumps([{"buildSettings": settings(app)} for app in apps]))
+
+    def ios(self, *args, **env):
+        env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
+        return subprocess.run(["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True)
+
+    def log(self):
+        return (self.home / "log").read_text()
+
+    def devices(self):
+        return [d["udid"] for d in json.loads((self.home / "devices").read_text())]
+
+    def test_the_app_runs_on_a_device_of_its_own(self):
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("기기 NEW\n앱 org.Main\n창 띄우지 못했다", r.stdout)
+        self.assertIn("simctl install NEW /build path/Main.app\n", self.log())
+        self.assertNotIn("THEIRS", self.log())
+        self.assertEqual(0, self.ios("close", "NEW").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+
+    def test_a_device_it_did_not_make_is_left_alone(self):
+        for device in ("THEIRS", "없는 기기"):
+            self.assertNotEqual(0, self.ios("close", device).returncode)
+        self.assertNotIn("shutdown", self.log())
+        self.assertNotIn("delete", self.log())
+
+    def test_nothing_is_left_when_it_cannot_start(self):
+        for step in ("boot", "bootstatus", "install", "launch"):
+            with self.subTest(step):
+                self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL=step).returncode)
+                self.assertEqual(["THEIRS"], self.devices())
+
+    def test_the_app_that_the_scheme_runs_is_chosen(self):
+        self.builds("Helper", "Main")
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("알 수 없다: Helper.app, Main.app", r.stderr)
+        self.assertNotIn("install", self.log())
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BuildableName = "Main.app"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        )
+        self.assertIn("앱 org.Main", self.ios("open", str(self.project), "App").stdout)
+
+    def test_a_device_kind_that_is_not_here_is_reported(self):
+        r = self.ios("open", str(self.project), "App", "iPhone 3")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("iPhone 3", r.stderr)
+
+    def test_screens_with_the_same_name_are_all_kept(self):
+        out = self.home / "out"
+        self.assertEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode)
+        self.assertEqual({"Home.png": "0", "Home (2).png": "1"}, {p.name: p.read_text() for p in out.iterdir()})
+
+
+if __name__ == "__main__":
+    unittest.main()

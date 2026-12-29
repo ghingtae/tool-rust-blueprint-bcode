@@ -26,7 +26,7 @@ sh "<bcode>/skills/show/scripts/ios.sh" open <프로젝트 폴더> <스킴> ["iP
 sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
 ```
 
-`open` 은 빌드하고, 앱을 설치해 켜고, 사용자가 볼 창을 띄운다. 끝에 `창 띄우지 못했다`가 나오면 사용자에게 직접 눌러 보라고 하지 않는다. 서명처럼 빌드에 줄 설정은 `--` 뒤에 적고, 아래의 테스트 명령에도 똑같이 준다. 스킴의 이름은 `xcodebuild -list` 로 본다. 처음에는 1~2분 걸린다.
+`open` 은 빌드하고, 쓰고 버리는 시뮬레이터를 새로 만들어 앱을 켜고, 사용자가 볼 창을 띄운다. 사용자가 켜 둔 시뮬레이터에는 설치하지 않는다. 새 기기라 앱의 자료와 로그인은 비어 있다. 끝에 `창 띄우지 못했다`가 나오면 사용자에게 직접 눌러 보라고 하지 않는다. 서명처럼 빌드에 줄 설정은 `--` 뒤에 적고, 아래의 테스트 명령에도 똑같이 준다. 스킴의 이름은 `xcodebuild -list` 로 본다. 처음에는 1~2분 걸린다.
 
 `simctl` 은 화면을 누르지 못한다. 누르는 방법은 위에서부터 되는 것을 쓴다.
 
@@ -45,7 +45,7 @@ sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
 2. **바로 여는 주소.** 앱이 딥링크를 받으면 `xcrun simctl openurl <기기 id> <주소>` 로 그 화면을 연다.
 3. **화면 조작 도구.** Mac 화면을 누를 수 있는 도구가 있으면 시뮬레이터 창을 누른다.
 
-셋 다 안 되면 첫 화면까지만 봤다고 말한다. 사용자가 다 봤다고 하면(다른 스킬이 불렀으면 확인을 마치면) `ios.sh close <기기 id>` 로 끈다. 전부터 켜져 있던 기기는 끄지 않는다. 창을 띄운 앱은 그대로 둔다.
+셋 다 안 되면 첫 화면까지만 봤다고 말한다. 사용자가 다 봤다고 하면(다른 스킬이 불렀으면 확인을 마치면) `ios.sh close <기기 id>` 로 끄고 지운다. 다른 기기의 id 를 주면 끄지 않는다. 창을 띄운 앱은 그대로 둔다.
 
 ## 웹
 
@@ -58,7 +58,9 @@ sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
 
 ## Android 앱 (에뮬레이터)
 
-`adb devices` 로 켜진 기기를 보고, 없으면 `emulator -list-avds` 의 하나를 켠다. `./gradlew installDebug` 로 설치하고 `adb shell am start -n <앱/화면>` 으로 켠다. 누르기는 Compose UI 테스트나 `adb shell input tap`, 찍기는 `adb exec-out screencap -p > <파일.png>` 다.
+연결된 진짜 휴대폰을 건드리지 않게 에뮬레이터 하나를 정해 두고 한다. `emulator -list-avds` 의 하나를 켜고, `adb devices` 에서 새로 생긴 `emulator-<번호>` 를 `export ANDROID_SERIAL=emulator-<번호>` 로 정한다. 셸을 새로 열 때마다 다시 정한다. 에뮬레이터를 켤 수 없으면 휴대폰으로 대신하지 않고 못 했다고 말한다.
+
+`./gradlew installDebug` 로 설치하고 `adb shell am start -n <앱/화면>` 으로 켠다. 누르기는 Compose UI 테스트나 `adb shell input tap`, 찍기는 `adb exec-out screencap -p > <파일.png>` 다.
 
 ## 답
 
