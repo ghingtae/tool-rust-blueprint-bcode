@@ -44,8 +44,12 @@ impl CoveragePort for CoverageReports {
         coverage::report(text)
     }
 
-    fn runs(&self, lang: Lang, text: &str) -> bool {
-        runs::runs(lang, text)
+    fn runs(&self, lang: Lang, path: &str, text: &str) -> bool {
+        runs::runs(lang, path, text)
+    }
+
+    fn package(&self, text: &str) -> String {
+        runs::package(text)
     }
 
     fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {

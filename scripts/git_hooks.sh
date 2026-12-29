@@ -187,6 +187,11 @@ without_coverage() {
   ! grep -q 'coverage\.toml' "$1/.githooks/run.sh"
 }
 
+# commands.sh($1)의 테스트 명령이 보고서를 만드는가. 설명이나 다른 명령에 적힌 이름은 세지 않는다.
+makes_report() {
+  sed -n '/^run_tests()/,/^}/p' "$1" | grep -v '^[[:space:]]*#' | grep -q BCODE_COVERAGE
+}
+
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.
 nothing_to_measure() {
   "$home/bin/bcode" coverage floor --config "$1/archcheck.toml" </dev/null >/dev/null 2>&1
@@ -398,7 +403,7 @@ setup() {
   if ours "$top" && [ -f "$top/.githooks/commands.sh" ] && [ -n "$lint$test$build" ]; then
     die ".githooks/commands.sh 가 이미 있다. 명령은 그 파일에서 고친다"
   fi
-  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/coverage.toml .githooks/.gitattributes)"
+  ignored="$(git -C "$top" check-ignore .githooks/pre-commit .githooks/pre-push .githooks/pre-merge-commit .githooks/run.sh .githooks/commands.sh .githooks/secret_names.txt .githooks/.gitattributes)"
   # 무시하는 것이 없으면 1, 확인하지 못하면 그보다 크다.
   case $? in
     0) die ".gitignore 가 다음을 무시하게 되어 있다. 그 줄을 지우거나 !.githooks/* 를 더하고 다시 한다: $(echo $ignored)" ;;
@@ -454,9 +459,11 @@ setup() {
     [ -f "$commands" ] || commands="$top/.githooks/commands.sh"
     if ! nothing_to_measure "$top"; then
       measure="setup 스킬의 references/coverage.md 대로 지금 비율을 재서 켠다"
-    elif ! grep -q BCODE_COVERAGE "$commands"; then
+    elif ! makes_report "$commands"; then
       # 보고서를 만들지 않는 명령에 기준만 켜면 첫 코드부터 커밋이 막힌다.
       measure="setup 스킬의 references/coverage.md 대로 테스트 명령이 보고서를 만들게 하고 install 을 다시 돌린다"
+    elif git -C "$top" check-ignore -q .githooks/coverage.toml; then
+      measure=".gitignore 가 .githooks/coverage.toml 을 무시하지 않게 고치고 install 을 다시 돌린다"
     else
       # 코드가 없는 새 레포는 처음부터 기준을 지킨다. 이미 있는 코드에 기준을 바로 대면 아무도 커밋하지 못한다.
       cp "$home/templates/githooks/coverage.toml" "$new/coverage.toml" || die "coverage.toml 을 만들지 못했다. 바꾼 것은 없다"

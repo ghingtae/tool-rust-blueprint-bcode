@@ -7,7 +7,7 @@ use core_types::{Lang, Segments};
 use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file};
 
 use crate::check::{find_config, list_sources};
-use crate::port::{ConfigPort, CoveragePort, Reported};
+use crate::port::{ConfigPort, CoveragePort, Reported, ReportedAt};
 use crate::workspace::{Workspace, load};
 
 /// 기준을 적는 파일. 설정 폴더 기준이다. `.githooks/` 아래는 사람이 승인해야 바뀐다(A13).
@@ -86,7 +86,7 @@ pub fn measure(
         let file = raw.file_ends()?.here;
         let unreadable = |why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", file.as_path().display()));
         let reported = port.report(&text_of(&file)?).map_err(unreadable)?;
-        add(&mut measured, &workspace, &sources, reported)?;
+        add(&mut measured, port, &workspace, &sources, reported)?;
     }
     let mut files = Vec::new();
     let mut unmeasured = Vec::new();
@@ -100,7 +100,7 @@ pub fn measure(
                 group: source.group,
                 lines: hits.without(&port.inline_tests(source.lang, &text)).lines(),
             }),
-            None if port.runs(source.lang, &text) => unmeasured.push(source.path.clone()),
+            None if port.runs(source.lang, &source.path, &text) => unmeasured.push(source.path.clone()),
             None => {}
         }
     }
@@ -157,67 +157,117 @@ fn group_of(segments: &Segments, workspace: &Workspace, index: usize) -> Option<
     Group::of(&locate_file(segments, &workspace.declared, lang).ok()?)
 }
 
-/// 보고서 하나를 소스와 맞춰 더한다. 상대 경로는 도구를 돌린 폴더 기준이라 어느 폴더인지 찾아야 한다.
-/// 두 곳에 맞으면, 이 보고서의 다른 파일이 한 곳에만 맞는 폴더를 고른다. 그래도 모르면 짐작하지 않는다.
+/// 보고서 하나를 소스와 맞춰 더한다. 소스가 아닌 파일은 버린다.
 fn add<'s>(
     measured: &mut BTreeMap<&'s str, Hits>,
+    port: &dyn CoveragePort,
     workspace: &Workspace,
     sources: &'s [Source],
     reported: Vec<Reported>,
 ) -> Result<(), CoverageError> {
-    let mut placed = Vec::new();
-    for report in reported {
-        let shown = report.path.replace('\\', "/");
-        let shown = nfc(shown.strip_prefix("./").unwrap_or(&shown));
-        let absolute = shown.starts_with('/') || shown.get(1..3) == Some(":/");
-        let found: Vec<(&str, &str)> = if absolute {
-            // 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).
-            let ends = RawPath::new(&shown).file_ends()?;
-            let here: Vec<String> = ends
-                .each()
-                .map(|file| workspace.config_dir.report_path(file.as_path()).as_str().to_owned())
-                .collect();
-            let same = sources.iter().filter(|source| here.contains(&source.path));
-            same.map(|source| (source.path.as_str(), "")).collect()
-        } else {
-            sources
-                .iter()
-                .filter_map(|source| Some((source.path.as_str(), folder_above(&source.path, &shown)?)))
-                .collect()
-        };
-        placed.push((shown, found, report.hits));
+    let known: BTreeMap<String, &str> = sources.iter().map(|source| (nfc(&source.path), source.path.as_str())).collect();
+    let mut found: Vec<(&str, Hits)> = Vec::new();
+    let (mut relative, mut packaged) = (Vec::new(), BTreeMap::new());
+    for Reported { at, hits } in reported {
+        match at {
+            ReportedAt::Package { package, name } => {
+                packaged.insert((package, nfc(&name)), hits);
+            }
+            ReportedAt::Path(path) => {
+                let shown = path.replace('\\', "/");
+                let shown = nfc(shown.strip_prefix("./").unwrap_or(&shown));
+                if !shown.starts_with('/') && shown.get(1..3) != Some(":/") {
+                    relative.push((shown, hits));
+                    continue;
+                }
+                // 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).
+                let ends = RawPath::new(&shown).file_ends()?;
+                let mut here = ends
+                    .each()
+                    .map(|file| nfc(workspace.config_dir.report_path(file.as_path()).as_str()));
+                found.extend(here.find_map(|path| known.get(&path)).map(|path| (*path, hits)));
+            }
+        }
     }
-    let sure: BTreeSet<&str> = placed
-        .iter()
-        .filter_map(|(_, found, _)| match found.as_slice() {
-            [(_, folder)] => Some(*folder),
-            _ => None,
-        })
-        .collect();
-    for (shown, mut found, hits) in placed {
-        if found.len() > 1 {
-            let likely: Vec<_> = found.iter().copied().filter(|(_, folder)| sure.contains(folder)).collect();
-            if let [one] = likely.as_slice() {
-                found = vec![*one];
-            }
-        }
-        match found.as_slice() {
-            [] => {}
-            [(path, _)] => {
-                let hits = match measured.remove(path) {
-                    Some(before) => before.merge(hits),
-                    None => hits,
-                };
-                measured.insert(path, hits);
-            }
-            [(first, _), (second, _), ..] => {
-                return Err(CoverageError::Unreadable(format!(
-                    "보고서의 '{shown}' 이 {first} 인지 {second} 인지 알 수 없다. 도구가 절대 경로를 적게 한다"
-                )));
-            }
-        }
+    if !relative.is_empty() {
+        let shown: Vec<&str> = relative.iter().map(|(shown, _)| shown.as_str()).collect();
+        let folder = folder_of(&shown, workspace, sources, &known)?;
+        let joined = relative.into_iter().map(|(shown, hits)| (known.get(&inside(folder, &shown)), hits));
+        found.extend(joined.filter_map(|(path, hits)| Some((*path?, hits))));
+    }
+    if !packaged.is_empty() {
+        found.extend(by_package(port, sources, packaged)?);
+    }
+    for (path, hits) in found {
+        let before = measured.remove(path).unwrap_or_default();
+        measured.insert(path, before.merge(hits));
     }
     Ok(())
+}
+
+/// 상대 경로는 도구를 돌린 폴더 기준인데, 보고서에는 그 폴더가 없다. 한 보고서의 폴더는 하나이므로, 적힌 파일이 가장 많이 있는 곳을 고른다.
+/// 파일마다 이름이 맞는 곳을 찾으면 `run.py` 의 비율을 `src/ordering/domain/run.py` 의 것으로 안다.
+fn folder_of<'s>(
+    shown: &[&str],
+    workspace: &Workspace,
+    sources: &'s [Source],
+    known: &BTreeMap<String, &str>,
+) -> Result<&'s str, CoverageError> {
+    let above = |source: &'s Source| shown.iter().filter_map(|shown| folder_above(&source.path, shown));
+    let mut folders: BTreeSet<&str> = sources.iter().flat_map(above).collect();
+    folders.insert("");
+    let mut best: (usize, Vec<&str>) = (0, Vec::new());
+    for folder in folders {
+        let mut here = 0;
+        for shown in shown {
+            let path = inside(folder, shown);
+            if known.contains_key(&path) || workspace.config_dir.presence(&path)? == Presence::File {
+                here += 1;
+            }
+        }
+        if here > best.0 {
+            best = (here, vec![folder]);
+        } else if here == best.0 {
+            best.1.push(folder);
+        }
+    }
+    match best.1.as_slice() {
+        [first, second, ..] if best.0 > 0 => Err(CoverageError::Unreadable(format!(
+            "보고서의 경로가 '{first}/' 와 '{second}/' 가운데 어느 폴더 기준인지 알 수 없다. 도구가 절대 경로를 적게 한다"
+        ))),
+        found => Ok(found.first().copied().unwrap_or("")),
+    }
+}
+
+fn inside(folder: &str, shown: &str) -> String {
+    if folder.is_empty() {
+        shown.to_owned()
+    } else {
+        format!("{}/{shown}", nfc(folder))
+    }
+}
+
+fn by_package<'s>(
+    port: &dyn CoveragePort,
+    sources: &'s [Source],
+    mut packaged: BTreeMap<(String, String), Hits>,
+) -> Result<Vec<(&'s str, Hits)>, CoverageError> {
+    let mut found: BTreeMap<(String, String), &str> = BTreeMap::new();
+    for source in sources.iter().filter(|source| matches!(source.lang, Lang::Java | Lang::Kotlin)) {
+        let name = source.path.rsplit('/').next().unwrap_or("");
+        let key = (port.package(&text_of(&source.file)?), nfc(name));
+        if !packaged.contains_key(&key) {
+            continue;
+        }
+        if let Some(first) = found.insert(key, &source.path) {
+            return Err(CoverageError::Unreadable(format!(
+                "{first} 와 {} 의 package 와 이름이 같아 보고서가 어느 파일의 것인지 알 수 없다. package 나 파일 이름을 다르게 한다",
+                source.path
+            )));
+        }
+    }
+    let of = |(key, path): ((String, String), &'s str)| Some((path, packaged.remove(&key)?));
+    Ok(found.into_iter().filter_map(of).collect())
 }
 
 /// `path` 가 어느 폴더 아래의 `shown` 이면 그 폴더. macOS 의 도구는 한글을 풀어 적기도 해서 모아 견준다.

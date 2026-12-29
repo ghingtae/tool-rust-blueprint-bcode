@@ -47,6 +47,15 @@ impl Lines {
         }
     }
 
+    /// 많이 덮은 쪽. 덮은 수가 같으면 빈 줄이 많은 쪽이다.
+    fn or_better(self, other: Self) -> Self {
+        if (other.covered, other.total) > (self.covered, self.total) {
+            other
+        } else {
+            self
+        }
+    }
+
     pub const fn missed(self) -> u64 {
         self.total.saturating_sub(self.covered)
     }
@@ -58,59 +67,53 @@ impl Lines {
     }
 }
 
-/// 파일 하나에서 테스트가 지나간 줄.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Hits {
-    /// 줄 번호마다 지나갔는가.
-    ByLine(BTreeMap<u64, bool>),
-    /// 줄 번호 없이 수만 적는 도구가 있다.
-    Counts(Lines),
+/// 파일 하나에서 테스트가 지나간 줄. 줄 번호를 적는 보고서와 수만 적는 보고서를 따로 모은다. 섞으면 합친 순서가 결과를 바꾼다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hits {
+    by_line: BTreeMap<u64, bool>,
+    counts: Lines,
 }
 
 impl Hits {
-    pub fn lines(&self) -> Lines {
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-        match self {
-            Self::ByLine(lines) => Lines {
-                covered: count(lines.values().filter(|hit| **hit).count()),
-                total: count(lines.len()),
-            },
-            Self::Counts(lines) => *lines,
+    /// 줄 번호마다 지나갔는가.
+    pub fn by_line(by_line: BTreeMap<u64, bool>) -> Self {
+        Self {
+            by_line,
+            counts: Lines::default(),
         }
     }
 
-    /// 같은 파일을 잰 두 보고서를 합친다. 어느 쪽에서든 지나갔으면 덮은 줄이다.
-    /// 줄 번호를 모르면 많이 덮은 쪽을 쓴다. 더하면 줄을 두 번 센다. 덮은 수가 같으면 빈 줄이 많은 쪽이다. 순서에 따라 달라지지 않는다.
-    #[must_use]
-    pub fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::ByLine(mut lines), Self::ByLine(more)) => {
-                for (number, hit) in more {
-                    *lines.entry(number).or_default() |= hit;
-                }
-                Self::ByLine(lines)
-            }
-            (one, other) => {
-                let (one, other) = (one.lines(), other.lines());
-                Self::Counts(if (other.covered, other.total) > (one.covered, one.total) {
-                    other
-                } else {
-                    one
-                })
-            }
+    pub fn counts(counts: Lines) -> Self {
+        Self {
+            by_line: BTreeMap::new(),
+            counts,
         }
+    }
+
+    pub fn lines(&self) -> Lines {
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let by_line = Lines {
+            covered: count(self.by_line.values().filter(|hit| **hit).count()),
+            total: count(self.by_line.len()),
+        };
+        by_line.or_better(self.counts)
+    }
+
+    /// 같은 파일을 잰 두 보고서를 합친다. 어느 쪽에서든 지나갔으면 덮은 줄이다. 줄 번호를 모르면 하나를 고른다. 더하면 줄을 두 번 센다.
+    #[must_use]
+    pub fn merge(mut self, other: Self) -> Self {
+        for (number, hit) in other.by_line {
+            *self.by_line.entry(number).or_default() |= hit;
+        }
+        self.counts = self.counts.or_better(other.counts);
+        self
     }
 
     /// 소스 안에 함께 적은 테스트의 줄을 뺀다. 테스트가 스스로 지나간 줄이 비율을 올린다.
     #[must_use]
-    pub fn without(self, tests: &[RangeInclusive<u64>]) -> Self {
-        match self {
-            Self::ByLine(mut lines) => {
-                lines.retain(|number, _| !tests.iter().any(|range| range.contains(number)));
-                Self::ByLine(lines)
-            }
-            counts @ Self::Counts(_) => counts,
-        }
+    pub fn without(mut self, tests: &[RangeInclusive<u64>]) -> Self {
+        self.by_line.retain(|number, _| !tests.iter().any(|range| range.contains(number)));
+        self
     }
 }
 
@@ -462,15 +465,15 @@ mod tests {
     }
 
     #[test]
-    fn two_reports_of_one_file_add_up_in_any_order() {
-        let by_line = |lines: &[(u64, bool)]| Hits::ByLine(lines.iter().copied().collect());
+    fn reports_of_one_file_add_up_in_any_order() {
+        let by_line = |lines: &[(u64, bool)]| Hits::by_line(lines.iter().copied().collect());
         let (one, two) = (by_line(&[(1, true), (2, false)]), by_line(&[(1, false), (2, true)]));
-        assert_eq!(Lines { covered: 2, total: 2 }, one.clone().merge(two).lines());
-        let (few, many) = (
-            Hits::Counts(Lines { covered: 1, total: 1 }),
-            Hits::Counts(Lines { covered: 1, total: 2 }),
-        );
-        assert_eq!(few.clone().merge(many.clone()), many.clone().merge(few));
-        assert_eq!(Lines { covered: 1, total: 2 }, one.merge(many).lines());
+        let count = |covered, total| Hits::counts(Lines { covered, total });
+        let add = |hits: [&Hits; 3]| hits.into_iter().fold(Hits::default(), |sum, more| sum.merge(more.clone())).lines();
+        let (few, many) = (count(1, 1), count(1, 2));
+        for order in [[&one, &two, &many], [&many, &one, &two], [&two, &many, &one]] {
+            assert_eq!(Lines { covered: 2, total: 2 }, add(order));
+        }
+        assert_eq!(few.clone().merge(many.clone()), many.merge(few));
     }
 }

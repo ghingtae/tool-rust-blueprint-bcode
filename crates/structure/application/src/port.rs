@@ -67,7 +67,9 @@ pub trait CoveragePort {
     fn report(&self, text: &str) -> Result<Vec<Reported>, String>;
     /// 이 소스에 실행할 코드가 있는가. 타입만 적은 파일은 도구가 원래 보고서에 넣지 않는다.
     /// 없음이 확실할 때만 거짓이다. 모르면서 없다고 하면 재지 않은 파일이 통과한다.
-    fn runs(&self, lang: Lang, text: &str) -> bool;
+    fn runs(&self, lang: Lang, path: &str, text: &str) -> bool;
+    /// 소스에 적은 `package`. JVM 의 보고서는 파일의 자리 대신 이것을 적는다.
+    fn package(&self, text: &str) -> String;
     /// 소스 안에 함께 적은 테스트의 줄 번호.
     fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>>;
 }
@@ -75,7 +77,14 @@ pub trait CoveragePort {
 /// 보고서가 말한 파일 하나.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reported {
-    /// 도구가 적은 그대로다. 절대 경로일 수도, 어떤 폴더 기준일 수도 있다.
-    pub path: String,
+    pub at: ReportedAt,
     pub hits: Hits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportedAt {
+    /// 도구가 적은 그대로다. 절대 경로일 수도, 어떤 폴더 기준일 수도 있다.
+    Path(String),
+    /// `com.shop.ordering` 과 `Order.kt`. Kotlin 은 package 와 폴더가 달라도 된다.
+    Package { package: String, name: String },
 }

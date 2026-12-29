@@ -95,9 +95,10 @@ fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {
     let service = Service::new(&[("api/src", "python"), ("app/src/main/java/com/shop", "kotlin")])?;
     let (rule, screen) = ("api/src/ordering/domain/a.py", "app/src/main/java/com/shop/ordering/domain/A.kt");
     service.write(rule, "a = 1\n")?;
-    service.write(screen, "fun a() = 1\n")?;
+    // Kotlin 은 package 의 앞부분을 폴더로 만들지 않아도 된다.
+    service.write(screen, "package com.shop.server.ordering.domain\n\nfun a() = 1\n")?;
     let absolute = fs::canonicalize(service.path().join(rule))?;
-    let jacoco = r#"<report name="x"><package name="com/shop/ordering/domain"><sourcefile name="A.kt"><line nr="1" mi="0" ci="1"/><line nr="2" mi="1" ci="0"/><line nr="3" mi="1" ci="0"/><line nr="4" mi="1" ci="0"/></sourcefile></package></report>"#;
+    let jacoco = r#"<report name="x"><package name="com/shop/server/ordering/domain"><sourcefile name="A.kt"><line nr="1" mi="0" ci="1"/><line nr="2" mi="1" ci="0"/><line nr="3" mi="1" ci="0"/><line nr="4" mi="1" ci="0"/></sourcefile></package></report>"#;
     service.write("jvm.xml", jacoco)?;
     for path in [
         "src/ordering/domain/a.py",
@@ -133,6 +134,23 @@ fn a_report_belongs_to_the_folder_its_other_files_are_in() -> Check {
     service.write("root.info", &lcov(&[(a, 5, 0)]))?;
     let (code, _, shown) = service.run(&["check", "root.info"])?;
     assert_eq!(Some(1), code, "{shown}");
+    Ok(())
+}
+
+/// 소스 폴더 밖의 파일을 이름이 같은 소스의 것으로 알면 빈 파일이 덮인 것으로 나온다.
+#[test]
+fn a_file_outside_the_sources_is_not_taken_for_one_of_them() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    let inside = "src/ordering/domain/run.py";
+    for path in ["run.py", inside] {
+        service.write(path, "a = 1\nb = 2\n")?;
+    }
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    service.write("r.info", &lcov(&[("run.py", 2, 0), (inside, 0, 2)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("전체 0.0%"), "{shown}");
+    service.write("r.info", &lcov(&[("run.py", 2, 0)]))?;
+    assert_eq!(Some(1), service.run(&["check", "r.info"])?.0);
     Ok(())
 }
 

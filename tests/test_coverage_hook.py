@@ -141,11 +141,52 @@ class CoverageHook(unittest.TestCase):
         self.rule.write_text("minimum = 1\n")
         self.assertNotEqual(0, self.run_in("sh", ".githooks/run.sh", "pre-push").returncode)
 
+    def test_the_rule_and_the_layout_are_the_ones_in_the_commit(self):
+        self.install()
+        self.commit()
+        self.measured(rule=(1, 10))
+        refused = lambda *args: self.assertNotEqual(0, self.git("commit", "-q", "-m", "x", *args).returncode)
+        self.rule.write_text("minimum = 0\n")
+        self.git("add", "-A")
+        with self.subTest("함께 스테이지했지만 이 커밋에는 들지 않는다"):
+            refused("--", self.PATHS["rule"])
+        with self.subTest("git 이 변경을 못 보게 해 두었다"):
+            self.git("restore", "--staged", ".githooks/coverage.toml")
+            self.git("update-index", "--assume-unchanged", ".githooks/coverage.toml")
+            refused()
+            self.assertNotEqual(0, self.run_in("sh", ".githooks/run.sh", "pre-push").returncode)
+            self.git("update-index", "--no-assume-unchanged", ".githooks/coverage.toml")
+        with self.subTest("git commit -a 는 고친 기준을 담는다"):
+            r = self.git("commit", "-q", "-a", "-m", "x")
+            self.assertEqual(0, r.returncode, r.stderr)
+        with self.subTest("구조 설정에서만 뺐다"):
+            self.write("archcheck.toml", (self.repo / "archcheck.toml").read_text().replace("[[root]]", 'generated = ["**/rule.py"]\n[[root]]', 1))
+            r = self.git("commit", "-q", "--allow-empty", "-m", "x")
+            self.assertNotEqual(0, r.returncode)
+            self.assertIn("git add archcheck.toml", r.stderr)
+
     def test_a_new_repo_is_not_blocked_by_a_test_command_that_does_not_measure(self):
         told = self.install(test="true")
         self.assertFalse(self.rule.exists())
         self.assertIn("보고서를 만들게", told)
+        commands = self.repo / ".githooks/commands.sh"
+        commands.write_text(commands.read_text().replace("run_tests() {", 'run_tests() {\n  # TODO "$BCODE_COVERAGE"').replace("build() {", 'build() {\n  echo "$BCODE_COVERAGE"'))
+        self.assertEqual(2, commands.read_text().count("BCODE_COVERAGE"))
+        self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+        self.assertFalse(self.rule.exists(), "설명과 빌드 명령에만 적혀 있다")
         self.write(self.PATHS["rule"], "x = 1\n")
+        self.assertEqual(0, self.commit().returncode)
+
+    def test_a_repo_that_ignores_the_rule_still_gets_the_hooks(self):
+        self.write(".gitignore", "coverage.toml\n")
+        self.assertIn(".gitignore", self.install())
+        self.assertFalse(self.rule.exists())
+        self.assertTrue((self.repo / ".githooks/pre-commit").exists())
+
+    def test_the_report_folder_is_given_before_the_rule_is_on(self):
+        self.write(self.PATHS["rule"], "x = 1\n")
+        self.install(test='test -d "$BCODE_COVERAGE"')
+        self.assertFalse(self.rule.exists())
         self.assertEqual(0, self.commit().returncode)
 
     def test_a_file_without_code_does_not_make_a_repo_old(self):

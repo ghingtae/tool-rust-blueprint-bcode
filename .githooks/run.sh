@@ -402,6 +402,11 @@ structure() {
 # 기준 파일이 있는 레포만 잰다. 테스트 명령은 보고서를 $BCODE_COVERAGE 폴더에 만든다. 비어 있는 새 폴더라 지난번의 보고서를 읽지 않는다.
 coverage_rule=.githooks/coverage.toml
 tests() {
+  # 기준을 켜기 전에도 준다. 보고서를 만드는 명령부터 넣고 지금 비율을 재기 때문이다.
+  BCODE_COVERAGE="$(mktemp -d)" || failed "커버리지"
+  export BCODE_COVERAGE
+  trap 'rm -rf "$BCODE_COVERAGE"' EXIT
+  trap 'exit 1' HUP INT TERM
   if [ ! -e "$coverage_rule" ]; then
     # 지우기만 해서 검사를 끄지 못하게 한다. 끄려면 지운 것을 커밋하는 사람이 이 줄을 본다.
     if git ls-files --error-unmatch "$coverage_rule" >/dev/null 2>&1; then
@@ -411,16 +416,17 @@ tests() {
     step "테스트" run_tests
     return
   fi
-  # 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다.
-  if [ "$stage" = pre-push ]; then same="git diff --quiet HEAD"; else same="git diff --quiet"; fi
-  if git ls-files --error-unmatch "$coverage_rule" >/dev/null 2>&1 && ! $same -- "$coverage_rule"; then
-    echo "bcode: $coverage_rule 를 고쳐 놓고 커밋에 넣지 않았다. git add $coverage_rule 로 넣거나 git restore $coverage_rule 로 되돌린다." >&2
+  # 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다. git diff 는 무시하라고 적어 둔 변경을 말하지 않아 내용을 견준다.
+  for file in "$coverage_rule" archcheck.toml; do
+    if [ "$stage" = pre-push ]; then
+      saved="$(git rev-parse -q --verify "HEAD:./$file")"
+    else
+      saved="$(GIT_INDEX_FILE="${index:-$(git rev-parse --git-path index)}" git rev-parse -q --verify ":./$file")"
+    fi
+    [ -n "$saved" ] && [ "$saved" != "$(git hash-object "$file")" ] || continue
+    echo "bcode: $file 를 고쳐 놓고 커밋에 넣지 않았다. git add $file 로 넣거나 git restore $file 로 되돌린다." >&2
     failed "커버리지"
-  fi
-  BCODE_COVERAGE="$(mktemp -d)" || failed "커버리지"
-  export BCODE_COVERAGE
-  trap 'rm -rf "$BCODE_COVERAGE"' EXIT
-  trap 'exit 1' HUP INT TERM
+  done
   step "테스트" run_tests
   echo "bcode: 커버리지" >&2
   if [ -z "$plugin" ]; then
