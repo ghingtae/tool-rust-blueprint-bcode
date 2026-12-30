@@ -192,9 +192,9 @@ class WbsXlsx(unittest.TestCase):
         self.assertIn("WBS!", book.formulas["일정표"]["G17"])
         self.assertIn('fullCalcOnLoad="1"', book.parts["xl/workbook.xml"])
         lists = [one.get("type") for one in book.trees["WBS"].iter(MAIN + "dataValidation")]
-        self.assertEqual(["date", "decimal", "list"], sorted(lists))
+        self.assertEqual(["custom", "date", "list"], sorted(lists))
         at = {text: re.sub("[0-9]", "", cell) for cell, text in book.sheets["WBS"].items() if re.fullmatch("[A-Z]+1", cell)}
-        self.assertEqual({"list": f"{at['상태']}2:{at['상태']}6", "decimal": f"{at['공수(일)']}2:{at['공수(일)']}6", "date": f"{at['실제 완료일']}2:{at['실제 완료일']}6"}, {one.get("type"): one.get("sqref") for one in book.trees["WBS"].iter(MAIN + "dataValidation")})
+        self.assertEqual({"list": f"{at['상태']}2:{at['상태']}6", "custom": f"{at['공수(일)']}2:{at['공수(일)']}6", "date": f"{at['실제 완료일']}2:{at['실제 완료일']}6"}, {one.get("type"): one.get("sqref") for one in book.trees["WBS"].iter(MAIN + "dataValidation")})
         states = next(one for one in book.trees["WBS"].iter(MAIN + "dataValidation") if one.get("type") == "list")
         self.assertEqual('"대기,진행,검토,완료,보류,확인 필요"', states.find(MAIN + "formula1").text)
         self.assertEqual(f"A1:{at['지연(일)']}6", next(book.trees["WBS"].iter(MAIN + "autoFilter")).get("ref"), "정렬할 때 모든 줄과 열이 함께 움직인다")
@@ -243,6 +243,10 @@ class WbsXlsx(unittest.TestCase):
         # 주의 가운데에 시작하고 끝나는 작업도 그 주에 보인다.
         self.assertEqual("AND(ISNUMBER($E15),ISNUMBER($F15),H$12<=$F15,H$12+6>=$E15)", bars[-1])
         self.assertRegex(book.formulas["진척계산"]["C2"], r'^ROUND\(SUMIFS\(.*,"<="&A2\)/100,4\)$')
+        # 계획은 예정일로, 실제는 완료일로 센다.
+        column = {name: at.rstrip("1") for at, name in book.sheets["WBS"].items() if re.fullmatch("[A-Z]+1", at)}
+        for cell, head in (("C2", "완료 예정일"), ("D2", "실제 완료일")):
+            self.assertIn(f"WBS!${column[head]}$2:", book.formulas["진척계산"][cell])
         # 한 칸은 월요일에 시작하고, 그 주의 일요일까지 끝난 것을 더한다. 1899-12-30 은 토요일이다.
         self.assertEqual({1}, {int(progress[f"A{row}"]) % 7 for row in range(2, len(weeks) + 2)})
         self.assertRegex(book.formulas["진척계산"]["D2"], r'^IF\(A2-6>TODAY\(\),NA\(\),ROUND\(SUMIFS\(.*,"<="&A2\)/100,4\)\)$')
@@ -572,8 +576,6 @@ class WbsXlsx(unittest.TestCase):
         self.assertIsNotNone(heights[2])
         self.assertNotIn("plotVisOnly", book.parts["xl/charts/chart1.xml"], "숨긴 시트의 값을 그린다")
         self.assertEqual("A1:E2", next(book.trees["요구사항_대응"].iter(MAIN + "autoFilter")).get("ref"))
-        effort = next(one for one in book.trees["WBS"].iter(MAIN + "dataValidation") if one.get("type") == "decimal")
-        self.assertEqual(("greaterThan", "0"), (effort.get("operator"), effort.find(MAIN + "formula1").text))
         guide = book.sheets["안내"]
         self.assertEqual("합계가 줄어든다.", next(guide["B" + at[1:]] for at, text in guide.items() if text == "끝났다고 볼 조건"), "이름과 글을 나눠 적는다")
 
@@ -757,6 +759,36 @@ class WbsXlsx(unittest.TestCase):
         book = self.make("## 기다리는 것\n\n- [x] X1 승인\n- [ ] X2 심사\n", {"tasks": {"X1": {"done": on(-1)}}})
         self.assertEqual(str(serial(-1)), book.rows("WBS")["X1"]["실제 완료일"])
         self.assertEqual(str(serial(-1)), book.rows("외부대기_위험")["X1"]["확인일"])
+        self.out.unlink()
+        both = "## 기다리는 것\n\n- [x] X1 승인\n- [x] X2 심사\n"
+        self.refused("X2 는 끝난 작업이다", both, {"tasks": {"X1": {"done": on(-1)}}})
+        self.make(both)
+
+    def test_a_command_in_a_task_is_not_lost(self):
+        code = "\n  ```sh\n  cargo test\n  npm test\n  ```\n"
+        told = TASKS.replace("- [ ] T2", "- [ ] T4 검증. 끝: 다음이 통과한다" + code + "- [ ] T3 준비" + code + "- [ ] T2")
+        book = self.make(told)
+        self.assertEqual("다음이 통과한다\ncargo test\nnpm test", book.rows("WBS")["T4"]["끝났다고 볼 조건"])
+        self.assertEqual("준비", book.rows("WBS")["T3"]["작업 패키지"])
+        self.assertIn("cargo test\nnpm test", book.sheets["안내"].values())
+
+    def test_excel_takes_only_the_days_the_command_takes(self):
+        rules = {rule.get("sqref"): rule for rule in self.make(plan=schedule()).trees["WBS"].iter(MAIN + "dataValidation")}
+        days = [rule.find(MAIN + "formula1").text for rule in rules.values() if rule.get("type") == "custom"]
+        self.assertEqual(1, len(days), rules)
+        self.assertRegex(days[0], r'^AND\(LEFT\(\$A2,1\)="T",ISNUMBER\((?P<at>[A-Z]+2)\),(?P=at)>0,(?P=at)<10000\)$')
+
+    def test_a_result_that_cannot_be_told_says_so(self):
+        tasks = self.home / "tasks.md"
+        tasks.write_text(TASKS, encoding="utf-8")
+        read, write = os.pipe()
+        os.close(read)
+        try:
+            ran = subprocess.run([str(BCODE), "wbs", "xlsx", str(tasks), str(self.out)], stdout=write, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        finally:
+            os.close(write)
+        self.assertEqual(1, ran.returncode)
+        self.assertIn("엑셀은 만들어졌을 수 있다", ran.stderr)
 
     def test_a_book_that_exists_is_kept(self):
         self.out.write_text("사람이 적은 것", encoding="utf-8")

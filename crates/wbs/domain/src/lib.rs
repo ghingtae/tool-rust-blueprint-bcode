@@ -11,7 +11,7 @@ use std::fmt;
 
 pub use calendar::{Day, DaysOff, WEEKDAYS};
 pub use list::{Group, Item, Listed, OUT_OF_SCOPE, TaskList, is_out_of_scope, without_order};
-pub use plan::{Given, GivenRequirement, GivenRisk, GivenTask, Plan, PlannedGroup, Requirement, Risk, Span, Status, Task};
+pub use plan::{Given, GivenRequirement, GivenRisk, GivenTask, Plan, PlannedGroup, Requirement, Risk, Span, Status, TOO_MANY_DAYS, Task};
 pub use progress::{Progress, Timeline, Verdict, half_up};
 pub use sentence::{Id, Words};
 

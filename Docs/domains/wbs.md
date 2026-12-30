@@ -19,7 +19,7 @@
 | 규칙 | 어기면 | 코드 |
 |---|---|---|
 | 할 일로 보이는데 읽지 못한 줄이 있으면 만들지 않는다 | 줄 번호를 말하고 멈춘다 | `crates/wbs/adapter/outbound/src/markdown.rs` |
-| 선행은 번호와 쉼표로만 적고, 목록에 있어야 하고, 돌고 돌지 않는다 | 멈춘다 | `crates/wbs/domain/src/sentence.rs`, `list.rs` |
+| 선행은 번호와 잇는 말(쉼표, 및, 과)로만 적고, 뒤에는 괄호 설명 하나만 두고, 목록에 있어야 하고, 돌고 돌지 않는다 | 멈춘다 | `crates/wbs/domain/src/sentence.rs`, `list.rs` |
 | 일정에 모르는 이름, null, 두 번 적은 이름이 없어야 한다 | 멈춘다 | `crates/wbs/adapter/outbound/src/schedule.rs` |
 | 날짜를 적으려면 `T` 작업 모두에 적고, 선행이 끝나기 전에 시작하지 않고, 쉬는 날에 시작하거나 끝나지 않는다 | 멈춘다 | `crates/wbs/domain/src/plan.rs` |
 | 아무도 정하지 않은 공수를 1일로 보이지 않는다 | 해당 없음 | `crates/wbs/domain/src/plan.rs` |

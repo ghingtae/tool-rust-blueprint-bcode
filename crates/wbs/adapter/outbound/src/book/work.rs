@@ -1,7 +1,7 @@
 //! WBS 시트와, 다른 시트가 이 시트의 칸을 가리키는 법.
 
 use rust_xlsxwriter::{DataValidation, DataValidationRule, Format, Formula, XlsxError};
-use wbs_domain::{Plan, Status, Task, without_order};
+use wbs_domain::{Plan, Status, TOO_MANY_DAYS, Task, without_order};
 
 use crate::sheet::{Cell, NAVY, Page, bad, boxed, column, good, middle, missing};
 
@@ -270,11 +270,16 @@ fn rules(page: &mut Page, plan: &Plan, table: &Table) -> Result<(), XlsxError> {
         let days = table.letter(Head::Days);
         let (from, to) = whole(Head::Days);
         page.when(from, to, &format!("AND(LEFT($A2,1)=\"T\",$B2<>\"\",N({days}2)<=0)"), missing())?;
-        let more = DataValidation::new().allow_decimal_number(DataValidationRule::GreaterThan(0.0));
+        // 명령이 받는 것과 같다. 기다리는 일에는 공수가 없다.
+        let more = DataValidation::new().allow_custom(Formula::new(format!(
+            "AND(LEFT($A2,1)=\"T\",ISNUMBER({days}2),{days}2>0,{days}2<{TOO_MANY_DAYS})"
+        )));
         page.accept(
             table.number(Head::Days),
             rows,
-            &more.set_error_title("공수(일)")?.set_error_message("0보다 큰 수로 적는다")?,
+            &more
+                .set_error_title("공수(일)")?
+                .set_error_message("T 작업에 0보다 크고 10,000보다 작은 수로 적는다")?,
         )?;
     }
     if table.has(Head::Finished) {

@@ -152,7 +152,8 @@ pub struct Plan {
     pub timeline: Option<Timeline>,
 }
 
-const TOO_MUCH: f64 = 10_000.0;
+/// 공수는 이보다 작아야 한다.
+pub const TOO_MANY_DAYS: f64 = 10_000.0;
 
 impl Plan {
     /// `today` 는 한 번만 묻고 넘겨야 한다. 만드는 사이 자정이 지나면 시트마다 날짜가 달라진다.
@@ -200,6 +201,11 @@ impl Plan {
         } else if !milestones.is_empty() || (tasks().any(|task| task.finished.is_some()) && tasks().any(|task| !task.id.waits())) {
             // 기다리는 일만 있으면 언제 올지 몰라도 끝난 날은 적는다.
             return refuse!("완료일(done)이나 milestones 를 적으려면 T 작업 모두에 시작(start)과 끝(end)도 적는다");
+        }
+        // 완료일의 열이 있으면 끝났는지를 그것으로 정한다. 하나라도 적었으면 끝난 것마다 있어야 한다.
+        let counted = dated || tasks().any(|task| task.finished.is_some());
+        if let Some(task) = tasks().find(|task| counted && task.done && task.finished.is_none()) {
+            return refuse!("{} 는 끝난 작업이다. 진척을 셀 수 있게 일정에 완료일(done)을 적는다", task.id);
         }
         let effort = share(&mut planned, &off);
         let requirements = answer(given.requirements, &mut planned)?;
@@ -297,7 +303,7 @@ fn schedule(listed: Listed, given: GivenTask, off: &DaysOff, today: Day) -> Resu
     if finished.is_some_and(|day| day > today) {
         return refuse!("{id} 의 완료일이 오늘보다 뒤다");
     }
-    if given.days.is_some_and(|days| !(days > 0.0 && days < TOO_MUCH)) {
+    if given.days.is_some_and(|days| !(days > 0.0 && days < TOO_MANY_DAYS)) {
         return refuse!("{id} 의 공수(days)는 0보다 크고 10,000보다 작은 수다");
     }
     if id.waits() && given.days.is_some() {
@@ -349,9 +355,6 @@ fn in_order(groups: &[PlannedGroup]) -> Result<(), Refused> {
     for task in groups.iter().flat_map(|group| &group.tasks) {
         if task.span.is_none() && !task.waits() {
             return refuse!("{} 에 날짜가 없다. 날짜를 적으려면 모든 작업에 적는다", task.id);
-        }
-        if task.done && task.finished.is_none() {
-            return refuse!("{} 는 끝난 작업이다. 진척을 셀 수 있게 일정에 완료일(done)을 적는다", task.id);
         }
         let Some(Span { start, .. }) = task.span else { continue };
         // 날짜를 모르는 X 를 사이에 두어도 그 앞의 것보다 먼저 시작하지 못한다.

@@ -73,10 +73,17 @@ impl Words {
         trimmed(&self.0).is_empty()
     }
 
-    /// 이어진 글. 줄이 바뀐 자리는 빈칸 하나다.
+    /// 이어진 글. 줄이 바뀐 자리는 빈칸 하나다. 코드처럼 새 줄에서 시작하는 글은 그대로 잇는다.
     pub fn join(&mut self, more: &Self) {
-        self.push(" ");
+        if more.0.first().is_none_or(|one| one.shown != '\n') {
+            self.push(" ");
+        }
         self.0.extend_from_slice(&more.0);
+    }
+
+    /// 끝났다고 볼 조건을 적기 시작했는가.
+    pub fn tells_until(&self) -> bool {
+        starts(&self.0, UNTIL).next().is_some()
     }
 
     /// 맨 앞의 번호. 'T2' 만 있거나 'T2:개발', 'T2는 나중에' 처럼 붙여 적었어도 번호다.
@@ -179,29 +186,21 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
     take(letters, at)
 }
 
-/// '선행: 결제 심사', '선행 t1', '선행 X-02' 는 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
+/// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
-    let written = written.strip_prefix("작업").unwrap_or(&written).trim_start();
-    match written.strip_prefix(':') {
-        Some(rest) => !["", "없음", "-"].contains(&rest.trim()),
-        None => like_an_id(written),
-    }
+    let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
+    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written)
 }
 
-/// `T1` 만이 아니라 `t1`, `X-02`, `T 1` 처럼 번호를 잘못 적은 것으로 보이는 글로 시작하는가.
-fn like_an_id(text: &str) -> bool {
-    text.strip_prefix(['T', 't', 'X', 'x'])
-        .map(|rest| rest.trim_start_matches(['-', '_', ' ', '#']))
-        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-}
-
-/// 낱말의 처음에 번호로 보이는 것이 있는가. 코드로 적은 것은 세지 않는다.
-fn has_like_an_id(letters: &[Letter]) -> bool {
-    let text: String = letters.iter().map(|one| plain(one).unwrap_or('`')).collect();
+/// 낱말의 처음에 `T1` 만이 아니라 `t1`, `X-02`, `T 1` 처럼 번호를 적으려던 것으로 보이는 글이 있는가.
+fn has_like_an_id(text: &str) -> bool {
     text.char_indices().any(|(at, _)| {
         let (before, rest) = text.split_at(at);
-        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && like_an_id(rest)
+        let number = rest
+            .strip_prefix(['T', 't', 'X', 'x'])
+            .map(|rest| rest.trim_start_matches(['-', '_', ' ', '#']));
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && number.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     })
 }
 
@@ -236,7 +235,9 @@ fn after_aside(letters: &[Letter]) -> Option<&[Letter]> {
     let inside = begins(letters, "(").then(|| skip(letters, 1))?;
     let length = inside.iter().position(|one| matches!(plain(one), Some('(' | ')')))?;
     let closed = inside.get(length).and_then(plain) == Some(')');
-    (closed && !has_id(take(inside, length))).then(|| skip(inside, length + 1))
+    // 코드로 적은 것은 번호가 아니라 인용이다.
+    let told: String = take(inside, length).iter().map(|one| plain(one).unwrap_or('`')).collect();
+    (closed && !has_like_an_id(&told)).then(|| skip(inside, length + 1))
 }
 
 /// 작업 한 줄에서 읽은 것.
@@ -293,7 +294,7 @@ impl Sentence {
     }
 }
 
-/// '선행' 다음의 번호들과 그 길이. 일부만 읽으면 먼저 끝나야 할 것이 표에서 사라지므로, 번호가 하나라도 남으면 `None` 이다.
+/// '선행' 다음의 번호들과 그 길이. 번호 뒤에는 괄호에 넣은 설명 하나만 올 수 있다. 다른 말을 넘기면 기다려야 할 것이 표에서 사라진다.
 fn clause(told: &[Letter]) -> Option<(Vec<Id>, usize)> {
     let told = sentence(told);
     let length = told
@@ -306,11 +307,11 @@ fn clause(told: &[Letter]) -> Option<(Vec<Id>, usize)> {
     if spaced && begins(rest, "(") {
         rest = after_aside(rest)?;
     }
-    let goes_on = begins(trimmed(rest), "(") || begins(trimmed(rest), ",") || has_like_an_id(rest);
-    // `(선행 T1), X1` 의 닫는 괄호 다음도 본다.
-    let closed = begins(rest, ")").then(|| trimmed(skip(rest, 1)));
-    let goes_on = goes_on || closed.is_some_and(|rest| begins(rest, "(") || begins(rest, ","));
-    (!goes_on).then_some((ids, length))
+    // `(선행 T1)` 의 닫는 괄호.
+    if begins(rest, ")") {
+        rest = skip(rest, 1);
+    }
+    trimmed(rest).is_empty().then_some((ids, length))
 }
 
 #[cfg(test)]
@@ -347,8 +348,14 @@ mod tests {
             ("쿠폰 계산. 선행 T1 작업. 끝: 된다", "쿠폰 계산", "된다", "T1"),
             ("선행 작업 정리. 끝: 글이 있다", "선행 작업 정리", "글이 있다", ""),
             ("쿠폰 계산. 선행 T1. 선행 X1", "쿠폰 계산", "", "T1 X1"),
-            ("쿠폰 계산. 선행 T1 (서버) v2x3 과 `a`1", "쿠폰 계산. (서버) v2x3 과 a1", "", "T1"),
+            (
+                "쿠폰 계산. 선행 T1 (v2x3 과 `a`1, `t1` 표)",
+                "쿠폰 계산. (v2x3 과 a1, t1 표)",
+                "",
+                "T1",
+            ),
             ("선행 연구 정리. 끝: 글이 있다", "선행 연구 정리", "글이 있다", ""),
+            ("선행 연구 정리 방법: 표. 끝: 가", "선행 연구 정리 방법: 표", "가", ""),
             ("우선행 T1 버스", "우선행 T1 버스", "", ""),
             (
                 "쿠폰 계산. 끝: 된다. 선행 T1 (남은 일: 서버)",
@@ -404,6 +411,13 @@ mod tests {
             "선행 T1 및",
             "선행 T1 그리고",
             "선행 T1 과 작업",
+            "선행 T1 (구현) 및 고객 승인",
+            "선행 T1 (구현) 고객 승인",
+            "(선행 T1) 및 고객 승인",
+            "선행 T1 (X-02)",
+            "선행 (t1)",
+            "선행 조건: 고객 승인",
+            "선행 조건 t1",
         ] {
             let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));
             assert!(
