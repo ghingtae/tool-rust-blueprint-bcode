@@ -1,6 +1,7 @@
 """wbs 스킬의 xlsx.py 가 할 일 목록과 같은 엑셀을 만들고, 틀린 계획으로는 만들지 않는지 확인한다."""
 
 import datetime
+import functools
 import importlib.util
 import json
 import posixpath
@@ -87,6 +88,8 @@ class Book:
             # 시트에서 그림, 그림에서 그래프로 가는 번호가 그 파일의 연결에 있어야 한다.
             links = self.parts.get(posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels"), "<none/>")
             known = [link.get("Id") for link in ElementTree.fromstring(links)]
+            used = {one.get(LINK) for one in ElementTree.fromstring(text).iter()}
+            assert set(known) <= used or name == "xl/workbook.xml", f"{name} 가 연결 {known} 을 쓰지 않는다"
             for one in ElementTree.fromstring(text).iter():
                 assert one.get(LINK) is None or one.get(LINK) in known, f"{name} 가 없는 연결 {one.get(LINK)} 를 가리킨다"
         targets = {one.get("Id"): one.get("Target") for one in ElementTree.fromstring(self.parts["xl/_rels/workbook.xml.rels"])}
@@ -262,7 +265,115 @@ class WbsXlsx(unittest.TestCase):
         tasks = re.sub(f"^{tasks[1]}", "", tasks[2], flags=re.M)
         book = self.make(tasks, block("references/xlsx.md", "json")[2])
         self.assertEqual(["안내", "WBS", "일정표", "진척계산", "요구사항_대응", "외부대기_위험"], list(book.sheets))
-        self.assertEqual({"T1", "T2", "T3", "X1"}, {name for name in book.rows("WBS") if re.fullmatch("[TX][0-9]+", name)})
+        rows = book.rows("WBS")
+        self.assertEqual({"T1", "T2", "T3", "X1"}, {name for name in rows if re.fullmatch("[TX][0-9]+", name)})
+        shown = lambda name, *heads: tuple(rows[name].get(head, "") for head in heads)
+        self.assertEqual(("BE", "대기", "계산 코드", "PAY-01", "2"), shown("T1", "담당", "상태", "산출물", "관련 요구사항", "공수(일)"))
+        self.assertEqual(("FE", "T2", "3"), shown("T3", "담당", "선행 작업", "공수(일)"))
+        waits = book.rows("외부대기_위험")
+        self.assertEqual(("T3", "임시 문구로 먼저 만든다", "대기"), tuple(waits["X1"][head] for head in ("영향 작업", "대응", "상태")))
+        self.assertEqual(("심사가 늦어질 수 있다", "T2", "매주 확인한다", "2027-01-04", "진행"), tuple(waits["R1"][head] for head in ("내용", "영향 작업", "대응", "확인일", "상태")))
+
+    def test_the_weekend_is_off_unless_told(self):
+        plan = {"tasks": {"T1": {"start": "2027-01-08", "end": "2027-01-11"}, "T2": {"start": "2027-01-12", "end": "2027-01-12"}}}
+        tasks = TASKS.replace("[x]", "[ ]")
+        self.assertEqual("2", self.make(tasks, plan).rows("WBS")["T1"]["공수(일)"])
+        self.out.unlink()
+        plan["tasks"]["T2"]["end"] = "2027-01-16"
+        self.refused("쉬는 날", tasks, plan)
+
+    def test_a_wait_that_ended_has_its_day(self):
+        plan = schedule()
+        self.refused("X1 는 끝난 작업이다", TASKS.replace("[ ] X1", "[x] X1"), plan)
+
+    def test_a_requirement_nobody_answers_is_red(self):
+        rows = self.make(plan={"requirements": [{"item": "PAY-01 ", "text": "만료일"}], "tasks": {"T1": {"requirement": "PAY-01"}}}).sheets["요구사항_대응"]
+        self.assertEqual(1, sum(text.strip() == "PAY-01" for text in rows.values()), "빈칸이 붙은 이름도 같은 요구사항이다")
+        self.out.unlink()
+        book = self.make(plan={"requirements": [{"item": "PAY-02"}]})
+        self.assertIn("없음", book.sheets["요구사항_대응"].values())
+        rules = [rule.find(MAIN + "formula").text for rule in book.trees["요구사항_대응"].iter(MAIN + "cfRule")]
+        self.assertIn('D2="없음"', rules)
+
+    def test_markdown_ends_a_part_where_a_reader_sees_it_end(self):
+        """작업이 말없이 빠지거나 범위 밖으로 가는 모양들이다."""
+        out = "## 범위 밖\n\n- 쿠폰 발급\n"
+        for name, tasks in {
+            "굵게 쓴 밑줄 제목": TASKS + "\n**출시**\n---\n\n- [ ] T3 배포\n",
+            "두 줄로 쓴 밑줄 제목": TASKS + "\n새로 추가한\n기능\n---\n\n- [ ] T3 배포\n",
+            "목록과 함께 끝난 코드": TASKS.replace("- [ ] X1", "- [ ] T3 배포\n  ```\n  a\n- [ ] X1"),
+            "작업마다 연 코드": TASKS.replace("- [ ] X1", "- [ ] T4 앞\n  ```\n  a\n- [ ] T3 배포\n  ```\n  b\n- [ ] X1"),
+            "파일의 끝까지 연 목록의 코드": TASKS.replace("- [ ] X1", "- [ ] T3 배포\n- [ ] X1") + "\n  ```\n  - [ ] T9 예제\n",
+            "탭으로 쓴 목록": TASKS.replace("- [ ] X1 안내 문구(기획)", "-\t[ ] X1 안내 문구(기획)\n\n\t  - [ ] T3 배포"),
+            "바로 이은 작은 제목": TASKS.replace("선행 T1, X1\n", "선행 T1, X1\n### 나중\n- [ ] T3 배포\n"),
+        }.items():
+            with self.subTest(name):
+                self.assertIn(out, tasks)
+                rows = self.make(tasks).rows("WBS")
+                self.assertEqual(("배포", "T1, X1"), (rows["T3"]["작업 패키지"], rows["T2"]["선행 작업"]))
+                self.assertIn("X1", rows)
+                self.out.unlink()
+        for title in ("범위 밖 - 다음 버전", "범위 밖, 나중", "범위 밖 — 나중"):
+            with self.subTest(title):
+                self.assertNotIn("T3", self.make(TASKS.replace("## 범위 밖\n", f"## {title}\n\n- [ ] T3 배포\n")).rows("WBS"))
+                self.out.unlink()
+
+    def test_a_wait_that_is_quoted_is_not_a_wait(self):
+        row = self.make(TASKS.replace("정률의 테스트가", "`선행 T9` 를 막는 테스트가").replace("쿠폰 할인 계산", "`선행 T9` 막기")).rows("WBS")["T1"]
+        self.assertEqual("선행 T9 막기", row["작업 패키지"])
+        self.assertEqual("정액, 선행 T9 를 막는 테스트가 통과한다", row["끝났다고 볼 조건"])
+        self.assertFalse(row.get("선행 작업"))
+
+    def test_a_character_nobody_sees_does_not_hide_a_task(self):
+        self.refused("작업 번호와 같다", TASKS.replace("## 기다리는 것", "## T\x071"))
+
+    def test_only_waits_left_is_not_the_end(self):
+        tasks = "# 심사\n\n## 기다리는 것\n\n- [{}] X1 고객 승인\n"
+        plan = {"off": {"weekdays": []}, "tasks": {"X1": {"start": on(-3), "end": on(3)}}}
+        book = self.make(tasks.format(" "), plan)
+        self.assertEqual("외부 대기만 남았다", book.sheets["일정표"]["B8"])
+        self.assertIn('"X*"', book.formulas["일정표"]["B8"])
+        self.out.unlink()
+        plan["tasks"]["X1"]["done"] = on(-1)
+        self.assertEqual("모든 작업을 끝냈다", self.make(tasks.format("x"), plan).sheets["일정표"]["B8"])
+
+    def test_the_gap_is_rounded_as_it_is_shown(self):
+        tasks = "# 가\n\n## 나\n\n- [x] T1 가\n- [ ] T2 나\n- [ ] T3 다\n"
+        plan = {"off": {"weekdays": []}, "tasks": {"T1": {"start": on(-3), "end": on(-3), "done": on(-3), "days": 23}, "T2": {"start": on(-2), "end": on(-1), "days": 4}, "T3": {"start": on(1), "end": on(2), "days": 14}}}
+        self.assertEqual("계획보다 9.8%p 늦다", self.make(tasks, plan).sheets["일정표"]["B8"])
+
+    def test_a_week_that_is_all_off_has_no_bar(self):
+        monday = datetime.date(2027, 3, 1)
+        days = [(monday + datetime.timedelta(days=n)).isoformat() for n in range(5)]
+        # 월요일만 쉬는 주에는 막대가 있다.
+        plan = {"off": {"dates": days + ["2027-03-15"]}, "tasks": {"T1": {"start": "2027-01-04", "end": "2027-04-30"}, "T2": {"start": "2027-05-03", "end": "2027-05-31"}}}
+        book = self.make(TASKS.replace("[x]", "[ ]"), plan)
+        cells = book.sheets["일정표"]
+        number = lambda name: functools.reduce(lambda sofar, one: sofar * 26 + ord(one) - 64, name, 0)
+        week = lambda when: next(number(re.sub("[0-9]", "", at)) for at, text in cells.items() if re.fullmatch("[A-Z]+12", at) and text == str((when - datetime.date(1899, 12, 30)).days))
+        painted = set()
+        for rule in book.trees["일정표"].iter(MAIN + "conditionalFormatting"):
+            for area in rule.get("sqref").split():
+                if re.match("[A-Z]+15:", area) and not area.startswith("D"):
+                    first, last = (number(re.sub("[0-9]", "", at)) for at in area.split(":"))
+                    painted |= set(range(first, last + 1))
+        self.assertNotIn(week(monday), painted)
+        self.assertIn(week(monday + datetime.timedelta(days=14)), painted)
+
+    def test_the_week_counts_what_was_done_in_it(self):
+        today = datetime.date.today()
+        begun = today - datetime.timedelta(days=today.weekday() + 7)
+        at = lambda days: (begun + datetime.timedelta(days=days)).isoformat()
+        plan = {"off": {"weekdays": []}, "tasks": {"T1": {"start": at(0), "end": at(2), "done": at(2), "days": 1}, "T2": {"start": at(3), "end": at(120), "days": 3}}}
+        cells = self.make(plan=plan).sheets["진척계산"]
+        self.assertEqual("0.25", cells["D2"], "그 주의 수요일에 끝낸 것도 센다")
+
+    def test_the_state_that_was_wiped_is_told(self):
+        book = self.make(plan=schedule())
+        rules = {rule.find(MAIN + "formula").text: rule.get("dxfId") for rule in book.trees["WBS"].iter(MAIN + "cfRule")}
+        wiped = next(id for text, id in rules.items() if text.endswith('="")') and "<>" in text)
+        missing = next(id for text, id in rules.items() if text.endswith('="완료")'))
+        self.assertEqual(missing, wiped, "글자가 없는 칸은 바탕을 칠한다")
 
     def test_a_task_that_was_dropped_is_not_counted(self):
         dropped = TASKS.replace("- 쿠폰 발급", "- 쿠폰 발급\n- [ ] T3 쿠폰 선물. 하지 않기로 했다")
@@ -346,7 +457,7 @@ class WbsXlsx(unittest.TestCase):
             f'IF(COUNTIF({area("실제 완료일")},">"&DATE({shown.year},{shown.month},{shown.day}))+COUNTIF({area("실제 완료일")},"<"&DATE({first.year},{first.month},{first.day}))>0,"완료일이 일정표의 날짜를 벗어났다. 엑셀을 새로 만든다",'
             f'IF(COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0",{area("실제 완료일")},"<="&B3)=COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0"),'
             f'"모든 작업을 끝냈다",IF(COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0",{area("공수(일)")},">0")<COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0"),"공수가 빈 작업이 있다. WBS 시트의 붉은 칸을 채운다",'
-            'IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다"))))',
+            'IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT(ROUND(B4-B5,4)*100,"0.0")&"%p 늦다"))))',
             times["B8"],
         )
         found = lambda name, here: f'INDEX({area(name)},MATCH({here},{area("WBS ID")},0))'
@@ -526,7 +637,7 @@ class WbsXlsx(unittest.TestCase):
                 self.assertEqual(shown, {cells[f"B{row}"]: cells[f"D{row}"] for row in range(2, 2 + len(shown))})
 
     def test_what_waits_is_shown_with_what_else_is_touched(self):
-        for impact, shown in (("T1", "T2, T1"), ("T2", "T2")):
+        for impact, shown in (("T1", "T2, T1"), ("T2", "T2"), ("T1, T2", "T2, T1"), ("T2, 결제 화면", "T2, 결제 화면")):
             with self.subTest(impact):
                 self.out.unlink(missing_ok=True)
                 self.assertEqual(shown, self.make(plan={"tasks": {"X1": {"impact": impact}}}).rows("외부대기_위험")["X1"]["영향 작업"])
@@ -546,6 +657,15 @@ class WbsXlsx(unittest.TestCase):
         with mock.patch.object(zipfile.ZipFile, "writestr", side_effect=OSError("자리가 없다")), self.assertRaises(OSError):
             module.main([str(self.home / "tasks.md"), str(self.out)])
         self.assertFalse(self.out.exists())
+
+        def replaced(*_):
+            self.out.unlink()
+            self.out.write_text("다른 것이 만든 파일", encoding="utf-8")
+            raise OSError("자리가 없다")
+
+        with mock.patch.object(zipfile.ZipFile, "writestr", replaced), self.assertRaises(OSError):
+            module.main([str(self.home / "tasks.md"), str(self.out)])
+        self.assertEqual("다른 것이 만든 파일", self.out.read_text(encoding="utf-8"))
 
     def test_a_book_that_exists_is_kept(self):
         self.out.write_text("사람이 적은 것", encoding="utf-8")
@@ -602,6 +722,9 @@ class WbsXlsx(unittest.TestCase):
             "milestones 를 적으려면": {"milestones": {on(1): "출시"}},
             "완료일(done)이나": {"tasks": {"T1": {"done": on(-1)}}},
             "상태 '완료'": changed("T2", status="완료"),
+            "상태 '거의 끝'": changed("T2", status="거의 끝"),
+            "impact 와 response": changed("T2", impact="T1"),
+            "owner 가 null": changed("T2", owner=None),
         }.items():
             with self.subTest(why):
                 self.refused(why, plan=plan)
