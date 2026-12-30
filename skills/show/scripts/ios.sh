@@ -84,12 +84,12 @@ def projects(node, folder):
             yield path
 
 def target_of(product, near):
-    """타깃의 이름과 그것이 든 프로젝트. Xcode 는 이름이 아니라 식별자로 타깃을 찾는다. 이름은 타깃을 고친 뒤 옛것이 남아 있기도 하다."""
+    """타깃의 이름과 그것이 든 프로젝트. 프로젝트를 읽을 수 없으면 이름만 안다. Xcode 는 이름이 아니라 식별자로 타깃을 찾는다. 이름은 타깃을 고친 뒤 옛것이 남아 있기도 하다."""
     where = product.get("ReferencedContainer", "container:").partition(":")[2]
     file = near / where / "project.pbxproj"
     inside = os.path.realpath(file.parent)
     if not file.exists():
-        return product.get("BlueprintName"), inside
+        return product.get("BlueprintName"), None
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
     return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName"), inside
 
@@ -113,11 +113,11 @@ if apps:
     # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다. 다른 프로젝트에 같은 이름의 타깃이 있으면 프로젝트까지 본다.
     if len(run) == 1:
         ((name, inside),) = run
-        named = [app for app in apps if app[0][0] == name]
+        named = [app for app in apps if app[0][0] == name and inside in (None, app[0][1])]
         # 지운 타깃을 가리키는 스킴도 빌드는 된다. 남은 보조 앱을 대신 켜지 않는다.
         if not named:
-            sys.exit("show: 스킴의 Run 이 켜는 타깃 " + str(name) + " 을 스킴이 만들지 않는다. 만드는 앱은 " + ", ".join(sorted(target for (target, _), _ in apps)))
-        apps = named if len(named) == 1 else [app for app in named if app[0][1] == inside] or named
+            sys.exit("show: 스킴의 Run 이 켜는 타깃 " + str(name) + " 을 스킴이 만들지 않는다" + (" (" + inside + ")" if inside else "") + ". 만드는 앱은 " + ", ".join(sorted(target for (target, _), _ in apps)))
+        apps = named
 if not apps:
     sys.exit("show: 스킴 " + scheme + " 이 앱을 만들지 않는다")
 if len(apps) > 1:

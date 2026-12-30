@@ -193,6 +193,14 @@ class Delivery(unittest.TestCase):
                 self.commit(f"{folder}/theme.js", "blue")
                 self.assert_stopped(self.run_it("check"), "버전을 올리고")
 
+    def test_a_task_list_folder_that_holds_source_is_code(self):
+        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "specs"\nlang = "python"\n')
+        (self.repo / "specs").mkdir()
+        self.commit("specs/a.md", "하나")
+        self.assert_ok(self.run_it("claim"))
+        self.commit("specs/a.md", "둘")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
+
     def test_a_config_that_cannot_be_read_is_not_taken_as_no_source(self):
         (self.repo / "archcheck.toml").write_text('[[root]]\npath = "specs"\n')
         self.commit("specs.txt", "x")

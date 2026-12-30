@@ -65,7 +65,7 @@ json.dump(devices, open(home + "/devices", "w"))
 XCODEBUILD = """#!/bin/sh
 echo "$*" >> "$FAKE/builds"
 case "$*" in
-  *-showBuildSettings*) cat "$FAKE/settings" ;;
+  *-showBuildSettings*) cat "$FAKE/settings"; [ -z "$BROKEN_SETTINGS" ] || exit 65 ;;
   *"Tools.xcworkspace -list"*) echo '{"workspace": {"schemes": ["Tools"]}}' ;;
   *"Other.xcodeproj -list"*) echo '{"project": {"schemes": ["Other"]}}' ;;
   *-list*) echo '{"project": {"schemes": ["App", "Both"]}}' ;;
@@ -112,7 +112,12 @@ class ShowIos(unittest.TestCase):
 
     def ios(self, *args, **env):
         env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
-        return subprocess.run(["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True)
+        r = subprocess.run(["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True)
+        # 성공하든 실패하든, 만들지 않은 기기에는 어떤 명령도 보내지 않는다.
+        for line in self.log().splitlines() if (self.home / "log").exists() else []:
+            if line.startswith("simctl") and line.split()[1] not in ("list", "create"):
+                self.assertEqual("NEW", line.split()[2], line)
+        return r
 
     def log(self):
         return (self.home / "log").read_text()
@@ -299,6 +304,11 @@ class ShowIos(unittest.TestCase):
                 r = self.ios("open", str(self.project), "App")
                 self.assertIn(f"앱 org.{app}\n", r.stdout, r.stderr)
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
+        # 스킴은 Lib 의 것을 켜는데 이름만 같은 앱의 것만 만든다.
+        (self.home / "settings").write_text(json.dumps(made[1:]))
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("Lib/Other.xcodeproj", r.stderr)
 
     def test_settings_that_were_not_read_are_not_taken_as_no_app(self):
         settings = json.loads((self.home / "settings").read_text())
@@ -306,6 +316,12 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App")
         self.assertNotEqual(0, r.returncode)
         self.assertIn("Code=513", r.stderr)
+
+        (self.home / "settings").write_text(json.dumps(settings))
+        r = self.ios("open", str(self.project), "App", BROKEN_SETTINGS="1")
+        self.assertNotEqual(0, r.returncode, "다 내지 못하고 실패한 설정을 믿지 않는다")
+        self.assertIn("빌드 설정을 읽지 못했다", r.stderr)
+        self.assertNotIn("install", self.log())
 
     def test_the_app_that_the_scheme_runs_is_chosen(self):
         self.builds("Helper", "Main")
