@@ -28,6 +28,11 @@ members = [
     "crates/update/adapter/inbound",
     "crates/update/adapter/outbound",
     "crates/update/infrastructure",
+    "crates/wbs/domain",
+    "crates/wbs/application",
+    "crates/wbs/adapter/inbound",
+    "crates/wbs/adapter/outbound",
+    "crates/wbs/infrastructure",
     "crates/app",
 ]
 
@@ -65,6 +70,11 @@ update-application = { path = "crates/update/application" }
 update-inbound = { path = "crates/update/adapter/inbound" }
 update-outbound = { path = "crates/update/adapter/outbound" }
 update-infrastructure = { path = "crates/update/infrastructure" }
+wbs-domain = { path = "crates/wbs/domain" }
+wbs-application = { path = "crates/wbs/application" }
+wbs-inbound = { path = "crates/wbs/adapter/inbound" }
+wbs-outbound = { path = "crates/wbs/adapter/outbound" }
+wbs-infrastructure = { path = "crates/wbs/infrastructure" }
 
 # 외부 crate. 파서는 내부 API 라 `=` 로 고정한다. 올리면 푸시 전 검사의 Parity/compare.py 가 CPython 과 다르게 읽는 파일을 찾는다.
 toml = "1.2"
@@ -72,6 +82,10 @@ regex = "1.13"
 # JaCoCo 의 커버리지 보고서를 읽는다.
 quick-xml = "0.39"
 thiserror = "2"
+# 할 일 목록(tasks.md)을 CommonMark 그대로 읽는다. 실행 파일과 HTML 만들기는 쓰지 않는다.
+pulldown-cmark = { version = "0.13", default-features = false }
+# 엑셀 파일을 쓴다.
+rust_xlsxwriter = { version = "0.107", default-features = false }
 # Windows 에서 파일의 신원(볼륨 일련번호와 파일 번호)을 unsafe 없이 얻는다. Python 의 os.path.samefile 과 같은 판정이다.
 winapi-util = "0.1"
 unicode-normalization = "0.1"

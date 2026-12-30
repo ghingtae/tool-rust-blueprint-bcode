@@ -1,4 +1,4 @@
-//! 실행 파일 bcode. 명령(check, coverage, docs, hook, review-verdict, new-service, version)을 컨텍스트의 조립 결과에 잇고, scaffold 와 docs 의 포트를 structure 의 유스케이스에 잇는다. 업무 판단을 두지 않는다.
+//! 실행 파일 bcode. 명령(check, coverage, docs, hook, review-verdict, new-service, wbs, version)을 컨텍스트의 조립 결과에 잇고, scaffold 와 docs 의 포트를 structure 의 유스케이스에 잇는다. 업무 판단을 두지 않는다.
 
 mod version;
 
@@ -28,6 +28,7 @@ const USAGE: &str = "쓰는 법:
   bcode hook update-notice|update-refresh
   bcode review-verdict FILE
   bcode new-service DIR --name ... --summary ... --lang ... --root ... --context ...
+  bcode wbs xlsx TASKS.md BOOK.xlsx [SCHEDULE.json]
   bcode version [--json]";
 
 fn main() -> ExitCode {
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
         Some("hook") => hook(args.next()),
         Some("review-verdict") => guard_infrastructure::review_verdict_command(args.collect()),
         Some("new-service") => new_service(args.collect()),
+        Some("wbs") => wbs_infrastructure::wbs_command(args.collect()),
         Some("version") => match version::shown(&args.collect::<Vec<_>>()) {
             // 쓰지 못한 실행을 성공이라고 하지 않는다.
             Some(text) => match writeln!(std::io::stdout(), "{text}") {

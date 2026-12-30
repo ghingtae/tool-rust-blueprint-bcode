@@ -1,0 +1,346 @@
+//! 작업 한 줄의 글. '쿠폰 계산. 끝: 테스트가 통과한다. 선행 T1' 을 이름, 끝났다고 볼 조건, 선행으로 나눈다.
+
+use std::fmt;
+
+use crate::{Refused, refuse};
+
+const WAITS_FOR: &str = "선행";
+const UNTIL: &str = "끝:";
+/// 선행의 번호 사이에 올 수 있는 말. 긴 것부터 견준다.
+const JOINING: [&str; 5] = ["그리고", "작업", "및", "와", "과"];
+
+/// 작업의 번호. `T1` 은 할 일이고 `X1` 은 사람이나 밖을 기다리는 일이다.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Id {
+    waits: bool,
+    digits: String,
+}
+
+impl Id {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (kind, digits) = text.split_at_checked(1)?;
+        let waits = match kind {
+            "T" => false,
+            "X" => true,
+            _ => return None,
+        };
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| Self {
+            waits,
+            digits: digits.to_owned(),
+        })
+    }
+
+    /// 사람이나 밖을 기다리는 일인가.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+}
+
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", if self.waits { "X" } else { "T" }, self.digits)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Letter {
+    shown: char,
+    /// 코드로 적은 글이다. '선행'이나 '끝:' 이 있어도 인용한 것이다.
+    quoted: bool,
+}
+
+/// 꾸미는 표시를 뺀 글. 어느 글자가 코드였는지는 안다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Words(Vec<Letter>);
+
+impl Words {
+    pub fn push(&mut self, text: &str) {
+        self.0.extend(text.chars().map(|shown| Letter { shown, quoted: false }));
+    }
+
+    /// 코드로 적은 글. `T1` 처럼 번호만 적은 것은 인용이 아니라 번호다.
+    pub fn push_code(&mut self, text: &str) {
+        let text = text.trim();
+        let quoted = Id::parse(text).is_none();
+        self.0.extend(text.chars().map(|shown| Letter { shown, quoted }));
+    }
+
+    pub fn shown(&self) -> String {
+        shown(&self.0)
+    }
+
+    pub fn is_blank(&self) -> bool {
+        trimmed(&self.0).is_empty()
+    }
+
+    /// 이어진 글. 줄이 바뀐 자리는 빈칸 하나다.
+    pub fn join(&mut self, more: &Self) {
+        self.push(" ");
+        self.0.extend_from_slice(&more.0);
+    }
+
+    pub(crate) fn after_id(&self) -> Option<(Id, Self)> {
+        let letters = trimmed(&self.0);
+        let (id, length) = id_at(letters)?;
+        let rest = skip(letters, length);
+        let rest = if begins(rest, ".") || begins(rest, ":") {
+            skip(rest, 1)
+        } else {
+            rest
+        };
+        let name = trimmed(rest);
+        (name.len() < rest.len() && !name.is_empty()).then(|| (id, Self(name.to_vec())))
+    }
+}
+
+fn shown(letters: &[Letter]) -> String {
+    letters.iter().map(|letter| letter.shown).collect::<String>().trim().to_owned()
+}
+
+/// 인용하지 않은 글자. 인용한 것은 무엇과도 같지 않다.
+fn plain(letter: &Letter) -> Option<char> {
+    (!letter.quoted).then_some(letter.shown)
+}
+
+fn begins(letters: &[Letter], with: &str) -> bool {
+    let mut letters = letters.iter();
+    with.chars().all(|wanted| letters.next().and_then(plain) == Some(wanted))
+}
+
+fn skip(letters: &[Letter], count: usize) -> &[Letter] {
+    letters.get(count..).unwrap_or_default()
+}
+
+fn take(letters: &[Letter], count: usize) -> &[Letter] {
+    letters.get(..count).unwrap_or(letters)
+}
+
+fn is_word(letter: &Letter) -> bool {
+    letter.quoted || letter.shown.is_alphanumeric() || letter.shown == '_'
+}
+
+/// 낱말의 처음에 나온 자리들.
+fn starts<'l>(letters: &'l [Letter], word: &'l str) -> impl Iterator<Item = usize> + 'l {
+    (0..letters.len()).filter(move |&at| {
+        let inside = at.checked_sub(1).and_then(|before| letters.get(before)).is_some_and(is_word);
+        !inside && begins(skip(letters, at), word)
+    })
+}
+
+/// 맨 앞에 있는 번호와 그 길이.
+fn id_at(letters: &[Letter]) -> Option<(Id, usize)> {
+    let digits = skip(letters, 1)
+        .iter()
+        .take_while(|one| plain(one).is_some_and(|c| c.is_ascii_digit()));
+    let length = 1 + digits.count();
+    let text: String = take(letters, length).iter().filter_map(plain).collect();
+    Some((Id::parse(&text)?, length))
+}
+
+fn has_id(letters: &[Letter]) -> bool {
+    (0..letters.len()).any(|at| {
+        let before = at.checked_sub(1).and_then(|before| letters.get(before));
+        !before.is_some_and(|one| one.shown.is_ascii_alphanumeric()) && id_at(skip(letters, at)).is_some()
+    })
+}
+
+/// 문장이 끝나거나 조건이 시작하는 곳까지.
+fn sentence(letters: &[Letter]) -> &[Letter] {
+    let end = (0..letters.len()).find(|&at| letters.get(at).and_then(plain) == Some('.') || begins(skip(letters, at), UNTIL));
+    take(letters, end.unwrap_or(letters.len()))
+}
+
+/// 번호와 잇는 말만 있으면 그 번호들이다. 다른 말이 섞였으면 `None` 이다.
+fn only_ids(mut letters: &[Letter]) -> Option<Vec<Id>> {
+    let mut found = Vec::new();
+    while let Some(first) = letters.first() {
+        let length = if let Some((id, length)) = id_at(letters) {
+            found.push(id);
+            length
+        } else if let Some(word) = JOINING.into_iter().find(|word| begins(letters, word)) {
+            word.chars().count()
+        } else {
+            let between = plain(first).is_some_and(|c| c.is_whitespace() || ":,·/&".contains(c));
+            between.then_some(1)?
+        };
+        letters = skip(letters, length);
+    }
+    Some(found)
+}
+
+fn trimmed(letters: &[Letter]) -> &[Letter] {
+    skip(letters, letters.iter().take_while(|one| one.shown.is_whitespace()).count())
+}
+
+/// 맨 앞의 `(남은 일: 서버 테스트)` 다음. 번호가 들었거나 닫지 않았으면 덧붙인 말이 아니다.
+fn after_aside(letters: &[Letter]) -> Option<&[Letter]> {
+    let inside = begins(letters, "(").then(|| skip(letters, 1))?;
+    let length = inside.iter().position(|one| matches!(plain(one), Some('(' | ')')))?;
+    let closed = inside.get(length).and_then(plain) == Some(')');
+    (closed && !has_id(take(inside, length))).then(|| skip(inside, length + 1))
+}
+
+/// 작업 한 줄에서 읽은 것.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Sentence {
+    pub name: String,
+    pub until: String,
+    pub after: Vec<Id>,
+}
+
+impl Sentence {
+    pub fn read(id: &Id, words: &Words) -> Result<Self, Refused> {
+        let mut rest = words.0.clone();
+        let mut after: Vec<Id> = Vec::new();
+        let mut from = 0;
+        loop {
+            let next = starts(&rest, WAITS_FOR).find(|&at| at >= from);
+            let Some(at) = next else { break };
+            let told = skip(&rest, at + WAITS_FOR.chars().count());
+            if !has_id(sentence(told)) {
+                // '선행 연구' 처럼 번호가 없으면 여느 말이다.
+                from = at + 1;
+                continue;
+            }
+            let Some((ids, length)) = clause(told) else {
+                let written: String = sentence(told).iter().map(|one| one.shown).collect();
+                return refuse!("{id} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{written}");
+            };
+            for one in ids {
+                if !after.contains(&one) {
+                    after.push(one);
+                }
+            }
+            let mut end = at + WAITS_FOR.chars().count() + length;
+            // 괄호에 넣어 적었으면 괄호도 뺀다.
+            let before = take(&rest, at).iter().rposition(|one| !one.shown.is_whitespace());
+            let opened = before.filter(|&at| rest.get(at).and_then(plain) == Some('('));
+            if opened.is_some() && begins(skip(&rest, end), ")") {
+                end += 1;
+            }
+            if begins(skip(&rest, end), ".") {
+                end += 1;
+            }
+            from = opened.unwrap_or(at);
+            rest.drain(from..end);
+        }
+        let until = starts(&rest, UNTIL).next();
+        let name = shown(take(&rest, until.unwrap_or(rest.len())));
+        let name = name.trim_end_matches([' ', '.', '(']).to_owned();
+        if name.is_empty() {
+            return refuse!("{id} 의 이름이 없다");
+        }
+        let until = until.map_or_else(String::new, |at| shown(skip(&rest, at + UNTIL.chars().count())));
+        Ok(Self {
+            name,
+            until: until.trim_end_matches([' ', '.']).to_owned(),
+            after,
+        })
+    }
+}
+
+/// '선행' 다음의 번호들과 그 길이. 일부만 읽으면 먼저 끝나야 할 것이 표에서 사라지므로, 번호가 하나라도 남으면 `None` 이다.
+fn clause(told: &[Letter]) -> Option<(Vec<Id>, usize)> {
+    let told = sentence(told);
+    let length = told
+        .iter()
+        .position(|one| matches!(plain(one), Some('(' | ')')))
+        .unwrap_or(told.len());
+    let ids = only_ids(take(told, length)).filter(|ids| !ids.is_empty())?;
+    let mut rest = skip(told, length);
+    let spaced = take(told, length).last().is_some_and(|one| one.shown.is_whitespace());
+    if spaced && begins(rest, "(") {
+        rest = after_aside(rest)?;
+    }
+    let goes_on = begins(trimmed(rest), "(") || begins(trimmed(rest), ",") || has_id(rest);
+    // `(선행 T1), X1` 의 닫는 괄호 다음도 본다.
+    let closed = begins(rest, ")").then(|| trimmed(skip(rest, 1)));
+    let goes_on = goes_on || closed.is_some_and(|rest| begins(rest, "(") || begins(rest, ","));
+    (!goes_on).then_some((ids, length))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(text: &str) -> Words {
+        let mut words = Words::default();
+        for (n, part) in text.split('`').enumerate() {
+            if n % 2 == 0 { words.push(part) } else { words.push_code(part) }
+        }
+        words
+    }
+
+    fn read(text: &str) -> Result<(String, String, String), Refused> {
+        let read = Sentence::read(&Id::parse("T2").unwrap(), &words(text))?;
+        let after: Vec<String> = read.after.iter().map(Id::to_string).collect();
+        Ok((read.name, read.until, after.join(" ")))
+    }
+
+    #[test]
+    fn a_line_is_a_name_an_end_and_what_it_waits_for() {
+        for (text, name, until, after) in [
+            ("쿠폰 계산. 끝: 합계가 바뀐다. 선행 T1, X1", "쿠폰 계산", "합계가 바뀐다", "T1 X1"),
+            ("쿠폰 계산. 끝: 합계가 바뀐다.선행 T1", "쿠폰 계산", "합계가 바뀐다", "T1"),
+            ("쿠폰 계산. 선행 T1 끝: 합계가 바뀐다", "쿠폰 계산", "합계가 바뀐다", "T1"),
+            ("쿠폰 계산. 선행 T1. 끝: T3 이 쓴다", "쿠폰 계산", "T3 이 쓴다", "T1"),
+            ("쿠폰 계산 (선행 T1, X1)", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산(선행 T1). 끝: 가", "쿠폰 계산", "가", "T1"),
+            ("쿠폰 계산. 선행: T1과 X1", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산. 선행 작업 T1 · X1 및 T1", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산. 선행 `T1`, `X1`", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산. 선행 T1. 선행 X1", "쿠폰 계산", "", "T1 X1"),
+            ("선행 연구 정리. 끝: 글이 있다", "선행 연구 정리", "글이 있다", ""),
+            ("우선행 T1 버스", "우선행 T1 버스", "", ""),
+            (
+                "쿠폰 계산. 끝: 된다. 선행 T1 (남은 일: 서버)",
+                "쿠폰 계산",
+                "된다. (남은 일: 서버)",
+                "T1",
+            ),
+            ("`선행 T9` 막기. 끝: `선행 T9` 를 막는다", "선행 T9 막기", "선행 T9 를 막는다", ""),
+            ("`끝: ` 을 읽기. 끝: `끝: 가` 를 읽는다", "끝: 을 읽기", "끝: 가 를 읽는다", ""),
+            ("쿠폰 계산. 끝:된다", "쿠폰 계산", "된다", ""),
+        ] {
+            assert_eq!(Ok((name.to_owned(), until.to_owned(), after.to_owned())), read(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_wait_that_cannot_be_read_whole_is_refused() {
+        for told in [
+            "선행 T1 다음에 X1",
+            "선행 T1(결제), X1(심사)",
+            "(선행 T1), X1",
+            "(선행 T1) 및 X1",
+            "(선행 T1) 그리고 X1",
+            "선행 (T1, X1)",
+            "선행 작업(T1)",
+            "선행 T1 (결제), X1 (심사)",
+            "선행 T1 (결제), 심사",
+            "선행 T1 (X1 도)",
+            "선행 T1 (결제) 와 X1",
+            "선행 T1 (결제",
+            "선행 `주문` 과 T1",
+        ] {
+            let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));
+            assert!(
+                refused.as_ref().is_err_and(|why| why.0.contains("T2 의 선행을 읽지 못했다")),
+                "{told}: {refused:?}"
+            );
+        }
+        assert!(read("끝: 된다").unwrap_err().0.contains("T2 의 이름이 없다"));
+        assert!(read(" . 선행 T1").unwrap_err().0.contains("이름이 없다"));
+    }
+
+    #[test]
+    fn a_number_is_a_letter_and_digits() {
+        assert_eq!(
+            [Some(false), Some(true)],
+            ["T1", "X12"].map(|text| Id::parse(text).map(|id| id.waits()))
+        );
+        for text in ["", "T", "t1", "T1a", "가1", "TT1"] {
+            assert_eq!(None, Id::parse(text), "{text}");
+        }
+    }
+}
