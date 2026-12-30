@@ -99,16 +99,28 @@ impl Words {
         starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
     }
 
-    /// '선행:', '선행 작업:' 처럼 무엇을 기다리는지를 다음 줄에 적으려는 글인가.
-    pub fn tells_a_wait_next(&self) -> bool {
+    /// '선행:', '선행 작업:' 으로 끝나 다음 줄의 `next` 를 기다린다고 적은 글인가.
+    pub fn waits_for(&self, next: &Self) -> bool {
         let Some(at) = starts(&self.0, WAITS_FOR).last() else {
             return false;
         };
         let told = shown(skip(&self.0, at + WAITS_FOR.chars().count()));
-        match told.split_once(':') {
-            Some((name, rest)) => name.split_whitespace().count() < 2 && rest.trim().is_empty(),
-            None => ["", "작업", "조건"].contains(&told.trim()),
+        let (name, rest) = told.split_once(':').unwrap_or((&told, ""));
+        if !rest.trim().is_empty() || name.split_whitespace().count() > 1 {
+            return false;
         }
+        if ["", "작업", "조건"].contains(&name.trim()) {
+            let mut both = self.clone();
+            both.join(next);
+            return both.tells_a_wait();
+        }
+        // '선행 연구:' 는 여느 말이다. 바로 다음이 번호일 때만 기다린다는 말이다.
+        told.contains(':') && next.leading_id().is_some()
+    }
+
+    /// ':' 으로 끝나, 다음 줄에 이어 적으려는 글인가.
+    pub fn goes_on(&self) -> bool {
+        trimmed(&self.0).last().and_then(plain) == Some(':')
     }
 
     /// 맨 앞의 `<b>` 를 뺀 글. 코드로 적은 것은 태그가 아니라 글이다.

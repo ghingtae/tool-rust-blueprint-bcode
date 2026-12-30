@@ -202,13 +202,13 @@ makes_report() {
   without_comments "$(sed -n "$first,${end}p" "$1")" | grep -q BCODE_COVERAGE
 }
 
-# 셸 함수의 글 $1 에서 설명을 뺀다. bash 는 함수를 다시 적을 때 설명을 뺀다. 다른 함수의 안에 넣어 적기만 하고, 부르지 않는다.
+# 셸 함수의 글 $1 에서 설명을 뺀다. bash 는 함수를 다시 적을 때 설명을 빼지만, $(...) 안의 것은 남긴다. 다른 함수의 안에 넣어 적기만 하고, 부르지 않는다.
 without_comments() {
   if command -v bash >/dev/null; then
     BASH_ENV='' bash -c "whole() {
 $1
 }
-declare -f whole"
+declare -f whole" | sed 's/^[[:space:]]*#.*//'
   else
     printf '%s\n' "$1" | sed -e 's/^#.*//' -e 's/[[:space:]]#.*//'
   fi

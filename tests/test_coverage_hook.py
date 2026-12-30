@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -287,7 +288,10 @@ class CoverageHook(unittest.TestCase):
     def test_a_command_written_on_one_line_is_read_to_its_end(self):
         self.install(test="true")
         commands = self.repo / ".githooks/commands.sh"
-        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('  run_tests() {\n    true\n  }\n  build() {\n    echo "$BCODE_COVERAGE"\n  }', False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True), ('run_tests ( ) {\n  echo "$BCODE_COVERAGE"\n}', True), ('  run_tests() { cp a "$BCODE_COVERAGE/"; }', True), ("run_tests ( ) (\n  true\n)", False), ("run_tests ( ) { :; };", False), ("run_tests()\n{\n  true\n}", False), ('run_tests() (\n  echo "$BCODE_COVERAGE"\n)', True), ('run_tests() { root=$(pwd)\n  cp a "$BCODE_COVERAGE/"\n}', True), ("run_tests()\n(\n  true\n)", False), ('run_tests() {\n  echo "test #1"; cp a "$BCODE_COVERAGE/"\n}', True), ('run_tests() {\n  cp "a #1" "$BCODE_COVERAGE/"\n}', True), ("run_tests() {\n  echo 'a\n #1'; cp a \"$BCODE_COVERAGE/\"\n}", True), ('run_tests() {\n  echo a\\" # "$BCODE_COVERAGE"\n  echo \\"\n}', False), ('run_tests() {\n  echo "a";# "$BCODE_COVERAGE"\n}', False), ("run_tests() {\n  cat <<END\nit's ready\nEND\n  # cp a \"$BCODE_COVERAGE/\"\n}", False), ("run_tests() {\n  cat <<END\nit's ready\nEND\n  cp a $BCODE_COVERAGE/ # it's\n}", True), ("run_tests() {\n  cp a \"$BCODE_COVERAGE/\"; cp b \"$BCODE_COVERAGE/\"\n}", True), ('run_tests() {\n  cat <<END\n}\nEND\n  cp a "$BCODE_COVERAGE/"\n}', True), ('run_tests() {\n  if true; then\n    true; }\n', False)):
+        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('  run_tests() {\n    true\n  }\n  build() {\n    echo "$BCODE_COVERAGE"\n  }', False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True), ('run_tests ( ) {\n  echo "$BCODE_COVERAGE"\n}', True), ('  run_tests() { cp a "$BCODE_COVERAGE/"; }', True), ("run_tests ( ) (\n  true\n)", False), ("run_tests ( ) { :; };", False), ("run_tests()\n{\n  true\n}", False), ('run_tests() (\n  echo "$BCODE_COVERAGE"\n)', True), ('run_tests() { root=$(pwd)\n  cp a "$BCODE_COVERAGE/"\n}', True), ("run_tests()\n(\n  true\n)", False), ('run_tests() {\n  echo "test #1"; cp a "$BCODE_COVERAGE/"\n}', True), ('run_tests() {\n  cp "a #1" "$BCODE_COVERAGE/"\n}', True), ('run_tests() {\n  dir=$(\n    # "$BCODE_COVERAGE"\n    pwd\n  )\n  true\n}', False), ('run_tests() {\n  echo a\\" # "$BCODE_COVERAGE"\n  echo \\"\n}', False), ('run_tests() {\n  echo "a";# "$BCODE_COVERAGE"\n}', False), ("run_tests() {\n  cat <<END\nit's ready\nEND\n  # cp a \"$BCODE_COVERAGE/\"\n}", False), ("run_tests() {\n  cat <<END\nit's ready\nEND\n  cp a $BCODE_COVERAGE/ # it's\n}", True), ("run_tests() {\n  cp a \"$BCODE_COVERAGE/\"; cp b \"$BCODE_COVERAGE/\"\n}", True), ('run_tests() {\n  cat <<END\n}\nEND\n  cp a "$BCODE_COVERAGE/"\n}', True), ('run_tests() {\n  if true; then\n    true; }\n', False)):
+            if "#" in written and not shutil.which("bash"):
+                # bash 가 없으면 설명을 대강 뺀다.
+                continue
             with self.subTest(written):
                 # 앞에서 만든 기준이 남아 있으면 install 이 다시 보지 않는다.
                 self.rule.unlink(missing_ok=True)

@@ -839,6 +839,9 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual(["로그인, 인증", "결제", "로그인", ",", "PAY-01", "PAY-01,", "PAY-02"], [cells[f"B{n}"] for n in range(2, 9)])
         self.assertEqual(["T1", "T1", "없음", "없음", "T2", "없음", "T2"], [cells[f"D{n}"] for n in range(2, 9)])
         self.assertNotIn("B9", cells)
+        self.out.unlink()
+        cells = self.make(plan={"tasks": {"T1": {"requirement": "PAY-01"}}, "requirements": [{"item": "PAY-01,"}]}).sheets["요구사항_대응"]
+        self.assertEqual(["PAY-01,", "없음", "PAY-01", "T1"], [cells[at] for at in ("B2", "D2", "B3", "D3")])
         # 빈칸만 다른 두 이름이 있으면 적은 그대로인 것이다.
         for written, tasks in (("로그인, 인증, 결제", ["없음", "T1", "T1"]), ("로그인,인증, 결제", ["T1", "없음", "T1"]), ("결제, 로그인", ["없음", "없음", "T1", "T1"])):
             plan = {"tasks": {"T1": {"requirement": written}}, "requirements": [{"item": "로그인,인증"}, {"item": "로그인, 인증"}]}

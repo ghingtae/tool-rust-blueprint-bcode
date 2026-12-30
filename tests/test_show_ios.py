@@ -332,9 +332,10 @@ class ShowIos(unittest.TestCase):
 
     def test_a_name_the_script_uses_is_not_changed_for_the_app(self):
         """환경에 있는 이름에 값을 넣으면 빌드와 앱이 그 값을 받는다. 말없이 바꾸지 않고 멈춘다."""
-        r = self.ios("open", str(self.project), "App", show_scheme="mine")
-        self.assertNotEqual(0, r.returncode)
-        self.assertIn("환경 변수 show_scheme", r.stderr)
+        for name in ("show_scheme", "show_given", "show_app", "show_listed"):
+            r = self.ios("open", str(self.project), "App", **{name: "mine"})
+            self.assertNotEqual(0, r.returncode)
+            self.assertIn(f"환경 변수 {name} ", r.stderr)
         self.assertFalse((self.home / "builds").exists())
         r = self.ios("open", str(self.project), "App", show_extra="mine")
         self.assertEqual(0, r.returncode, r.stderr)

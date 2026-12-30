@@ -1,6 +1,5 @@
 //! 할 일 목록에 일정을 더한 계획. 앞뒤가 맞지 않으면 만들어지지 않는다.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
@@ -410,17 +409,22 @@ fn named(text: &str, known: &BTreeSet<String>) -> Vec<String> {
     if known.contains(text) {
         return vec![text.to_owned()];
     }
+    // '로그인,' 처럼 빈 조각이 있는 이름은 통째로 같을 때만 그 이름이다.
+    let splittable = known
+        .iter()
+        .filter(|name| name.split(',').all(|part| !part.trim().is_empty()))
+        .map(|name| (name, parts(name)));
     let all = parts(text);
     let mut left = all.as_slice();
     let mut found = Vec::new();
     while let Some(((at, first), rest)) = left.split_first() {
         // '로그인, 인증' 처럼 쉼표가 든 이름이면 그만큼이 하나다. 긴 것부터 견주고, 길이가 같으면 적은 그대로인 것이 먼저다.
         let written = text.get(*at..).unwrap_or_default();
-        let whole = known.iter().map(|name| (name, parts(name))).filter(|(_, name)| {
+        let whole = splittable.clone().filter(|(_, name)| {
             let same = name.iter().zip(left).all(|((_, one), (_, other))| one == other);
-            !name.is_empty() && name.len() <= left.len() && same
+            name.len() <= left.len() && same
         });
-        let best = whole.max_by_key(|(name, parts)| (parts.len(), written.starts_with(name.as_str()), Reverse(name.len())));
+        let best = whole.max_by_key(|(name, parts)| (parts.len(), written.starts_with(name.as_str())));
         if let Some((name, parts)) = best {
             found.push(name.clone());
             left = left.get(parts.len()..).unwrap_or_default();
