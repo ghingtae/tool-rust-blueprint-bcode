@@ -97,7 +97,8 @@ case "$*" in
   # 빌드해야 앱이 생긴다.
   *" build")
     [ -z "$BROKEN_BUILD" ] || { echo "a.swift:1: error: 틀렸다"; exit 65; }
-    cp -R "$FAKE/made/." "$FAKE/build path" ;;
+    cp -R "$FAKE/made/." "$FAKE/build path"
+    [ ! -e "$FAKE/settings after" ] || cp "$FAKE/settings after" "$FAKE/settings" ;;
 esac
 """
 
@@ -165,7 +166,7 @@ class ShowIos(unittest.TestCase):
         self.assertEqual([[], {}], json.loads((self.home / "launched").read_text()))
         self.assertNotIn("실행 설정", r.stdout)
         built = (self.home / "builds").read_text().splitlines()
-        self.assertEqual("-project App.xcodeproj -scheme App -destination id=NEW build", built[-1])
+        self.assertEqual("-project App.xcodeproj -scheme App -destination id=NEW build", built[-2])
         self.assertIn("simctl launch NEW org.Main\n", self.log())
         self.assertNotIn("THEIRS", self.log())
         self.assertNotIn("-configuration", (self.home / "builds").read_text(), "빌드 설정은 스킴이 정한다")
@@ -240,6 +241,19 @@ class ShowIos(unittest.TestCase):
         (self.schemes / "App.xcscheme").write_text(run.format("$(NAME:dir)"))
         self.assertIn("바꿀 줄 모른다", self.ios("open", str(self.project), "App").stderr)
 
+    def test_the_app_gets_the_values_it_was_built_with(self):
+        """스킴의 Pre-action 이 빌드하면서 서버를 바꾼다."""
+        made = json.loads((self.home / "settings").read_text())
+        for name, server in {"settings": "production", "settings after": "sandbox"}.items():
+            made[0]["buildSettings"]["SERVER"] = server
+            (self.home / name).write_text(json.dumps(made))
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="SERVER" value="$(SERVER)" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        )
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual({"SIMCTL_CHILD_SERVER": "sandbox"}, json.loads((self.home / "launched").read_text())[1])
+
     def test_the_kind_that_is_asked_for_is_made(self):
         """다른 종류의 기기에 같은 이름을 붙여 두었다."""
         pad = {"udid": "PAD", "name": "iPhone 17", "deviceTypeIdentifier": "type.iPad-Pro"}
@@ -262,7 +276,7 @@ class ShowIos(unittest.TestCase):
     def test_the_settings_are_read_for_the_app_that_is_built(self):
         r = self.ios("open", str(self.project), "App", "--", "CODE_SIGNING_ALLOWED=NO", "A=b c")
         self.assertEqual(0, r.returncode, r.stderr)
-        asked, built = (self.home / "builds").read_text().splitlines()[-2:]
+        asked, built, _ = (self.home / "builds").read_text().splitlines()[-3:]
         self.assertEqual("CODE_SIGNING_ALLOWED=NO 'A=b c' -project App.xcodeproj -scheme App -destination id=NEW build", built)
         self.assertEqual(built.removesuffix("build") + "-showBuildSettings -json", asked)
 
@@ -404,7 +418,7 @@ class ShowIos(unittest.TestCase):
         self.assertIn("프로젝트 -project App.xcodeproj\n", chosen("App").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("App", "--", "-project", "Other.xcodeproj").stdout)
-        for line in (self.home / "builds").read_text().splitlines()[-2:]:
+        for line in (self.home / "builds").read_text().splitlines()[-3:]:
             self.assertTrue(line.startswith("-project Other.xcodeproj -scheme App "), line)
         (self.project / "Tools.xcworkspace").mkdir()
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout, "스킴이 없는 워크스페이스")
@@ -611,7 +625,7 @@ class ShowIos(unittest.TestCase):
         (self.project / "App.xcworkspace/contents.xcworkspacedata").write_text('<Workspace><Group location="group:"><FileRef location="group:App.xcodeproj"/></Group></Workspace>')
         r = self.ios("open", str(self.project), "App")
         self.assertIn("앱 org.Main\n프로젝트 -workspace App.xcworkspace", r.stdout, r.stderr)
-        for line in (self.home / "builds").read_text().splitlines()[-2:]:
+        for line in (self.home / "builds").read_text().splitlines()[-3:]:
             self.assertIn(" -workspace App.xcworkspace ", f" {line} ")
             self.assertNotIn("-project", line)
 

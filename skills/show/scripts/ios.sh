@@ -263,6 +263,16 @@ print("yes" if any(same(sys.argv[1]) == same(name) for part in json.load(sys.std
   die "스킴 $scheme 이 든 Xcode 프로젝트가 없다: $PWD"
 }
 
+# 지금의 빌드 설정에서 켤 앱($app)과 실행 설정($work/run.json)을 읽는다.
+read_settings() {
+  settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$log")" || {
+    grep 'error:' "$log" | head -n 20 >&2
+    die "빌드 설정을 읽지 못했다"
+  }
+  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json" "$asked")"
+  configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
+}
+
 open_app() {
   [ $# -ge 2 ] || die "프로젝트 폴더와 스킴을 적는다"
   cd "$1"
@@ -302,18 +312,16 @@ open_app() {
   device="$(xcrun simctl create "$name" "${kind% *}" "${kind#* }")"
   set -- "$@" -scheme "$scheme" -destination "id=$device"
   log="$work/log"
-  settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$log")" || {
-    grep 'error:' "$log" | head -n 20 >&2
-    die "빌드 설정을 읽지 못했다"
-  }
-  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json" "$asked")"
-  configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
+  # 잘못 적은 이름을 오래 빌드하기 전에 안다.
+  read_settings "$@"
   if ! xcodebuild "$@" build >"$log" 2>&1; then
     grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
     kept="$(mktemp)"
     cp "$log" "$kept"
     die "빌드가 실패했다. 모든 글은 $kept 에 있다"
   fi
+  # 빌드가 설정을 바꾸기도 한다(스킴의 Pre-action). 앞서 읽은 값을 주면 시험용 앱이 진짜 서버에 붙을 수 있다.
+  read_settings "$@"
   # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
   cp -RP "$app" "$work/" || die "만든 앱을 읽지 못했다: $app"
   app="$work/$(basename "$app")"
