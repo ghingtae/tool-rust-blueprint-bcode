@@ -15,7 +15,11 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
         Lang::Rust => has_function(&code.replace('\n', " "), &["fn"], false) || has_closure(&code),
         // 맨 바깥의 글이 그대로 실행되는 파일은 main.swift 하나다.
         Lang::Swift => {
-            path.rsplit('/').next() == Some("main.swift") || opens_code(&code, lang) || has_set_property(&code) || has_late_operand(&code)
+            path.rsplit('/').next() == Some("main.swift")
+                || opens_code(&code, lang)
+                || has_set_property(&code)
+                || has_late_operand(&code)
+                || has_function_value(&code)
         }
         // const 는 컴파일할 때 값으로 바뀐다.
         Lang::Kotlin => {
@@ -210,6 +214,55 @@ fn without_type_arguments(text: &str) -> String {
     }
     // 닫히지 않았으면 타입 인자가 아니다.
     if depth == 0 { out } else { text.to_owned() }
+}
+
+/// Swift 가 함수를 값으로 넘기는 자리(`map(String.init)`, `map(\.count)`, `sorted(by: >)`). 컴파일러가 줄이 있는 클로저로 만든다.
+/// `map(abs)` 처럼 이름만 넘긴 것과 `String.init(3)` 처럼 부른 것은 만들지 않는다.
+fn has_function_value(code: &str) -> bool {
+    const TAKES: [&str; 14] = [
+        "map",
+        "flatMap",
+        "compactMap",
+        "mapValues",
+        "compactMapValues",
+        "filter",
+        "sorted",
+        "reduce",
+        "forEach",
+        "contains",
+        "first",
+        "allSatisfy",
+        "min",
+        "max",
+    ];
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let made = code.match_indices(".init").any(|(at, word)| {
+        let after = code.get(at + word.len()..).unwrap_or("");
+        !after.starts_with(is_name) && !after.trim_start().starts_with(['(', '<'])
+    });
+    made || code.match_indices('(').any(|(at, _)| {
+        let before = code.get(..at).unwrap_or("").trim_end();
+        let given = code.get(at + 1..).unwrap_or("");
+        let rest = after_close(given, '(', ')');
+        let inside = given.get(..given.len() - rest.len()).unwrap_or("").trim_end_matches(')').trim();
+        let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
+        // `@available(iOS 17, *)`, `@objc(a:)`, `#selector(a(_:))` 는 값이 아니다.
+        let owner = before.strip_suffix(name).unwrap_or("");
+        if owner.ends_with(['@', '#']) || name == "available" {
+            return false;
+        }
+        let selects = owner.rsplit_once("#selector(").is_some_and(|(_, since)| !since.contains(')'));
+        let named = !selects && inside.ends_with(':') && inside.chars().all(|c| is_name(c) || c == ':');
+        let takes = owner.ends_with('.') && TAKES.contains(&name);
+        named
+            || inside.split(',').any(|part| {
+                // `by: >` 의 이름을 뗀다.
+                let part = part.split_once(':').map_or(part, |(_, value)| value).trim();
+                let operator = !part.is_empty() && part.chars().all(|c| "+-*/<>=!&|%^~".contains(c));
+                let member = part.contains('.') && part.starts_with(char::is_uppercase) && part.chars().all(|c| is_name(c) || c == '.');
+                operator || (takes && (part.starts_with("\\.") || member))
+            })
+    })
 }
 
 /// `package com.shop.ordering;` 의 이름. 적지 않았으면 빈 글이다.
@@ -771,6 +824,20 @@ mod tests {
             ),
             (Lang::Kotlin, "fun interface P {\n  fun f(a: Int): Int\n}\n"),
             (Lang::Swift, "enum T {\n  static let a = Color()\n  case b\n}\n"),
+            // 도구가 적지 않은 것들이다.
+            (
+                Lang::Swift,
+                "enum T { static let a = [1].map(abs); static let b = String.init(3) }\n",
+            ),
+            (
+                Lang::Swift,
+                "enum T { static let a = Font(Color.red, size: -1); static let b = Sort(\\.name) }\n",
+            ),
+            (
+                Lang::Swift,
+                "@available(iOS 17, *)\n@objc(a:)\nprotocol P { @objc(b:c:) func f(_ a: Int) }\n",
+            ),
+            (Lang::Swift, "enum T { static let a = #selector(C.go(_:)) }\n"),
             (Lang::Swift, "#if os(iOS) && DEBUG\n  let a = 1\n#else\n  let a = 2\n#endif\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
@@ -817,6 +884,14 @@ mod tests {
             (Lang::Swift, "enum T {\n  static let a =\n    b ?? 1\n}\n"),
             (Lang::Swift, "enum T {\n  static let a = b??1\n}\n"),
             (Lang::Swift, "let a = b || c\n"),
+            // 진짜 swift test --enable-code-coverage 가 줄을 적은 것들이다.
+            (Lang::Swift, "enum T {\n  static let a = [1, 2].map(String.init)\n}\n"),
+            (Lang::Swift, "enum T { static let a = [1].map(String.init(_:)) }\n"),
+            (Lang::Swift, "enum T { static let a: (Int) -> String = String.init }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].map(\\.count) }\n"),
+            (Lang::Swift, "enum T { static let a = [3, 1].sorted(by: >) }\n"),
+            (Lang::Swift, "enum T { static let a = [3, 1].reduce(0, +) }\n"),
+            (Lang::Swift, "enum T { static let a = [1].map(Rule.apply) }\n"),
             (Lang::Swift, "struct Recorder {\n  func record(_ event: String) {\n  }\n}\n"),
             (
                 Lang::Java,
