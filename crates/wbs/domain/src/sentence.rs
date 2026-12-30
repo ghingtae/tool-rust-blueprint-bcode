@@ -99,6 +99,11 @@ impl Words {
         starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
     }
 
+    /// '선행:' 처럼 무엇을 기다리는지를 다음 줄에 적으려는 글인가.
+    pub fn tells_a_wait_next(&self) -> bool {
+        self.shown().trim_end_matches([':', ' ']).ends_with(WAITS_FOR)
+    }
+
     /// 맨 앞의 번호. 'T2' 만 있거나 'T2:개발', 'T2는 나중에' 처럼 붙여 적었어도 번호다.
     pub fn leading_id(&self) -> Option<Id> {
         let letters = trimmed(&self.0);
@@ -231,7 +236,7 @@ fn has_like_an_id(text: &str) -> bool {
         let (before, rest) = text.split_at(at);
         let number = rest
             .strip_prefix(['T', 't', 'X', 'x', 'Ｔ', 'ｔ', 'Ｘ', 'ｘ'])
-            .map(|rest| rest.trim_start_matches(|c: char| "-_#".contains(c) || c.is_whitespace()));
+            .map(|rest| rest.trim_start_matches(|c: char| "-_#‐‑‒–—−".contains(c) || c.is_whitespace()));
         !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && number.is_some_and(|rest| rest.starts_with(char::is_numeric))
     })
 }
@@ -464,6 +469,10 @@ mod tests {
             "선행 `주문` 과 T1",
             "선행: t1",
             "선행 T-1",
+            "선행 T‑1",
+            "선행 T–1",
+            "선행 X — 2",
+            "선행 T−1",
             "선행 작업 X-02",
             "선행 `x 2`",
             "선행: 결제 심사",

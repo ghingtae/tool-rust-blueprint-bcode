@@ -409,13 +409,32 @@ fn named(text: &str, known: &BTreeSet<String>) -> Vec<String> {
     if known.contains(text) {
         return vec![text.to_owned()];
     }
+    let parts = |text: &str| -> Vec<String> {
+        text.split(',')
+            .map(|part| part.trim().to_owned())
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    let all = parts(text);
+    let mut left = all.as_slice();
     let mut found = Vec::new();
-    for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
-        if !known.contains(part) && part.split_whitespace().all(numbered) {
-            found.extend(part.split_whitespace().map(str::to_owned));
-        } else {
-            found.push(part.to_owned());
+    while let Some((first, rest)) = left.split_first() {
+        // '로그인, 인증' 처럼 쉼표가 든 이름이면 그만큼이 하나다. 긴 것부터 견준다.
+        let whole = known
+            .iter()
+            .map(|name| (name, parts(name)))
+            .filter(|(_, name)| !name.is_empty() && left.starts_with(name));
+        if let Some((name, length)) = whole.map(|(name, parts)| (name, parts.len())).max_by_key(|(_, length)| *length) {
+            found.push(name.clone());
+            left = left.get(length..).unwrap_or_default();
+            continue;
         }
+        if first.split_whitespace().all(numbered) {
+            found.extend(first.split_whitespace().map(str::to_owned));
+        } else {
+            found.push(first.clone());
+        }
+        left = rest;
     }
     found
 }

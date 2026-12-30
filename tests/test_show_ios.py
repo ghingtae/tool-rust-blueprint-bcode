@@ -95,9 +95,9 @@ json.dump(devices, open(home + "/devices", "w"))
 XCODEBUILD = """#!/bin/sh
 # 빈칸이 든 인자 하나와 인자 둘을 나눠 적는다.
 line=""
-for given in "$@"; do
-  case "$given" in *" "*) given="'$given'" ;; esac
-  line="$line${line:+ }$given"
+for fake_given in "$@"; do
+  case "$fake_given" in *" "*) fake_given="'$fake_given'" ;; esac
+  line="$line${line:+ }$fake_given"
 done
 echo "$line" >> "$FAKE/builds"
 env > "$FAKE/environment $(($(wc -l < "$FAKE/builds")))"
@@ -316,10 +316,12 @@ class ShowIos(unittest.TestCase):
     def test_xcodebuild_gets_the_environment_as_it_was(self):
         """빌드 설정도 셸의 환경 변수를 읽는다. 스크립트가 안에서 쓰는 변수가 그것을 바꾸지 않는다."""
         text = re.sub("'[^']*'", "''", SCRIPT.read_text(encoding="utf-8"))
-        used = set(re.findall(r"(?:^|[\s;(])([A-Za-z_]+)=", text)) - {"CDPATH", "IFS"}
+        used = set(re.findall(r"(?:^|[\s;(])([A-Za-z_]+)=", text)) | set(re.findall(r"\b(?:for|read -r) ([A-Za-z_]+)", text))
+        used -= {"CDPATH", "IFS"}
+        self.assertEqual([], [name for name in used if not name.startswith("show_")])
         self.assertGreater(len(used), 20)
         theirs = {name.replace("show_", ""): "부른 쪽" for name in used} | {"CDPATH": "/부른/쪽"}
-        r = self.ios("open", str(self.project), "App", **theirs)
+        r = self.ios("open", str(self.project), "App", "--", "-configuration", "Staging", **theirs)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual("", r.stderr)
         calls = list(self.home.glob("environment *"))
@@ -334,6 +336,18 @@ class ShowIos(unittest.TestCase):
         self.assertNotEqual(0, r.returncode)
         self.assertIn("환경 변수 show_scheme", r.stderr)
         self.assertFalse((self.home / "builds").exists())
+        r = self.ios("open", str(self.project), "App", show_extra="mine")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_value_is_not_told_when_it_cannot_be_changed(self):
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="$(EXTRA)" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        )
+        for change in ("file", "relativeto=example-value"):
+            r = self.ios("open", str(self.project), "App", EXTRA=f"$(CONFIGURATION:default=example-value:{change})")
+            self.assertNotEqual(0, r.returncode)
+            self.assertIn(f"CONFIGURATION 의 {change.split('=')[0]} ", r.stderr)
+            self.assertNotIn("example-value", r.stdout + r.stderr)
 
     def test_the_folder_given_is_the_one_opened(self):
         """CDPATH 가 있으면 cd 는 다른 자리의 같은 이름으로 가고, 간 자리를 출력한다."""

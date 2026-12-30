@@ -8,6 +8,7 @@ import posixpath
 import re
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 import xml.etree.ElementTree as ElementTree
 import zipfile
@@ -267,7 +268,9 @@ class WbsXlsx(unittest.TestCase):
         monday = datetime.date.today() + datetime.timedelta(days=70 - datetime.date.today().weekday())
         plan = schedule(milestones={(monday + datetime.timedelta(days=n)).isoformat(): name for n, name in enumerate(("기획", "개발", "심사", "검수", "배포"))})
         plan["tasks"]["T2"]["end"] = on(200)
-        height = next(float(row.get("ht")) for row in self.make(plan=plan).trees["일정표"].iter(MAIN + "row") if row.get("r") == "14")
+        book = self.make(plan=plan)
+        self.assertIn("기획\n개발\n심사\n검수\n배포", [text for at, text in book.sheets["일정표"].items() if re.fullmatch("[A-Z]+14", at)])
+        height = next(float(row.get("ht")) for row in book.trees["일정표"].iter(MAIN + "row") if row.get("r") == "14")
         self.assertGreaterEqual(height, 5 * 12)
         self.out.unlink()
         plan["milestones"] = dict.fromkeys(plan["milestones"], "아주 긴 이름의 이정표" * 5)
@@ -536,7 +539,8 @@ class WbsXlsx(unittest.TestCase):
             for col, name in zip("BCDEFG", ("작업 패키지", "상태", "지연(일)", "시작", "완료 예정일", "실제 완료일")):
                 self.assertEqual(book.rows("WBS")[task].get(name) or None, book.sheets["일정표"].get(f"{col}{row}") or None, (task, name))
         effort = at["공수(일)"]
-        self.assertEqual(f'IF(SUMIF(A$2:A$6,"T*",{effort}$2:{effort}$6)=0,0,{effort}3*100/SUMIF(A$2:A$6,"T*",{effort}$2:{effort}$6))', book.formulas["WBS"][f"{at['비중(%)']}3"])
+        whole = f'SUMIFS({effort}$2:{effort}$6,A$2:A$6,"T*",B$2:B$6,"?*")'
+        self.assertEqual(f'IF({whole}=0,0,{effort}3*100/{whole})', book.formulas["WBS"][f"{at['비중(%)']}3"])
         end, done = f"{at['완료 예정일']}3", f"{at['실제 완료일']}3"
         self.assertEqual(f'IF(NOT(ISNUMBER({end})),"",IF({done}="",IF(TODAY()>{end},TODAY()-{end},""),{done}-{end}))', book.formulas["WBS"][f"{at['지연(일)']}3"])
         self.assertNotIn(f"{at['비중(%)']}6", book.formulas["WBS"], "기다리는 일은 비중을 세지 않는다")
@@ -773,6 +777,10 @@ class WbsXlsx(unittest.TestCase):
         book = self.make("## 기다리는 것\n\n- [x] X1 승인\n- [ ] X2 심사\n", {"tasks": {"X1": {"done": on(-1)}}})
         self.assertEqual(str(serial(-1)), book.rows("WBS")["X1"]["실제 완료일"])
         self.assertEqual(str(serial(-1)), book.rows("외부대기_위험")["X1"]["확인일"])
+        guide = book.sheets["안내"]
+        told = {text: guide.get("B" + at[1:], "") for at, text in guide.items() if at.startswith("A")}
+        self.assertIn("상태를 완료로 바꾼다", told.get("실제 완료일", ""))
+        self.assertIn("일정표", told.get("날짜", ""))
         self.out.unlink()
         both = "## 기다리는 것\n\n- [x] X1 승인\n- [x] X2 심사\n"
         self.refused("X2 는 끝난 작업이다", both, {"tasks": {"X1": {"done": on(-1)}}})
@@ -794,10 +802,38 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual("cargo test\nnpm test", only.rows("WBS")["T4"]["끝났다고 볼 조건"])
 
     def test_excel_takes_only_the_days_the_command_takes(self):
-        rules = {rule.get("sqref"): rule for rule in self.make(plan=schedule()).trees["WBS"].iter(MAIN + "dataValidation")}
+        self.made = self.make(plan=schedule())
+        rules = {rule.get("sqref"): rule for rule in self.made.trees["WBS"].iter(MAIN + "dataValidation")}
         days = [rule.find(MAIN + "formula1").text for rule in rules.values() if rule.get("type") == "custom"]
         self.assertEqual(1, len(days), rules)
-        self.assertRegex(days[0], r'^AND\(LEFT\(\$A2,1\)="T",ISNUMBER\((?P<at>[A-Z]+2)\),(?P=at)>0,(?P=at)<10000\)$')
+        area = next(at for at, rule in rules.items() if rule.get("type") == "custom")
+        at = area.split(":")[0]
+        self.assertEqual("공수(일)", self.made.sheets["WBS"][at.replace("2", "1")])
+        self.assertEqual(f'AND(LEFT($A2,1)="T",$B2<>"",ISNUMBER({at}),{at}>0,{at}<10000)', days[0])
+        self.assertEqual({"1"}, {rule.get("showErrorMessage") for rule in rules.values()}, "틀린 값을 적으면 막는다")
+
+    def test_a_title_that_looks_like_a_task_does_not_take_a_share(self):
+        """'TEST' 라는 묶음의 줄에 공수를 적어도 작업의 비중이 줄지 않는다. 묶음의 줄은 '구분'이 비어 있다."""
+        book = self.make("## TEST\n- [ ] T1 가\n- [ ] T2 나\n", {"tasks": {"T1": {"days": 1}, "T2": {"days": 1}}})
+        at = {text: re.sub("[0-9]", "", cell) for cell, text in book.sheets["WBS"].items() if re.fullmatch("[A-Z]+1", cell)}
+        self.assertEqual("구분", book.sheets["WBS"]["B1"])
+        self.assertNotIn("B2", book.sheets["WBS"])
+        self.assertIn(f'SUMIFS({at["공수(일)"]}$2:{at["공수(일)"]}$4,A$2:A$4,"T*",B$2:B$4,"?*")', book.formulas["WBS"][f'{at["비중(%)"]}3'])
+
+    def test_letters_written_apart_are_read_as_one(self):
+        """다른 문서에서 복사한 한글은 자모로 풀려 있기도 하다."""
+        told = TASKS.replace("## 범위 밖\n\n", "## 범위 밖\n\n- [ ] T9 나중\n")
+        plan = schedule(requirements=[{"item": "로그인", "tasks": ["T1"]}])
+        rows = self.make(unicodedata.normalize("NFD", told), json.loads(unicodedata.normalize("NFD", json.dumps(plan, ensure_ascii=False)))).rows("WBS")
+        self.assertNotIn("T9", rows)
+        self.assertEqual(("쿠폰 적용 API", "T1, X1"), (rows["T2"]["작업 패키지"], rows["T2"]["선행 작업"]))
+
+    def test_a_requirement_with_a_comma_is_one(self):
+        plan = {"tasks": {"T1": {"requirement": "로그인,인증, 결제"}, "T2": {"requirement": "PAY-01"}}, "requirements": [{"item": "로그인, 인증"}, {"item": "결제"}, {"item": "로그인"}, {"item": ","}]}
+        cells = self.make(plan=plan).sheets["요구사항_대응"]
+        self.assertEqual(["로그인, 인증", "결제", "로그인", ",", "PAY-01"], [cells[f"B{n}"] for n in range(2, 7)])
+        self.assertEqual(["T1", "T1", "없음", "없음", "T2"], [cells[f"D{n}"] for n in range(2, 7)])
+        self.assertNotIn("B7", cells)
 
     def test_a_result_that_cannot_be_told_says_so(self):
         tasks = self.home / "tasks.md"

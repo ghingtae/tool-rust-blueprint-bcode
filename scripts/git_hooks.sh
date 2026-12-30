@@ -199,7 +199,23 @@ makes_report() {
     [ "$end" -lt "$lines" ] || return 1
     end=$((end + 1))
   done
-  sed -n "$first,${end}p" "$1" | sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' | grep -q BCODE_COVERAGE
+  sed -n "$first,${end}p" "$1" | without_comments | grep -q BCODE_COVERAGE
+}
+
+# 셸의 설명을 뺀다. 따옴표 안의 # 은 글자다.
+without_comments() {
+  awk '{
+    kept = ""; before = " "
+    for (at = 1; at <= length($0); at++) {
+      c = substr($0, at, 1)
+      if (quote == "" && c == "#" && before ~ /[[:space:];&|()]/) break
+      if (c == "\\" && quote != "\047") { kept = kept substr($0, at, 2); at++; before = "x"; continue }
+      if (quote == "" && (c == "\"" || c == "\047")) quote = c
+      else if (c == quote) quote = ""
+      kept = kept c; before = c
+    }
+    print kept
+  }'
 }
 
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.

@@ -181,8 +181,12 @@ impl Table {
             Head::Days => task.days.into(),
             Head::Share if task.waits() || !plan.effort => task.share.into(),
             Head::Share => {
-                let (id, days) = (self.letter(Head::Id), self.letter(Head::Days));
-                let whole = format!("SUMIF({id}$2:{id}${last},\"T*\",{days}$2:{days}${last})", last = self.last);
+                let [id, part, days] = [Head::Id, Head::Part, Head::Days].map(|head| self.letter(head));
+                // 'TEST' 라는 묶음의 줄은 '구분'이 비어 있다. 거기 적은 공수는 세지 않는다.
+                let whole = format!(
+                    "SUMIFS({days}$2:{days}${last},{id}$2:{id}${last},\"T*\",{part}$2:{part}${last},\"?*\")",
+                    last = self.last
+                );
                 Cell::formula(format!("IF({whole}=0,0,{days}{row}*100/{whole})"), task.share.into())
             }
             Head::Late => {
@@ -272,7 +276,7 @@ fn rules(page: &mut Page, plan: &Plan, table: &Table) -> Result<(), XlsxError> {
         page.when(from, to, &format!("AND(LEFT($A2,1)=\"T\",$B2<>\"\",N({days}2)<=0)"), missing())?;
         // 명령이 받는 것과 같다. 기다리는 일에는 공수가 없다.
         let more = DataValidation::new().allow_custom(Formula::new(format!(
-            "AND(LEFT($A2,1)=\"T\",ISNUMBER({days}2),{days}2>0,{days}2<{TOO_MANY_DAYS})"
+            "AND(LEFT($A2,1)=\"T\",$B2<>\"\",ISNUMBER({days}2),{days}2>0,{days}2<{TOO_MANY_DAYS})"
         )));
         page.accept(
             table.number(Head::Days),
