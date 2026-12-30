@@ -205,6 +205,23 @@ class CoverageHook(unittest.TestCase):
         self.write(self.PATHS["rule"], "x = 1\n")
         self.assertEqual(0, self.commit().returncode)
 
+    def test_the_rule_is_not_kept_without_the_command_that_measures(self):
+        """안내대로 commands.sh 를 고치고 다시 설치할 때, 고친 것이 커밋에 들지 않으면 기준도 켜지 않는다."""
+        self.install(test="true")
+        self.assertEqual(0, self.commit().returncode)
+        commands = self.repo / ".githooks/commands.sh"
+        commands.write_text(commands.read_text().replace("run_tests() {\n  true", 'run_tests() {\n  cp report.info "$BCODE_COVERAGE/" || true'))
+        again = lambda: self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+        r = again()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertFalse(self.rule.exists())
+        self.assertIn("commands.sh 를 git add 하고", r.stdout)
+        self.git("add", ".githooks/commands.sh")
+        r = again()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(self.rule.exists())
+        self.assertIn("BCODE_COVERAGE", self.git("show", ":.githooks/commands.sh").stdout)
+
     def test_a_repo_that_ignores_the_rule_still_gets_the_hooks(self):
         self.write(".gitignore", "coverage.toml\n")
         self.assertIn(".gitignore", self.install())
@@ -221,6 +238,7 @@ class CoverageHook(unittest.TestCase):
         for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True)):
             with self.subTest(written):
                 commands.write_text(f'lint() {{ :; }}\n{written}\nbuild() {{\n  echo "$BCODE_COVERAGE"\n}}\n')
+                self.git("add", ".githooks/commands.sh")
                 self.run_in("sh", str(SCRIPT), "install", str(self.repo))
                 self.assertEqual(on, self.rule.exists())
 

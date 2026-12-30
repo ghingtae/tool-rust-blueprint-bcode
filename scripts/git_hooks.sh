@@ -457,9 +457,19 @@ setup() {
   measure=""
   if [ ! -e "$top/.githooks/coverage.toml" ]; then
     commands="$new/commands.sh"
-    [ -f "$commands" ] || commands="$top/.githooks/commands.sh"
+    unsaved=""
+    if [ ! -f "$commands" ]; then
+      commands="$top/.githooks/commands.sh"
+      # 쓰던 commands.sh 의 고친 내용은 git add 하지 않는다. 기준은 커밋될 명령을 보고 켠다. 폴더의 것만 보면 다른 컴퓨터에서 막힌다.
+      if git -C "$top" cat-file blob ":.githooks/commands.sh" >"$new/committed" 2>/dev/null && [ -s "$new/committed" ]; then
+        makes_report "$commands" && ! makes_report "$new/committed" && unsaved=1
+        commands="$new/committed"
+      fi
+    fi
     if ! nothing_to_measure "$top"; then
       measure="setup 스킬의 references/coverage.md 대로 지금 비율을 재서 켠다"
+    elif [ -n "$unsaved" ]; then
+      measure=".githooks/commands.sh 를 git add 하고 install 을 다시 돌린다"
     elif ! makes_report "$commands"; then
       # 보고서를 만들지 않는 명령에 기준만 켜면 첫 코드부터 커밋이 막힌다.
       measure="setup 스킬의 references/coverage.md 대로 테스트 명령이 보고서를 만들게 하고 install 을 다시 돌린다"

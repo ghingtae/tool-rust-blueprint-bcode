@@ -59,6 +59,15 @@ pub enum Changed {
     Unknown,
 }
 
+/// 테스트에서만 부르는 모듈이 있는 파일.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TestModule {
+    /// `mod support;` 의 이름.
+    Named(String),
+    /// `#[path = "fake.rs"]` 로 적은 경로.
+    At(String),
+}
+
 /// 커버리지의 기준 파일과, 언어마다 다른 도구가 낸 보고서를 읽는다.
 pub trait CoveragePort {
     /// 실패하면 무엇이 틀렸는지 적은 문장을 돌려준다.
@@ -70,8 +79,8 @@ pub trait CoveragePort {
     fn runs(&self, lang: Lang, path: &str, text: &str) -> bool;
     /// 소스에 적은 `package`. JVM 의 보고서는 파일의 자리 대신 이것을 적는다.
     fn package(&self, text: &str) -> String;
-    /// 이 소스가 테스트에서만 부르는 모듈의 이름. 다른 파일에 있다.
-    fn test_modules(&self, lang: Lang, text: &str) -> Vec<String>;
+    /// 이 소스가 테스트에서만 부르는 모듈. 다른 파일에 있다.
+    fn test_modules(&self, lang: Lang, text: &str) -> Vec<TestModule>;
     /// 소스 안에 함께 적은 테스트의 줄 번호.
     fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>>;
 }

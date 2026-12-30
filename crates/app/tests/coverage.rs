@@ -247,6 +247,19 @@ fn a_file_above_the_repo_is_known_only_when_it_is_a_source() -> Check {
     repo.write("r.info", &lcov(&[(&format!("../shared/{rule}"), 1, 1)]))?;
     let (code, floor, shown) = repo.run(&["floor", "r.info"])?;
     assert!(code == Some(0) && floor.contains("total = 50.0"), "{floor} {shown}");
+
+    // 그 소스 폴더에서 돌린 보고서는 거기의 것이다. 이쪽의 이름이 같은 파일을 덮은 것으로 알지 않는다.
+    fs::write(outer.path().join("shared/src/test_a.py"), "")?;
+    repo.write("r.info", &lcov(&[("ordering/domain/a.py", 1, 1), ("test_a.py", 1, 0)]))?;
+    let (code, floor, shown) = repo.run(&["floor", "r.info"])?;
+    assert!(code == Some(0) && floor.contains("total = 50.0"), "{floor} {shown}");
+    repo.write(rule, "a = 1\n")?;
+    repo.write(
+        "archcheck.toml",
+        "contexts = [\"ordering\"]\n[[root]]\npath = \"src\"\nlang = \"python\"\n[[root]]\npath = \"../shared/src\"\nlang = \"python\"\n",
+    )?;
+    let (code, _, shown) = repo.run(&["floor", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("  src/ordering/domain/a.py"), "{shown}");
     Ok(())
 }
 
@@ -281,6 +294,18 @@ fn tests_beside_the_code_do_not_raise_the_share() -> Check {
     service.write("r.info", &lcov(&[(path, 0, 1), (support, 9, 0)]))?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(1) && shown.contains("전체 0.0%"), "{shown}");
+    // 테스트에서만 다른 파일로 바꿔 끼워도 제품의 파일은 센다.
+    service.write(
+        path,
+        "#[cfg(not(test))]\nmod support;\n#[cfg(test)]\n#[path = \"fake.rs\"]\nmod support;\nfn a() {}\n",
+    )?;
+    service.write("crates/ordering/domain/src/fake.rs", "pub fn help() {}\n")?;
+    service.write("r.info", &lcov(&[(path, 1, 0), ("crates/ordering/domain/src/fake.rs", 9, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(
+        code == Some(1) && shown.contains("support.rs") && !shown.contains("fake.rs"),
+        "{shown}"
+    );
     Ok(())
 }
 
@@ -342,6 +367,10 @@ fn a_run_that_cannot_judge_never_passes() -> Check {
         "한 파일만 줄이 없다: {shown}"
     );
     assert_eq!(Some(1), service.run(&["check", "없는파일.info"])?.0);
+    service.write("src/ordering/domain/b.py", "")?;
+    service.write("dot.info", "SF:src/./ordering/domain/a.py\nDA:1,1\nend_of_record\n")?;
+    let (code, _, shown) = service.run(&["check", "dot.info"])?;
+    assert_eq!(Some(0), code, "경로 중간의 ./: {shown}");
     for wrong in [&[][..], &["show"], &["check", "--fast"], &["check", "--config"]] {
         assert_eq!(Some(2), service.run(wrong)?.0, "{wrong:?}");
     }

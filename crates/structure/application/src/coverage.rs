@@ -8,7 +8,7 @@ use core_types::{Lang, Segments};
 use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file};
 
 use crate::check::{find_config, list_sources};
-use crate::port::{ConfigPort, CoveragePort, Reported, ReportedAt};
+use crate::port::{ConfigPort, CoveragePort, Reported, ReportedAt, TestModule};
 use crate::workspace::{Workspace, load};
 
 /// 기준을 적는 파일. 설정 폴더 기준이다. `.githooks/` 아래는 사람이 승인해야 바뀐다(A13).
@@ -126,7 +126,11 @@ fn leave_out_test_modules(port: &dyn CoveragePort, sources: &mut [Source]) -> Re
             _ => source.path.trim_end_matches(".rs").to_owned(),
         };
         let modules = port.test_modules(source.lang, &text_of(&source.file)?);
-        tests.extend(modules.into_iter().map(|module| format!("{inside}/{module}")));
+        tests.extend(modules.into_iter().map(|module| match module {
+            TestModule::Named(name) => format!("{inside}/{name}"),
+            // `path` 는 적은 파일이 있는 폴더에서 센다.
+            TestModule::At(path) => joined(folder, path.trim_end_matches(".rs")),
+        }));
     }
     for source in sources {
         let of = |module: &String| {
@@ -230,14 +234,7 @@ fn add<'s>(
         let shown: Vec<&str> = relative.iter().map(|(shown, _)| shown.as_str()).collect();
         let folder = folder_of(&shown, workspace, sources, &known)?;
         for (shown, hits) in relative {
-            let path = inside(folder, &shown);
-            // 설정 폴더 밖의 소스 폴더는 절대 경로로 안다.
-            let source = if path.starts_with("../") {
-                on_disk(&workspace.config_dir.join_raw(&path), workspace, &known)?
-            } else {
-                known.get(&path).copied()
-            };
-            found.extend(source.map(|source| (source, hits)));
+            found.extend(source_at(folder, &shown, workspace, &known)?.map(|source| (source, hits)));
         }
     }
     if !packaged.is_empty() {
@@ -257,6 +254,21 @@ fn on_disk<'s>(path: &RawPath, workspace: &Workspace, known: &BTreeMap<String, &
         .each()
         .map(|file| nfc(workspace.config_dir.report_path(file.as_path()).as_str()));
     Ok(here.find_map(|path| known.get(&path).copied()))
+}
+
+/// `folder` 에서 본 `shown` 의 소스.
+fn source_at<'s>(
+    folder: &str,
+    shown: &str,
+    workspace: &Workspace,
+    known: &BTreeMap<String, &'s str>,
+) -> Result<Option<&'s str>, CoverageError> {
+    let path = joined(folder, shown);
+    // 설정 폴더 밖의 소스 폴더는 절대 경로로 안다.
+    if path.starts_with("../") {
+        return on_disk(&workspace.config_dir.join_raw(&path), workspace, known);
+    }
+    Ok(known.get(&path).copied())
 }
 
 /// 상대 경로는 도구를 돌린 폴더 기준인데, 보고서에는 그 폴더가 없다. 한 보고서의 폴더는 하나이므로, 적힌 파일이 가장 많이 있는 곳을 고른다.
@@ -279,7 +291,7 @@ fn folder_of<'s>(
     for folder in folders {
         let mut here = 0;
         for shown in shown {
-            let path = inside(folder, shown);
+            let path = joined(folder, shown);
             if known.contains_key(&path) || workspace.config_dir.presence(&path)? == Presence::File {
                 here += 1;
             }
@@ -292,33 +304,37 @@ fn folder_of<'s>(
     }
     let mut found = best.1.into_iter();
     let first = found.next().unwrap_or("");
-    // `../shared/a.ts` 는 어느 폴더에서 보아도 같은 파일일 수 있다.
-    let files = |folder: &str| {
-        shown
-            .iter()
-            .map(|shown| known.get(&inside(folder, shown)).copied())
-            .collect::<Vec<_>>()
-    };
-    match found.find(|other| best.0 > 0 && files(other) != files(first)) {
-        Some(second) => Err(CoverageError::Unreadable(format!(
-            "보고서의 경로가 '{first}/' 와 '{second}/' 가운데 어느 폴더 기준인지 알 수 없다. 도구가 절대 경로를 적게 한다"
-        ))),
-        None => Ok(first),
+    if best.0 == 0 {
+        return Ok(first);
     }
+    // `../shared/a.ts` 는 어느 폴더에서 보아도 같은 파일일 수 있다.
+    let files =
+        |folder: &str| -> Result<Vec<_>, CoverageError> { shown.iter().map(|shown| source_at(folder, shown, workspace, known)).collect() };
+    let chosen = files(first)?;
+    for second in found {
+        if files(second)? != chosen {
+            return Err(CoverageError::Unreadable(format!(
+                "보고서의 경로가 '{first}/' 와 '{second}/' 가운데 어느 폴더 기준인지 알 수 없다. 도구가 절대 경로를 적게 한다"
+            )));
+        }
+    }
+    Ok(first)
 }
 
-/// `web` 에서 본 `../shared/a.ts` 는 `shared/a.ts` 다.
-fn inside(folder: &str, shown: &str) -> String {
+/// `web` 에서 본 `../shared/./a.ts` 는 `shared/a.ts` 다.
+fn joined(folder: &str, shown: &str) -> String {
     let folder = nfc(folder);
     let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
-    for part in shown.split('/') {
+    for part in shown.split('/').filter(|part| !["", "."].contains(part)) {
         if part == ".." && parts.last().is_some_and(|last| *last != "..") {
             parts.pop();
         } else {
             parts.push(part);
         }
     }
-    parts.join("/")
+    // 설정 폴더 밖의 소스 폴더는 절대 경로다.
+    let above = if folder.starts_with('/') { "/" } else { "" };
+    format!("{above}{}", parts.join("/"))
 }
 
 fn by_package<'s>(

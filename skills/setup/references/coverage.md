@@ -9,17 +9,24 @@
 
 ## 켜기
 
-1. **테스트 명령이 보고서를 만들게 한다.** 훅이 비어 있는 폴더를 만들어 `$BCODE_COVERAGE` 로 알려 준다. 그 폴더나 바로 아래 폴더에 `.info`, `.json`, `.xml` 로 둔다. 테스트를 두 번 돌리지 않도록 원래 명령을 아래로 바꾼다. 처음 만드는 훅이면 `install` 의 `--test` 로 준다. 이미 있으면 `.githooks/commands.sh` 의 `run_tests` 를 고친다(사람이 승인한다).
+1. **테스트 명령이 보고서를 만들게 한다.** 훅이 비어 있는 폴더를 만들어 `$BCODE_COVERAGE` 로 알려 준다. 그 폴더나 바로 아래 폴더에 `.info`, `.json`, `.xml` 로 둔다. 테스트를 두 번 돌리지 않도록 원래 명령을 아래로 바꾼다. 처음 만드는 훅이면 `install` 의 `--test` 로 준다. 이미 있으면 `.githooks/commands.sh` 의 `run_tests` 를 고치고(사람이 승인한다) `git add` 한다.
 
    | 도구 | 명령 |
    |---|---|
    | Rust | `cargo llvm-cov --workspace --lcov --output-path "$BCODE_COVERAGE/rust.info"` (`cargo install cargo-llvm-cov`). 문서 속 예제 테스트가 있으면 `cargo test --workspace --doc` 을 한 줄 더한다 |
-   | pytest | `python3 -m coverage run --source=. -m pytest` 다음 줄에 `python3 -m coverage lcov -o "$BCODE_COVERAGE/python.info"`. `pyproject.toml` 의 `[tool.coverage.report]` 에 `include_namespace_packages = true` 를 적는다 |
-   | Vitest | `npx --no vitest run --coverage --coverage.include='src/**' --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"` (`@vitest/coverage-v8`) |
-   | Jest | `npx --no jest --coverage --collectCoverageFrom='src/**/*.{ts,tsx,js,jsx}' --coverageReporters=lcovonly --coverageDirectory="$BCODE_COVERAGE/web"` |
+   | pytest | 표 아래의 두 줄. `pyproject.toml` 의 `[tool.coverage.report]` 에 `include_namespace_packages = true` 를 적는다 |
+   | Vitest | `npx --no vitest run --passWithNoTests --coverage --coverage.include='src/**' --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"` (`@vitest/coverage-v8`) |
+   | Jest | `npx --no jest --passWithNoTests --coverage --collectCoverageFrom='src/**/*.{ts,tsx,js,jsx}' --coverageReporters=lcovonly --coverageDirectory="$BCODE_COVERAGE/web"` |
    | SwiftPM | `swift test --enable-code-coverage` 다음 줄에 `cp "$(swift test --show-codecov-path)" "$BCODE_COVERAGE/swift.json"` |
    | Xcode | `xcodebuild test -scheme <스킴> -destination '<시뮬레이터>' -enableCodeCoverage YES -resultBundlePath "$BCODE_COVERAGE/app.xcresult"` 다음 줄에 `xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"` |
    | Gradle | JaCoCo 플러그인에 `xml.required = true` 를 켜고 `./gradlew test jacocoTestReport` 다음 줄에 `cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"` |
+
+   ```bash
+   python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || [ $? -eq 5 ]
+   python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || echo "보고서를 만들지 못했다"
+   ```
+
+   pytest 는 테스트가 하나도 없으면 5 로 끝난다. 코드가 없는 새 레포는 통과하고, 코드가 있는데 보고서가 없으면 훅이 멈춘다. SwiftPM, Xcode, Gradle 은 테스트가 없으면 명령이 실패하므로 첫 테스트를 만든 뒤에 켠다.
 
    화면을 누르는 테스트(XCUITest 등)가 있으면 같은 명령에 넣는다. 도구를 새로 설치하기 전에 사용자에게 묻는다.
 2. **지금 비율을 잰다.** 위 명령을 임시 폴더로 한 번 돌리고, 나온 보고서로 기준 파일의 글을 만든다.
