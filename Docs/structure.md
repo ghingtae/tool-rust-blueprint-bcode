@@ -11,6 +11,7 @@
 - [scaffold](domains/scaffold.md)
 - [structure](domains/structure.md)
 - [update](domains/update.md)
+- [wbs](domains/wbs.md)
 
 ## `crates` (rust)
 
@@ -92,6 +93,20 @@ crates/
       outbound/                   바깥을 부르는 코드
         src/
         tests/
+    application/                  유스케이스와 포트
+      src/
+    domain/                       업무 규칙
+      src/
+      tests/
+    infrastructure/               설정과 조립
+      src/
+  wbs/                            업무 단위
+    adapter/                      바깥과 만나는 코드
+      inbound/                    바깥이 먼저 부르는 코드
+        src/
+      outbound/                   바깥을 부르는 코드
+        src/
+          book/
     application/                  유스케이스와 포트
       src/
     domain/                       업무 규칙
