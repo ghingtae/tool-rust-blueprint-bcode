@@ -166,6 +166,23 @@ class CoverageHook(unittest.TestCase):
         self.rule.write_text("minimum = 1\n")
         self.assertNotEqual(0, self.push().returncode)
 
+    def test_a_rule_that_is_a_link_is_read_where_it_points(self):
+        """여러 레포가 나눠 쓰는 설정을 링크로 둔다. 링크와 그 끝이 모두 커밋에 있어야 같은 기준이다."""
+        self.install()
+        self.write("config/limits.toml", "minimum = 80\n")
+        self.rule.unlink(missing_ok=True)
+        self.rule.symlink_to("../config/limits.toml")
+        self.measured(rule=(2, 2))
+        self.git("add", "-A")
+        r = self.git("commit", "-qm", "a")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.write("config/limits.toml", "minimum = 1\n")
+        self.write("src/ordering/domain/rule.py", "def f():\n    return 2\n")
+        self.git("add", "src")
+        r = self.git("commit", "-qm", "b")
+        self.assertNotEqual(0, r.returncode, "낮춘 기준이 커밋에 보이지 않는다")
+        self.assertIn("config/limits.toml 의 지금 내용이", r.stderr + r.stdout)
+
     def test_the_rule_and_the_layout_are_the_ones_in_the_commit(self):
         self.install()
         self.commit()
@@ -237,7 +254,7 @@ class CoverageHook(unittest.TestCase):
     def test_a_command_written_on_one_line_is_read_to_its_end(self):
         self.install(test="true")
         commands = self.repo / ".githooks/commands.sh"
-        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True)):
+        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('  run_tests() {\n    true\n  }\n  build() {\n    echo "$BCODE_COVERAGE"\n  }', False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True), ('  run_tests() { cp a "$BCODE_COVERAGE/"; }', True)):
             with self.subTest(written):
                 commands.write_text(f'lint() {{ :; }}\n{written}\nbuild() {{\n  echo "$BCODE_COVERAGE"\n}}\n')
                 self.git("add", ".githooks/commands.sh")
@@ -380,6 +397,21 @@ class CoverageHook(unittest.TestCase):
         self.assertEqual(0, self.commit().returncode)
         r = self.push()
         self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_branch_switched_while_the_tests_run_is_not_the_one_that_is_pushed(self):
+        self.install('[ ! -e "$SWITCH" ] || git switch -q fixed; cp report.info "$BCODE_COVERAGE/"')
+        self.measured(rule=(9, 10))
+        self.assertEqual(0, self.commit().returncode)
+        self.git("switch", "-qc", "fixed")
+        self.measured(rule=(10, 10))
+        self.assertEqual(0, self.commit().returncode)
+        self.git("switch", "-q", "main")
+        self.write("../switch", "")
+        r = self.push(SWITCH=str(self.home / "switch"))
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("검사하는 동안 꺼내 둔 커밋이 바뀌었다", r.stderr)
+        self.git("switch", "-q", "main")
+        self.assertEqual(0, self.push(SWITCH="/없음").returncode)
 
     def test_generated_and_excluded_files_and_tests_are_not_counted(self):
         self.install()

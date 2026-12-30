@@ -21,11 +21,12 @@ pub(crate) struct Tests {
 
 /// `within_tests` 면 테스트에서만 부르는 파일이라, 부르는 것이 모두 테스트다.
 pub(crate) fn read(text: &str, within_tests: bool) -> Result<Tests, String> {
-    // `include!("rates.rs")` 로 읽는 파일은 값 하나일 수 있다. 테스트를 적을 자리가 없다.
-    if syn::parse_str::<Expr>(text).is_ok() {
-        return Ok(Tests::default());
-    }
-    let file = syn::parse_file(text).map_err(|e| format!("{}번째 줄의 Rust 구문을 읽지 못했다: {e}", e.span().start().line))?;
+    let file = match syn::parse_file(text) {
+        Ok(file) => file,
+        // `include!("rates.rs")` 로 읽는 파일은 값 하나일 수 있다. 테스트를 적을 자리가 없다.
+        Err(_) if syn::parse_str::<Expr>(text).is_ok() => return Ok(Tests::default()),
+        Err(e) => return Err(format!("{}번째 줄의 Rust 구문을 읽지 못했다: {e}", e.span().start().line)),
+    };
     let mut finder = Finder {
         in_test: within_tests,
         ..Finder::default()
@@ -293,6 +294,8 @@ mod tests {
                 "#[cfg(test)]\nmacro_rules! check {\n    () => {\n        #[test]\n        fn a() {}\n    };\n}\n",
                 Some((1, 7)),
             ),
+            // 파일 전체가 매크로 하나여도 읽는다.
+            ("group! {\n    fn a() {}\n    #[test]\n    fn b() {}\n}\n", Some((3, 4))),
         ] {
             let found: Vec<_> = found.into_iter().map(|(start, end)| start..=end).collect();
             assert_eq!(found, lines(text), "{text}");

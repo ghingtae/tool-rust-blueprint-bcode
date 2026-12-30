@@ -257,9 +257,56 @@ fn python_runs(text: &str) -> bool {
     let whole = kept.trim_start();
     let rest = after_description(whole).unwrap_or(whole);
     // `...` 는 자리만 채운다. coverage.py 도 세지 않는다.
-    rest.lines()
+    let lines: Vec<&str> = rest
+        .lines()
         .filter_map(|line| line.split('#').next())
-        .any(|line| !["", "..."].contains(&line.trim()))
+        .map(str::trim_end)
+        .filter(|line| !["", "..."].contains(line))
+        .collect();
+    let mut lines = lines.as_slice();
+    while let Some((first, after)) = lines.split_first() {
+        match after_stub(lines) {
+            Some(rest) => lines = rest,
+            None if first.trim() == "..." => lines = after,
+            None => return true,
+        }
+    }
+    false
+}
+
+/// `def f() -> None: ...` 처럼 본문이 `...` 로 시작하는 함수의 뒤. coverage.py 는 그런 함수를 꾸미는 줄(`@overload`)부터 끝까지 세지 않는다.
+fn after_stub<'a, 'b>(lines: &'a [&'b str]) -> Option<&'a [&'b str]> {
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    let marks = lines.iter().take_while(|line| line.trim_start().starts_with('@')).count();
+    let lines = lines.get(marks..)?;
+    let first = lines.first()?;
+    let is_def = ["def ", "async def "].iter().any(|word| first.trim_start().starts_with(word));
+    let (mut open, mut read) = (0_i32, 0);
+    let header = lines.iter().take_while(|line| {
+        let ended = read > 0 && open == 0;
+        read += 1;
+        for c in line.chars() {
+            open += match c {
+                '(' | '[' | '{' => 1,
+                ')' | ']' | '}' => -1,
+                _ => 0,
+            };
+        }
+        !ended
+    });
+    let count = header.count();
+    let last = lines.get(count.checked_sub(1)?)?;
+    let after = lines.get(count..)?;
+    if !is_def {
+        return None;
+    }
+    if last.strip_suffix("...").is_some_and(|header| header.trim_end().ends_with(':')) {
+        return Some(after);
+    }
+    let (body, after) = after.split_first()?;
+    let inside = after.iter().take_while(|line| depth(line) > depth(first)).count();
+    let stub = last.ends_with(':') && body.trim() == "...";
+    stub.then(|| after.get(inside..)).flatten()
 }
 
 /// 설명을 빼고 문자열의 속을 비운 글. 줄의 번호는 그대로다. 닫히지 않은 것은 설명이나 문자열이 아닐 수 있어 남긴다.
@@ -383,7 +430,17 @@ fn statements(code: &str) -> Vec<String> {
     let (mut depth, mut goes_on) = (0_i32, false);
     for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let after_header = line.starts_with('{') && found.last().is_some_and(|last| last.contains("interface ") && !last.contains('{'));
+        // `export default load` 의 다음 줄이 `(` 로 시작하면 그 함수를 부르는 것이다.
+        let calls_it = line.starts_with(['(', '['])
+            && found
+                .last()
+                .and_then(|last| last.trim().strip_prefix("export default "))
+                .is_some_and(|what| {
+                    !["interface", "class", "abstract", "function", "async"]
+                        .contains(&what.split([' ', '(', '{', '*', '<']).next().unwrap_or(""))
+                });
         let joined = depth > 0
+            || calls_it
             || goes_on
             || after_header
             || line.starts_with(['|', '&', '?', ':', '=', '>', '.', '+', '-', '*', '/', '%'])
@@ -718,6 +775,9 @@ mod tests {
             (Lang::Python, "\"a \\\"b\\\" c.\"\n"),
             (Lang::Python, "(\n    \"a \"  # b\n    r'c'\n)\n"),
             (Lang::Python, "'a' \"b\"\n"),
+            (Lang::Python, "def f() -> None:\n    ...\n\n\nasync def g(): ...  # 뒤\n"),
+            (Lang::Python, "def f(\n    a: int,\n) -> None:\n    ...\n"),
+            (Lang::Python, "def f():\n    ...\n    return 1\n\n\n@overload\ndef g(): ...\n"),
             (
                 Lang::Java,
                 "@interface A {\n  String[] value() default {};\n  B[] c() default { @B({1}), @B };\n  int d() default 1;\n}\n",
@@ -764,6 +824,10 @@ mod tests {
                 "export namespace E {\n  export type A = string\n  export const b = 1\n}\n",
             ),
             (Lang::TypeScript, "import (\"./a\").then(() => 1)\n"),
+            (
+                Lang::TypeScript,
+                "import { parse } from 'node:path'\nexport default parse\n('a/b')\n",
+            ),
             (Lang::TypeScript, "import path = require('node:path')\nexport { path }\n"),
             (Lang::Kotlin, "class A {\n  init {\n    f()\n  }\n}\n"),
             (Lang::Kotlin, "val x = load()\n"),
@@ -802,6 +866,11 @@ mod tests {
             (Lang::Java, "interface A {\n  String SEP = java.io.File.separator;\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "...\nx = 1\n"),
+            (Lang::Python, "def f(): ...\nx = 1\n"),
+            (Lang::Python, "def f():\n    ...\n\nx = 1\n"),
+            (Lang::Python, "@g\nclass A: ...\n"),
+            (Lang::Python, "class A:\n    def f(self): ...\n"),
+            (Lang::Python, "def f():\n    return 1\n"),
             (Lang::Kotlin, "annotation class A(val a: Int = 1)\nval b: Int = f()\n"),
             (Lang::Java, "interface A {\n  default int b() { return 1; }\n}\n"),
             (Lang::Python, "(\"a\"\n \"b\").upper()\n"),

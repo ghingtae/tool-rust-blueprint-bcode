@@ -328,7 +328,8 @@ fn is_test_file(lang: Lang, path: &str) -> bool {
     let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
     let in_dir = |names: &[&str]| dirs.split('/').any(|dir| names.contains(&dir));
     match lang {
-        Lang::TypeScript => name.contains(".test.") || name.contains(".spec.") || in_dir(&["__tests__", "__mocks__"]),
+        // Vitest 의 setupFiles 는 보고서에도 나오지 않는다.
+        Lang::TypeScript => name.contains(".test.") || name.contains(".spec.") || in_dir(&["__tests__", "__mocks__", "tests"]),
         Lang::Python => name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" || in_dir(&["tests"]),
         // `[lib] path` 로 src/ 없이 두는 crate 도 있다. src/ 밖에서는 cargo 가 정한 자리만 코드가 아니다.
         Lang::Rust => {
@@ -452,6 +453,19 @@ mod tests {
             ("ordering/domain/rule.rs", false),
         ] {
             assert_eq!(test, is_test_file(Lang::Rust, path), "{path}");
+        }
+    }
+
+    #[test]
+    fn what_prepares_typescript_tests_is_a_test() {
+        for (path, test) in [
+            ("ordering/tests/setup.ts", true),
+            ("ordering/__mocks__/a.ts", true),
+            ("ordering/domain/a.test.ts", true),
+            ("ordering/domain/tests.ts", false),
+            ("ordering/domain/latest/a.ts", false),
+        ] {
+            assert_eq!(test, is_test_file(Lang::TypeScript, path), "{path}");
         }
     }
 

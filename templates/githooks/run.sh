@@ -284,7 +284,8 @@ not_checked() {
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
 pushing=""
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
-  pushing=yes
+  # 검사가 도는 사이 다른 브랜치로 옮겨도 처음의 커밋과 견준다.
+  pushing="$(git rev-parse -q --verify HEAD)" || pushing=HEAD
   # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽고 맨 뒤로 옮긴다. 모르는 꼴은 ? 로 두어 막는다.
   refs="$(sed -e '/^$/d' -e 's/^\(.*\) \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\2 \3 \1/' -e t -e 's/^/? /')" || cannot_look
   asked="" received="" address="$3"
@@ -406,7 +407,7 @@ coverage_rule=.githooks/coverage.toml
 # 만들고 있는 커밋(git 이 부른 푸시는 HEAD)에 든 파일 $1 의 내용 번호. 들어 있지 않으면 빈 글이다. git commit <파일> 과 -a 는 따로 만든 인덱스를 쓴다.
 committed() {
   if [ -n "$pushing" ]; then
-    git rev-parse -q --verify "HEAD:./$1"
+    git rev-parse -q --verify "$pushing:./$1"
   else
     GIT_INDEX_FILE="${index:-$(git rev-parse --git-path index)}" git rev-parse -q --verify ":./$1"
   fi
@@ -417,7 +418,14 @@ same_as_committed() {
   # 손으로 돌려 보는 것은 커밋도 푸시도 아니다. 설치하고 첫 커밋 전에 그렇게 확인한다.
   [ -n "$pushing$index" ] || return 0
   for file in "$coverage_rule" archcheck.toml; do
-    [ "$(committed "$file")" != "$(git hash-object "$file")" ] || continue
+    # 링크면 git 에는 가리키는 글이 들어 있다. 링크와 그 끝의 파일이 모두 커밋의 것과 같아야 한다.
+    while [ -L "$file" ] && [ -e "$file" ]; do
+      to="$(readlink "$file")"
+      [ "$(committed "$file")" = "$(printf %s "$to" | git hash-object --stdin)" ] || break
+      # 레포 밖의 것은 커밋에 없으므로 아래에서 멈춘다.
+      case "$to" in /*) file="$to" ;; *) file="$(dirname "$file")/$to" ;; esac
+    done
+    [ -L "$file" ] || [ "$(committed "$file")" != "$(git hash-object "$file")" ] || continue
     echo "bcode: $file 의 지금 내용이 커밋에 들어 있지 않다. git add -f $file 로 넣거나 git restore $file 로 되돌린다." >&2
     failed "커버리지"
   done
@@ -470,4 +478,8 @@ structure
 step "린트" lint
 tests
 [ "$stage" = pre-push ] && step "빌드" build
+if [ -n "$pushing" ] && [ "$pushing" != "$(git rev-parse -q --verify HEAD || echo HEAD)" ]; then
+  echo "bcode: 검사하는 동안 꺼내 둔 커밋이 바뀌었다. 올릴 것을 검사한 것인지 알 수 없다. 올릴 브랜치를 git switch 로 꺼내고, 끝날 때까지 그대로 둔다." >&2
+  failed "올릴 커밋 확인"
+fi
 echo "bcode: 모두 통과했다." >&2
