@@ -211,8 +211,12 @@ without_comments() {
       c = substr($0, at, 1)
       if (quote == "" && c == "#" && before ~ /[[:space:];&|()]/) break
       if (c == "\\" && quote != "\047") { kept = kept substr($0, at, 2); at++; before = "x"; continue }
-      if (c == "(" && quote != "\047" && (quote == "" || before == "$")) { outer[++depth] = quote; quote = "" }
-      else if (c == ")" && quote == "" && depth > 0) quote = outer[depth--]
+      if (c == "(" && quote != "\047" && (quote == "" || before == "$")) { outer[++depth] = quote; value[depth] = before == "$"; quote = "" }
+      else if (c == ")" && quote == "" && depth > 0) {
+        # $(uname)#1 의 # 은 이어진 글자고, (true)# 의 # 은 설명이다.
+        if (value[depth]) before = "x"; else before = c
+        quote = outer[depth--]; kept = kept c; continue
+      }
       else if (quote == "" && (c == "\"" || c == "\047")) quote = c
       else if (c == quote) quote = ""
       kept = kept c; before = c
