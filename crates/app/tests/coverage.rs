@@ -258,6 +258,21 @@ fn a_report_that_names_the_link_is_matched() -> Check {
     Ok(())
 }
 
+/// coverage.py 는 링크로 부른 파일도 원본의 이름으로만 적는다.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_source_is_counted_once_as_the_source() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    service.write("src/ordering/domain/a.py", "a = 1\n")?;
+    std::os::unix::fs::symlink("a.py", service.path().join("src/ordering/domain/b.py"))?;
+    for shown in ["src/ordering/domain/a.py", "src/ordering/domain/b.py"] {
+        service.write("r.info", &lcov(&[(shown, 1, 1)]))?;
+        let (code, floor, told) = service.run(&["floor", "r.info"])?;
+        assert!(code == Some(0) && floor.contains("total = 50.0"), "{shown} {floor} {told}");
+    }
+    Ok(())
+}
+
 /// 단위 테스트와 화면 테스트가 서로 다른 줄을 덮는다. 보고서의 순서가 결과를 바꾸지 않는다.
 #[test]
 fn reports_of_one_file_add_up_line_by_line() -> Check {

@@ -13,7 +13,7 @@
 
 1. **테스트 명령이 보고서를 만들게 한다.** 훅이 비어 있는 폴더를 만들어 `$BCODE_COVERAGE` 로 알려 준다. 그 폴더나 바로 아래 폴더에 `.info`, `.json`, `.xml` 로 둔다. 테스트를 두 번 돌리지 않도록 원래 명령을 아래로 바꾼다. 처음 만드는 훅이면 `install` 의 `--test` 로 준다. 이미 있으면 `.githooks/commands.sh` 의 `run_tests` 를 고치고(사람이 승인한다) `git add` 한다.
 
-   `in_project <소스 루트> <파일> '<명령>'...` 은 훅에 있는 함수다. 소스 루트(`archcheck.toml` 의 `[[root]]` 의 `path`)에서 위로 올라가며 그 파일이 있는 폴더를 찾아 명령을 돌리고, 코드도 그 파일도 아직 없는 새 레포에서는 건너뛴다. 이것 없이 명령만 적으면 새 레포의 첫 커밋이 막힌다. 같은 언어의 프로젝트가 여럿이면 프로젝트마다 하나씩 적고, 보고서의 이름(`python.info`, `.coverage`, `web`)을 서로 다르게 고친다. 같으면 뒤의 것이 앞의 것을 덮어쓴다.
+   `in_project <소스 루트> <파일> '<명령>'...` 은 훅에 있는 함수다. 소스 루트(`archcheck.toml` 의 `[[root]]` 의 `path`)에서 위로 올라가며 그 파일이 있는 폴더를 찾아 명령을 돌리고, 코드도 그 파일도 아직 없는 새 레포에서는 건너뛴다. 이것 없이 명령만 적으면 새 레포의 첫 커밋이 막힌다. 같은 언어의 프로젝트가 여럿이면 프로젝트마다 하나씩 적고, 보고서의 이름(`python.info`, `.coverage`, `web`)을 서로 다르게 고친다. 같으면 뒤의 것이 앞의 것을 덮어쓴다. 찾은 폴더와 파일이 같으면(모듈이 여럿인 Gradle 의 `gradlew`) 한 번만 돌리므로, 그때는 한 `in_project` 에 모든 모듈의 복사 명령을 이어 적는다.
 
    ```bash
    # Rust (cargo install cargo-llvm-cov). 문서 속 예제 테스트가 있으면 'cargo test --workspace --doc' 을 하나 더 준다
@@ -27,7 +27,7 @@
    # SwiftPM
    in_project <루트> Package.swift 'swift test --enable-code-coverage' 'cp "$(swift test --show-codecov-path)" "$BCODE_COVERAGE/swift.json"'
    # Gradle. JaCoCo 플러그인에 xml.required = true 를 켠다. 모듈이 여럿이어도 gradlew 가 있는 맨 위에서 돌린다
-   in_project <루트> gradlew './gradlew test jacocoTestReport' 'cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"'
+   in_project <루트> gradlew './gradlew test jacocoTestReport' 'cp <모듈 1 의 XML> "$BCODE_COVERAGE/<모듈 1>.xml"' 'cp <모듈 2 의 XML> "$BCODE_COVERAGE/<모듈 2>.xml"'
    # Xcode. 프로젝트는 폴더라 in_project 로 찾지 못한다. 프로젝트를 만든 뒤에 켠다
    xcodebuild test -scheme <스킴> -destination '<시뮬레이터>' -enableCodeCoverage YES -resultBundlePath "$BCODE_COVERAGE/app.xcresult"
    xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"

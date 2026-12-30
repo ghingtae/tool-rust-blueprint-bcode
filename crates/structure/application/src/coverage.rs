@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-use core_platform::{DiskFile, FsError, Presence, RawPath, nfc, read_text};
+use core_platform::{DiskFile, FsError, LinkEnd, Presence, RawPath, nfc, read_text};
 use core_types::{Lang, Segments};
 use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file};
 
@@ -250,6 +250,17 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             });
         }
     }
+    // 도구는 링크가 가리키는 파일에 한 번만 적는다. 링크까지 세면 재지 못한 파일이 된다.
+    let mut links = BTreeSet::new();
+    for source in &found {
+        if let LinkEnd::Other(there) = workspace.config_dir.join_raw(&source.path).file_ends()?.there {
+            let there = workspace.config_dir.report_path(there.as_path()).as_str().to_owned();
+            if found.iter().any(|other| other.path == there) {
+                links.insert(source.path.clone());
+            }
+        }
+    }
+    found.retain(|source| !links.contains(&source.path));
     Ok(found)
 }
 

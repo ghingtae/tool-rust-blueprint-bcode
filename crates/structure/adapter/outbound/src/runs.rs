@@ -30,7 +30,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
                 )
         }
         // 남은 것은 interface 다. `Map M = Map.of();` 처럼 값을 불러서 넣는 필드는 실행된다.
-        Lang::Java => makes_class(&code) || opens_code(&code, lang) || without_arguments(&code).split(';').any(is_called_field),
+        Lang::Java => makes_class(&code) || opens_code(&code, lang) || without_annotation_arguments(&code).split(';').any(is_called_field),
     }
 }
 
@@ -65,13 +65,21 @@ pub(crate) fn runs_unseen(path: &str, text: &str) -> bool {
         let declares = |what: &str| {
             // functions.one() 은 함수의 선언이 아니라 부르는 것이다.
             let first = what.split(|c| !is_name(c)).next().unwrap_or("");
-            ["class", "abstract", "function", "async", "interface"].contains(&first) && !what.starts_with("async.")
+            // async() 는 이름이 async 인 함수를 부르는 것이다. `async () => 1` 과 `async a => 1` 은 선언이다.
+            let after = what.get(first.len()..).unwrap_or("").trim_start();
+            let is_async = after.starts_with("function")
+                || after
+                    .strip_prefix('(')
+                    .is_some_and(|given| after_close(given, '(', ')').trim_start().starts_with(['=', ':']))
+                || after.trim_start_matches(is_name).trim_start().starts_with("=>");
+            ["class", "abstract", "function", "interface"].contains(&first) || (first == "async" && is_async)
         };
         // `extends Base<{ a: string }>()` 의 중괄호는 타입이다.
         let header = without_type_arguments(&statement);
         let extended = header.split('{').next().and_then(|header| header.split_once(" extends "));
         exported.is_some_and(|value| !declares(value) && !does_nothing(&without_casts(value), path))
-            || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
+            || (statement.contains("class")
+                && extended.is_some_and(|(_, parent)| calls(parent) || parent.split(" implements ").next().unwrap_or("").contains('[')))
     })
 }
 
@@ -529,7 +537,15 @@ fn without_annotation_values(code: &str) -> String {
 fn has_late_operand(code: &str) -> bool {
     // `#if os(iOS) && DEBUG` 는 컴파일할 때 정해진다.
     let mut lines = code.lines().filter(|line| !line.trim_start().starts_with('#'));
-    lines.any(|line| ["??", "&&", "||"].iter().any(|operator| line.contains(operator)))
+    lines.any(|line| {
+        // `var a: String??` 의 `??` 는 타입이다. 계산하는 `??` 는 앞을 띄우거나 뒤에 값이 온다.
+        let combines = line.match_indices("??").any(|(at, _)| {
+            let after = line.get(at + 2..).unwrap_or("").trim_start();
+            line.get(..at).is_some_and(|before| before.ends_with(' '))
+                || !(after.is_empty() || after.starts_with([',', ')', '>', ']', '=', '{', '}', '?', ';']))
+        });
+        combines || line.contains("&&") || line.contains("||")
+    })
 }
 
 /// Swift 의 `var a = true`. 인스턴스를 만들 때 넣는 값이라 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
@@ -565,17 +581,18 @@ fn makes_class(code: &str) -> bool {
     })
 }
 
-/// 괄호의 속을 비운 글. 어노테이션의 `=` 가 필드의 것으로 보이지 않는다.
-fn without_arguments(code: &str) -> String {
-    let (mut out, mut depth) = (String::new(), 0_i32);
-    for c in code.chars() {
-        depth -= i32::from(c == ')');
-        if depth <= 0 {
-            out.push(c);
-        }
-        depth += i32::from(c == '(');
+/// `@Max(value = 3)` 의 괄호를 뺀 글. 어노테이션의 `=` 가 필드의 것으로 보이지 않는다. 필드의 값에 있는 괄호는 둔다.
+fn without_annotation_arguments(code: &str) -> String {
+    let (mut out, mut rest) = (String::new(), code);
+    while let Some((before, after)) = rest.split_once('@') {
+        out.push_str(before);
+        let named = after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+        rest = named
+            .trim_start()
+            .strip_prefix('(')
+            .map_or(named, |given| after_close(given, '(', ')'));
     }
-    out
+    out + rest
 }
 
 /// interface 의 필드는 원시 타입과 String 의 상수만 컴파일할 때 값이 된다. 나머지는 클래스를 부를 때 넣는 코드가 있다.
@@ -653,7 +670,7 @@ mod tests {
         let only_types = [
             (
                 Lang::Swift,
-                "public protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  var z: Int { get nonmutating set }\n  var w: Int { mutating get throws(MyError) }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\nextension S: P where A: B {}\nenum E { case a(b: Int) }\n",
+                "public struct Q { public var a: String??\n  var b: [Int??], c: Int?? }\npublic protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  var z: Int { get nonmutating set }\n  var w: Int { mutating get throws(MyError) }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\nextension S: P where A: B {}\nenum E { case a(b: Int) }\n",
             ),
             (Lang::Swift, "extension EnvironmentValues {\n  @Entry var a = Theme()\n}\n"),
             (Lang::Swift, "extension EnvironmentValues {\n  @Entry\n  var a = Theme()\n}\n"),
@@ -685,7 +702,7 @@ mod tests {
             (Lang::Python, "\"\"\"설명\"\"\"  # 덧붙임\n"),
             (
                 Lang::Java,
-                "interface A {\n  int ALL = (1 << 4) - 1;\n  java.lang.String B = \"b\";\n}\n",
+                "interface A {\n  @B(c = d(1)) int ALL = (1 << 4) - 1;\n  java.lang.String B = \"b\";\n}\n",
             ),
             (Lang::Kotlin, "fun interface P {\n  fun f(a: Int): Int\n}\n"),
             (Lang::Swift, "enum T {\n  static let a = Color()\n  case b\n}\n"),
@@ -730,6 +747,7 @@ mod tests {
             (Lang::Swift, "struct Flag {\n  var enabled\n    = true\n}\n"),
             (Lang::Swift, "struct Flag { static let a = 1; var b = 2 }\n"),
             (Lang::Swift, "enum T {\n  static let a =\n    b ?? 1\n}\n"),
+            (Lang::Swift, "enum T {\n  static let a = b??1\n}\n"),
             (Lang::Swift, "let a = b || c\n"),
             (Lang::Swift, "struct Recorder {\n  func record(_ event: String) {\n  }\n}\n"),
             (
@@ -771,6 +789,10 @@ mod tests {
             (Lang::Java, "interface A {\n  int[] SIZES = {1, 2};\n}\n"),
             (Lang::Java, "interface A {\n  Charset CHARSET = StandardCharsets.UTF_8;\n}\n"),
             (Lang::Java, "interface A {\n  int NOW = now ();\n}\n"),
+            (
+                Lang::Java,
+                "interface A {\n  @Max(value = 3) boolean B = (System.getenv(\"B\") != null);\n}\n",
+            ),
             (Lang::Java, "interface A {\n  String SEP = java.io.File.separator;\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "...\nx = 1\n"),
@@ -822,6 +844,8 @@ mod tests {
             "export default typeof window !== 'undefined'\n",
             "import { rows } from './x'\nexport default [...rows]\n",
             "export class A extends B<{ a: string }>() {}\n",
+            "export default class A extends b[key] implements C {}\n",
+            "import { async } from './x'\nexport default async()\n",
             "export default x as number + Math.random()\n",
             "export default x as number - f()\n",
             "export default x as A<B> > f()\n",
