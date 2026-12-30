@@ -597,3 +597,20 @@ fn a_run_that_cannot_judge_never_passes() -> Check {
     assert_eq!(Some(1), service.run(&["check", "--config", &missing.to_string_lossy()])?.0);
     Ok(())
 }
+
+/// Django 는 앱 폴더의 `tests.py` 에 테스트를 둔다. 스스로를 덮은 줄로 제품의 비율을 올리지 않는다.
+#[test]
+fn the_tests_file_of_a_python_app_is_not_product_code() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    let at = |name: &str| format!("src/ordering/domain/{name}");
+    for name in ["rule.py", "tests.py", "test.py", "testing.py"] {
+        service.write(&at(name), "def f():\n    return 1\n")?;
+    }
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    let (rule, tests, test, testing) = (at("rule.py"), at("tests.py"), at("test.py"), at("testing.py"));
+    service.write("r.info", &lcov(&[(&rule, 1, 1), (&tests, 9, 0), (&test, 9, 0), (&testing, 1, 1)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert_eq!(Some(1), code);
+    assert!(shown.contains("전체 50.0%"), "{shown}");
+    Ok(())
+}

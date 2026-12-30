@@ -234,6 +234,16 @@ class CoverageHook(unittest.TestCase):
         r = self.commit()
         self.assertEqual(0, r.returncode, r.stderr)
 
+    def test_code_beside_a_linked_layout_is_not_taken_for_a_new_repo(self):
+        self.write("config/arch.toml", (self.repo / "archcheck.toml").read_text())
+        (self.repo / "archcheck.toml").unlink()
+        (self.repo / "archcheck.toml").symlink_to("config/arch.toml")
+        self.write("config/src/.gitkeep", "")
+        self.write("src/ordering/domain/rule.py", "def f():\n    return 1\n")
+        told = self.install()
+        self.assertFalse(self.rule.exists(), "이미 있는 코드에 기준을 바로 대면 아무도 커밋하지 못한다")
+        self.assertIn("지금 비율을 재서 켠다", told)
+
     def test_a_new_repo_is_not_blocked_by_a_test_command_that_does_not_measure(self):
         told = self.install(test="true")
         self.assertFalse(self.rule.exists())

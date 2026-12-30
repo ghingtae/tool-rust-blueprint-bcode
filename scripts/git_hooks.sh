@@ -201,7 +201,12 @@ makes_report() {
 
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.
 nothing_to_measure() {
-  "$home/bin/bcode" coverage floor --config "$1/archcheck.toml" </dev/null >/dev/null 2>&1
+  # 설정이 링크면 --config 는 링크가 가리키는 폴더에서 소스를 찾는다. 그때는 이 폴더에서 스스로 찾게 한다.
+  if [ -L "$1/archcheck.toml" ]; then
+    (cd "$1" && "$home/bin/bcode" coverage floor </dev/null >/dev/null 2>&1)
+  else
+    "$home/bin/bcode" coverage floor --config "$1/archcheck.toml" </dev/null >/dev/null 2>&1
+  fi
 }
 
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.

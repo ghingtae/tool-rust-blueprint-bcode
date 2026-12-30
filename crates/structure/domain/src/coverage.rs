@@ -359,7 +359,13 @@ fn is_test_file(lang: Lang, path: &str, routes: &BTreeSet<String>) -> bool {
                 .any(|setup| name.strip_prefix(setup).is_some_and(|end| end.starts_with('.')));
             name.contains(".test.") || name.contains(".spec.") || beside || prepares
         }
-        Lang::Python => name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" || in_dir(&["tests"]),
+        // Django 는 앱 폴더의 `tests.py` 에 테스트를 둔다.
+        Lang::Python => {
+            name.starts_with("test_")
+                || name.ends_with("_test.py")
+                || ["conftest.py", "tests.py", "test.py"].contains(&name)
+                || in_dir(&["tests"])
+        }
         // `[lib] path` 로 src/ 없이 두는 crate 도 있다. src/ 밖에서는 cargo 가 정한 자리만 코드가 아니다.
         Lang::Rust => {
             let beside = !in_dir(&["src"]) && (name == "build.rs" || in_dir(&["benches", "examples", "build"]));

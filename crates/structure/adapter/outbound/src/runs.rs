@@ -44,7 +44,8 @@ pub(crate) fn runs_unseen(path: &str, text: &str) -> bool {
     // `${...}` 의 속은 비워 두었으므로 부르는 것으로 본다.
     let calls = |text: &str| {
         let text = &without_type_arguments(text);
-        let before_a_call = |c: char| c.is_alphanumeric() || "_$)>].}".contains(c);
+        // `mix!()` 의 `!` 는 타입이다.
+        let before_a_call = |c: char| c.is_alphanumeric() || "_$)>].}!".contains(c);
         let called = text
             .match_indices('(')
             .any(|(at, _)| text.get(..at).is_some_and(|before| before.trim_end().ends_with(before_a_call)));
@@ -107,7 +108,8 @@ fn does_nothing(value: &str, path: &str) -> bool {
             '<' => path.ends_with('x') && starts_a_value(before),
             '`' => true,
             '(' => before.trim_end().ends_with(|c| is_name(c) || ")]}>.".contains(c)),
-            '[' => before.ends_with(|c| is_name(c) || ")]\"".contains(c)),
+            // `a [0]` 과 `a![0]` 도 꺼내는 것이다.
+            '[' => before.trim_end().ends_with(|c| is_name(c) || ")]\"!".contains(c)),
             _ => false,
         }
     });
@@ -255,9 +257,17 @@ fn has_function_value(code: &str) -> bool {
         let named = !selects && inside.ends_with(':') && inside.chars().all(|c| is_name(c) || c == ':');
         let takes = owner.ends_with('.') && TAKES.contains(&name);
         named
-            || inside.split(',').any(|part| {
+            || inside.split(',').enumerate().any(|(at, part)| {
                 // `by: >` 의 이름을 뗀다.
-                let part = part.split_once(':').map_or(part, |(_, value)| value).trim();
+                let (label, part) = part.split_once(':').map_or(("", part), |(label, value)| (label.trim(), value));
+                let part = part.trim();
+                // `contains(Flags.debug)` 와 `reduce(Money.zero, add)` 의 앞의 것은 함수가 아니라 값이다.
+                let takes = takes
+                    && match name {
+                        "contains" | "first" | "min" | "max" | "sorted" => ["where", "by"].contains(&label),
+                        "reduce" => at > 0,
+                        _ => true,
+                    };
                 let operator = !part.is_empty() && part.chars().all(|c| "+-*/<>=!&|%^~".contains(c));
                 let member = part.contains('.') && part.starts_with(char::is_uppercase) && part.chars().all(|c| is_name(c) || c == '.');
                 operator || (takes && (part.starts_with("\\.") || member))
@@ -838,6 +848,8 @@ mod tests {
                 "@available(iOS 17, *)\n@objc(a:)\nprotocol P { @objc(b:c:) func f(_ a: Int) }\n",
             ),
             (Lang::Swift, "enum T { static let a = #selector(C.go(_:)) }\n"),
+            (Lang::Swift, "enum T { static let a = all.contains(Flags.debug) }\n"),
+            (Lang::Swift, "enum T { static let a = [1].reduce(Money.zero, add) }\n"),
             (Lang::Swift, "#if os(iOS) && DEBUG\n  let a = 1\n#else\n  let a = 2\n#endif\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
@@ -892,6 +904,9 @@ mod tests {
             (Lang::Swift, "enum T { static let a = [3, 1].sorted(by: >) }\n"),
             (Lang::Swift, "enum T { static let a = [3, 1].reduce(0, +) }\n"),
             (Lang::Swift, "enum T { static let a = [1].map(Rule.apply) }\n"),
+            (Lang::Swift, "enum T { static let a = [1].contains(where: Rule.fits) }\n"),
+            (Lang::Swift, "enum T { static let a = [1].min(by: Rule.before) }\n"),
+            (Lang::Swift, "enum T { static let a = [1].reduce(0, Rule.add) }\n"),
             (Lang::Swift, "struct Recorder {\n  func record(_ event: String) {\n  }\n}\n"),
             (
                 Lang::Java,
@@ -1014,6 +1029,10 @@ mod tests {
             "export default a as B || load()\n",
             "export default { a: 1 as B.C, b: load() }\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
+            "import { mix } from './a'\nexport class A extends mix!() {}\n",
+            "export default window [\"location\"]\n",
+            "export default rows![0]\n",
+            "export default (a) [b]\n",
         ] {
             assert!(runs_unseen("a.tsx", text), "{text}");
         }
@@ -1035,6 +1054,7 @@ mod tests {
             "export default <number>123\n",
             "export default { a: <A.B>{}, b: -1, c: x, 'd-e': [true, null] }\n",
             "export default 60 * 60 * 24\n",
+            "export default { a: [1, [2]], b : [x] }\n",
             "import x from './x'\nexport default x!\n",
             "export default /^foo(bar|baz)$/i\n",
             "export default { a: /[/(]a.b\\/c()/g, b: 4 / 2 }\n",
