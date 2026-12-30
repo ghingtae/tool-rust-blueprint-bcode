@@ -134,13 +134,18 @@ while places and not schemes:
     seen.update(map(real, places))
     places = [inner for place in places for inner in nested(place) if real(inner) not in seen]
 # 이름이 같은 스킴(공유와 개인) 가운데 Xcode 가 어느 것을 고르는지 알 수 없다. 실행 설정이 다르면 다른 서버에 붙을 수 있어 멈춘다.
-if len({xml.canonicalize(xml.tostring(run, "unicode"), strip_text=True) for file, _ in schemes for run in file.findall("./LaunchAction")}) > 1:
+# Run 이 없는 것도 다른 것이다.
+settings = lambda file: "".join(xml.canonicalize(xml.tostring(run, "unicode"), strip_text=True) for run in file.findall("./LaunchAction"))
+if len({settings(file) for file, _ in schemes}) > 1:
     sys.exit("show: 이름이 " + scheme + " 인 스킴이 여럿이고 Run 의 설정이 서로 다르다. 하나의 이름을 바꾼다")
 if apps:
     run = set()
     for file, near in schemes:
         for product in file.findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
             run.add(target_of(product, near))
+        # 다른 것을 켜라고 정한 스킴에서 빌드한 앱을 대신 켜지 않는다.
+        if file.find("./LaunchAction/PathRunnable") is not None or file.find("./LaunchAction/RemoteRunnable") is not None:
+            sys.exit("show: 스킴 " + scheme + " 의 Run 은 이 프로젝트가 만들지 않는 앱을 켠다. 스킴의 Run 에서 앱을 고른다")
     # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다. 다른 프로젝트에 같은 이름의 타깃이 있으면 프로젝트까지 본다.
     if len(run) == 1:
         ((name, inside),) = run

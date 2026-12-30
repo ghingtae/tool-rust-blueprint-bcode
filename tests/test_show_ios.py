@@ -209,6 +209,11 @@ class ShowIos(unittest.TestCase):
                 self.assertIn("창 떴다", r.stdout, r.stderr)
                 self.assertIn(shown, (self.home / "opened").read_text())
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
+                # 창이 떴다가 바로 죽는다.
+                (self.home / "bin/pgrep").write_text("#!/bin/sh\nexit 1\n")
+                self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
+                (self.home / "bin/pgrep").write_text('#!/bin/sh\n[ -e "$FAKE/opened" ]\n')
+                (self.home / "devices").write_text(json.dumps([self.theirs]))
                 if "Simulator" in app:
                     (self.home / "opened").write_text("사용자가 띄운 것")
                     self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
@@ -307,7 +312,8 @@ class ShowIos(unittest.TestCase):
         for step in ("boot", "bootstatus", "install", "launch"):
             with self.subTest(step):
                 self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL=step, TMPDIR=str(left)).returncode)
-                self.assertEqual([], list(left.iterdir()))
+                # xcrun_db 는 macOS 의 python3 가 스스로 만든다.
+                self.assertEqual([], [one for one in left.iterdir() if one.name != "xcrun_db"])
                 self.assertEqual(["THEIRS"], self.devices())
 
     def test_nothing_is_left_when_it_is_stopped_while_making_the_device(self):
@@ -445,6 +451,28 @@ class ShowIos(unittest.TestCase):
         self.assertIn("빌드 설정을 읽지 못했다", r.stderr)
         self.assertEqual(["THEIRS"], self.devices())
         self.assertNotIn("install", self.log())
+
+    def test_a_scheme_that_runs_something_else_does_not_start_the_app_it_builds(self):
+        folder = self.project / "App.xcodeproj/xcshareddata/xcschemes"
+        folder.mkdir(parents=True, exist_ok=True)
+        for kind in ("Path", "Remote"):
+            with self.subTest(kind):
+                (folder / "App.xcscheme").write_text(f'<Scheme><LaunchAction><{kind}Runnable FilePath="/Other.app"/></LaunchAction></Scheme>')
+                r = self.ios("open", str(self.project), "App")
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("이 프로젝트가 만들지 않는 앱", r.stderr)
+                self.assertNotIn("install", self.log())
+                self.assertEqual(["THEIRS"], self.devices())
+
+    def test_a_scheme_without_a_run_differs_from_one_that_has_it(self):
+        runs = '<Scheme><LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        for folder, text in (("xcshareddata", "<Scheme><TestAction/></Scheme>"), (f"xcuserdata/{getpass.getuser()}.xcuserdatad", runs)):
+            there = self.project / "App.xcodeproj" / folder / "xcschemes"
+            there.mkdir(parents=True, exist_ok=True)
+            (there / "App.xcscheme").write_text(text)
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("설정이 서로 다르다", r.stderr)
 
     def test_the_app_that_the_scheme_runs_is_chosen(self):
         self.builds("Helper", "Main")
