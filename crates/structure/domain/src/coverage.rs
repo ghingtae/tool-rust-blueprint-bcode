@@ -316,12 +316,14 @@ pub fn emptiest<'f>(files: &'f [MeasuredFile], short: &[Group]) -> Vec<&'f Measu
 }
 
 /// 이름은 `tests` 지만 Next.js 의 주소인 폴더(`app/tests/page.tsx` 는 /tests 화면이다). 그 안의 것은 제품이다.
+/// `page.test.ts` 는 주소가 아니고, `app/` 밖의 `tests/page.ts` 도 아니다.
 pub fn tests_that_are_routes<'p>(paths: impl Iterator<Item = &'p str>) -> BTreeSet<String> {
     const ROUTES: [&str; 8] = ["page", "route", "layout", "template", "default", "loading", "error", "not-found"];
     let mut found = BTreeSet::new();
     for path in paths {
         let name = path.rsplit('/').next().unwrap_or(path);
-        if name.split_once('.').is_some_and(|(stem, _)| ROUTES.contains(&stem)) {
+        let is_route = |(stem, end)| ROUTES.contains(&stem) && ["ts", "tsx", "js", "jsx"].contains(&end);
+        if path.starts_with("app/") && name.split_once('.').is_some_and(is_route) {
             found.extend(folders_named_tests(path).map(str::to_owned));
         }
     }
@@ -350,7 +352,12 @@ fn is_test_file(lang: Lang, path: &str, routes: &BTreeSet<String>) -> bool {
         // Vitest 의 setupFiles 는 보고서에도 나오지 않는다.
         Lang::TypeScript => {
             let beside = in_dir(&["__tests__", "__mocks__"]) || folders_named_tests(path).any(|folder| !routes.contains(folder));
-            name.contains(".test.") || name.contains(".spec.") || beside
+            // 테스트를 돌리기 전에 부르는 파일. 도구가 흔히 쓰는 이름이다.
+            const SETUPS: [&str; 6] = ["setupTests", "setup-tests", "test-setup", "testSetup", "vitest.setup", "jest.setup"];
+            let prepares = SETUPS
+                .iter()
+                .any(|setup| name.strip_prefix(setup).is_some_and(|end| end.starts_with('.')));
+            name.contains(".test.") || name.contains(".spec.") || beside || prepares
         }
         Lang::Python => name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" || in_dir(&["tests"]),
         // `[lib] path` 로 src/ 없이 두는 crate 도 있다. src/ 밖에서는 cargo 가 정한 자리만 코드가 아니다.
@@ -490,8 +497,18 @@ mod tests {
             ("app/tests/page.tsx", false),
             ("app/tests/list.tsx", false),
             ("app/tests/list.test.tsx", true),
+            ("app/orders/tests/fixtures.ts", true),
+            ("ordering/adapter/inbound/tests/fixtures.ts", true),
+            ("app/setupTests.ts", true),
+            ("app/vitest.setup.ts", true),
+            ("app/setupTestsPage.ts", false),
         ] {
-            let routes = tests_that_are_routes(["app/tests/page.tsx", "ordering/tests/setup.ts"].into_iter());
+            let routes = [
+                "app/tests/page.tsx",
+                "app/orders/tests/page.test.ts",
+                "ordering/adapter/inbound/tests/page.ts",
+            ];
+            let routes = tests_that_are_routes(routes.into_iter());
             assert_eq!(test, is_test_file(Lang::TypeScript, path, &routes), "{path}");
         }
     }

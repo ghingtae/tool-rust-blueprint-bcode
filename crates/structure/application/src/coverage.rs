@@ -5,7 +5,9 @@ use std::ops::RangeInclusive;
 
 use core_platform::{DiskFile, FsError, LinkEnd, Presence, RawPath, nfc, nfd, read_text};
 use core_types::{Lang, Segments};
-use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file, tests_that_are_routes};
+use structure_domain::{
+    ConfigError, CoverageRule, Framework, Group, Hits, MeasuredFile, RootLang, classify, counts, locate_file, tests_that_are_routes,
+};
 
 use crate::check::{find_config, list_sources};
 use crate::port::{ConfigPort, CoveragePort, ModuleFile, Reported, ReportedAt};
@@ -84,14 +86,15 @@ pub fn measure(
     let mut sources = sources(&workspace, rule)?;
     leave_out_test_modules(port, &mut sources)?;
     let counted = || sources.iter().filter(|source| source.counted);
-    if counted().next().is_none() {
-        return Ok(Coverage { files: Vec::new() });
-    }
     let mut measured = BTreeMap::new();
     for raw in &request.reports {
         let file = raw.file_ends()?.here;
         let unreadable = |why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", file.as_path().display()));
+        // 잴 코드가 아직 없어도, 적어 준 보고서가 없거나 끊겼으면 알린다.
         let reported = port.report(&text_of(&file)?).map_err(unreadable)?;
+        if counted().next().is_none() {
+            continue;
+        }
         add(&mut measured, port, &workspace, &sources, reported)?;
     }
     let mut files = Vec::new();
@@ -119,7 +122,7 @@ pub fn measure(
             None => {}
         }
     }
-    match (files.is_empty(), unmeasured.is_empty()) {
+    match (request.reports.is_empty(), unmeasured.is_empty()) {
         (_, true) => Ok(Coverage { files }),
         (false, false) => Err(CoverageError::Unmeasured(unmeasured)),
         (true, false) => Err(CoverageError::NoReport),
@@ -145,7 +148,8 @@ fn called(
     left_out: &BTreeSet<usize>,
     by_tests: bool,
 ) -> Result<BTreeSet<usize>, CoverageError> {
-    let places: BTreeMap<&str, usize> = sources.iter().enumerate().map(|(at, source)| (source.path.as_str(), at)).collect();
+    // macOS 는 한글을 풀어 적기도 하고 모아 적기도 한다.
+    let places: BTreeMap<String, usize> = sources.iter().enumerate().map(|(at, source)| (nfc(&source.path), at)).collect();
     // 읽을 파일, 그 파일이 부르는 모듈을 찾을 폴더(없으면 파일의 이름대로), 테스트에서 불렀는가.
     let starts = (0..sources.len()).filter(|at| !left_out.contains(at));
     let mut waiting: Vec<(usize, Option<String>, bool)> = starts.map(|at| (at, None, false)).collect();
@@ -169,7 +173,7 @@ fn called(
         let modules = port.modules(source.lang, &text_of(&source.file)?, within_tests).unwrap_or_default();
         for module in modules.into_iter().filter(|module| by_tests || !module.only_in_tests) {
             for (file, folder) in files_of(module.file, folder, &inside) {
-                let Some(there) = places.get(file.as_str()) else {
+                let Some(there) = places.get(&nfc(&file)) else {
                     continue;
                 };
                 if module.only_in_tests == by_tests {
@@ -237,7 +241,14 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             return Err(e.into());
         }
         let shown: Vec<String> = files.iter().filter_map(|file| Some(root.segments_of(file)?.joined())).collect();
-        let routes = tests_that_are_routes(shown.iter().map(String::as_str));
+        let is_next = matches!(
+            decl.lang,
+            RootLang::TypeScript {
+                framework: Some(Framework::Next),
+                ..
+            }
+        );
+        let routes = tests_that_are_routes(shown.iter().map(String::as_str).filter(|_| is_next));
         for file in files {
             let Some(segments) = root.segments_of(&file) else { continue };
             let Some(kind) = segments.as_slice().last().and_then(|name| classify(&decl.lang, name)) else {

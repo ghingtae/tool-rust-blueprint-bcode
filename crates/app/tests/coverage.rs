@@ -509,6 +509,41 @@ fn many_files_left_out_of_the_report_are_counted_for_the_reader() -> Check {
     Ok(())
 }
 
+/// `tests/page.tsx` 가 화면인 것은 Next.js 의 `app/` 안에서뿐이다.
+#[test]
+fn a_tests_folder_is_a_screen_only_in_next() -> Check {
+    for (framework, share) in [("framework = \"next\"\n", "50.0%"), ("", "100.0%")] {
+        let service = Service::new(&[("src", "typescript")])?;
+        service.write(
+            "archcheck.toml",
+            &format!("contexts = [\"ordering\"]\n[[root]]\npath = \"src\"\nlang = \"typescript\"\n{framework}"),
+        )?;
+        service.write(".githooks/coverage.toml", "minimum = 1\n")?;
+        let (rule, screen) = ("src/ordering/domain/rule.ts", "src/app/tests/page.tsx");
+        service.write(rule, "export const a = 1\n")?;
+        service.write(screen, "export const a = 1\n")?;
+        service.write("r.info", &lcov(&[(rule, 1, 0), (screen, 0, 1)]))?;
+        let (_, _, shown) = service.run(&["check", "r.info"])?;
+        assert!(shown.contains(&format!("전체 {share}")), "{framework} {shown}");
+    }
+    Ok(())
+}
+
+/// macOS 에서 만든 폴더의 이름은 자모로 풀려 있기도 하다.
+#[test]
+fn a_test_module_in_a_folder_the_disk_writes_apart_is_a_test() -> Check {
+    let folder = "\u{1109}\u{1165}\u{1107}\u{1165}/crates"; // 자모로 푼 "서버"
+    let service = Service::new(&[(folder, "rust")])?;
+    service.write(".githooks/coverage.toml", "minimum = 1\n")?;
+    let file = |name: &str| format!("{folder}/ordering/domain/src/{name}");
+    service.write(&file("lib.rs"), "#[cfg(test)]\nmod fixture;\npub fn a() {}\n")?;
+    service.write(&file("fixture.rs"), "pub fn b() {}\n")?;
+    service.write("r.info", &lcov(&[(&file("lib.rs"), 3, 1), (&file("fixture.rs"), 8, 0)]))?;
+    let (_, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(shown.contains("전체 50.0%"), "{shown}");
+    Ok(())
+}
+
 #[test]
 fn a_run_that_cannot_judge_never_passes() -> Check {
     let service = Service::new(&[("src", "python")])?;
@@ -516,13 +551,25 @@ fn a_run_that_cannot_judge_never_passes() -> Check {
     service.write(".githooks/coverage.toml", "minimum = 80\n")?;
     let (code, _, shown) = service.run(&["check"])?;
     assert!(code == Some(0) && shown.contains("아직 잴 코드가 없다"), "{shown}");
+    // 잴 코드가 없어도 적어 준 보고서는 읽는다. 빈 프로젝트의 보고서는 막지 않는다.
+    assert_eq!(Some(1), service.run(&["check", "없는파일.info"])?.0);
+    for (text, passes) in [
+        ("SF:src/a.py\nDA:1", false),
+        ("<report name=\"x\"/>", true),
+        (r#"{"data":[{"files":[]}]}"#, true),
+        ("SF:/other/a.py\nDA:1,1\nend_of_record\n", true),
+    ] {
+        service.write("r.info", text)?;
+        let (code, _, shown) = service.run(&["check", "r.info"])?;
+        assert_eq!(passes, code == Some(0), "{text} {shown}");
+    }
     service.write("src/ordering/domain/a.py", "a = 1\n")?;
     let (code, _, shown) = service.run(&["check"])?;
     assert!(code == Some(1) && shown.contains("BCODE_COVERAGE"), "{shown}");
     service.write("empty.info", "SF:src/ordering/domain/a.py\nend_of_record\n")?;
     let (code, _, shown) = service.run(&["check", "empty.info"])?;
     assert!(
-        code == Some(1) && shown.contains("만들지 않았다"),
+        code == Some(1) && shown.contains("  src/ordering/domain/a.py"),
         "줄이 하나도 없는 보고서: {shown}"
     );
     service.write("src/ordering/domain/b.py", "a = 1\n")?;

@@ -211,6 +211,29 @@ class CoverageHook(unittest.TestCase):
             self.assertNotEqual(0, r.returncode)
             self.assertIn("git add -f archcheck.toml", r.stderr)
 
+    def test_a_rule_staged_while_pushing_is_not_the_one_that_is_pushed(self):
+        self.install(test='cp report.info "$BCODE_COVERAGE/"; [ -z "$LOWER" ] || { echo "minimum = 1" > .githooks/coverage.toml; git add .githooks/coverage.toml; }')
+        self.measured(rule=(9, 10))
+        self.assertEqual(0, self.commit().returncode)
+        r = self.push(LOWER="1")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("커밋에 들어 있지 않다", r.stderr)
+
+    def test_a_layout_kept_in_another_folder_is_read_where_the_link_is(self):
+        self.install()
+        self.write("config/arch.toml", (self.repo / "archcheck.toml").read_text())
+        (self.repo / "archcheck.toml").unlink()
+        (self.repo / "archcheck.toml").symlink_to("config/arch.toml")
+        self.write("config/src/.gitkeep", "")
+        self.write("config/.githooks/coverage.toml", "minimum = 1\n")
+        self.measured(rule=(1, 10))
+        r = self.commit()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("10.0% (기준 80.0%)", r.stderr)
+        self.measured(rule=(9, 10))
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+
     def test_a_new_repo_is_not_blocked_by_a_test_command_that_does_not_measure(self):
         told = self.install(test="true")
         self.assertFalse(self.rule.exists())

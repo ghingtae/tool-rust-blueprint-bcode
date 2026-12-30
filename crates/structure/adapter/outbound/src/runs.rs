@@ -75,7 +75,8 @@ pub(crate) fn runs_unseen(path: &str, text: &str) -> bool {
             ["class", "abstract", "function", "interface"].contains(&first) || (first == "async" && is_async)
         };
         // `extends Base<{ a: string }>()` 의 중괄호는 타입이다.
-        let header = without_type_arguments(&statement);
+        // `extends(load())` 처럼 붙여 쓰기도 한다.
+        let header = without_type_arguments(&statement).replace(" extends(", " extends (");
         let extended = header.split('{').next().and_then(|header| header.split_once(" extends "));
         exported.is_some_and(|value| !declares(value) && !does_nothing(&without_casts(value), path))
             || (statement.contains("class")
@@ -98,6 +99,8 @@ fn does_nothing(value: &str, path: &str) -> bool {
     let asks = value.char_indices().any(|(at, c)| {
         let before = value.get(..at).unwrap_or("");
         match c {
+            // 글자만 든 화면(`<>404</>`)도 부를 때 만들어진다.
+            '<' => path.ends_with('x') && starts_a_value(before),
             '`' => true,
             '(' => before.trim_end().ends_with(|c| is_name(c) || ")]}>.".contains(c)),
             '[' => before.ends_with(|c| is_name(c) || ")]\"".contains(c)),
@@ -911,6 +914,10 @@ mod tests {
             "export default (\n  <>\n    a\n  </>\n)\n",
             "export default <button>\n  Submit\n</button>\n",
             "export default { a: <Icon /> }\n",
+            "export default <>404</>\n",
+            "export default <>{'Loading'}</>\n",
+            "export default { a: <></> }\n",
+            "export class A extends(Object.getPrototypeOf(B)) {}\n",
             "export default window[\"location\"]\n",
             "export default (window as any).location\n",
             "export default (a as B) || load()\n",

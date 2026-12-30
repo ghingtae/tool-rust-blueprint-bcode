@@ -467,7 +467,9 @@ tests() {
     # Vitest 는 잴 코드가 없는 프로젝트에 빈 파일을 만든다. 코드가 있는데 비었으면 보고서에 없는 파일로 드러난다.
     [ ! -f "$report" ] || [ ! -s "$report" ] || set -- "$@" "$report"
   done
-  "$plugin/bin/bcode" coverage check --config archcheck.toml "$@" </dev/null >&2
+  # 설정이 링크면 --config 는 링크가 가리키는 폴더에서 소스를 찾는다. 스스로 찾게 하면 구조 검사와 같은 이 폴더를 읽는다.
+  [ -L archcheck.toml ] || set -- --config archcheck.toml "$@"
+  "$plugin/bin/bcode" coverage check "$@" </dev/null >&2
   code=$?
   # 0.5.0 까지의 bcode 는 이 명령을 모른다.
   [ "$code" != 2 ] || echo "bcode: 설치된 bcode 가 옛 버전이다. claude plugin update bcode@blueprint 로 올린다." >&2
