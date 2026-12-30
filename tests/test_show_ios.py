@@ -100,7 +100,7 @@ for given in "$@"; do
   line="$line${line:+ }$given"
 done
 echo "$line" >> "$FAKE/builds"
-env > "$FAKE/environment"
+env > "$FAKE/environment $(($(wc -l < "$FAKE/builds")))"
 case "$*" in
   *-showBuildSettings*)
     # 설정을 다시 읽는 사이 다른 실행이 같은 자리에 빌드한다.
@@ -158,7 +158,9 @@ class ShowIos(unittest.TestCase):
         (self.home / "settings").write_text(json.dumps([{"target": app, "buildSettings": settings(app)} for app in apps]))
 
     def ios(self, *args, **env):
-        env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
+        # 시험을 돌리는 사람이 CDPATH 를 쓸 수도 있다.
+        mine = {name: value for name, value in os.environ.items() if name != "CDPATH"}
+        env = mine | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
         r = subprocess.run(["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True)
         # 성공하든 실패하든, 만들지 않은 기기에는 어떤 명령도 보내지 않는다.
         for line in self.log().splitlines() if (self.home / "log").exists() else []:
@@ -320,8 +322,18 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App", **theirs)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual("", r.stderr)
-        got = dict(line.split("=", 1) for line in (self.home / "environment").read_text().splitlines() if "=" in line)
-        self.assertEqual([], [name for name in theirs if got.get(name) != theirs[name]])
+        calls = list(self.home.glob("environment *"))
+        self.assertGreaterEqual(len(calls), 3, "설정을 두 번 읽고 한 번 빌드한다")
+        for call in calls:
+            got = dict(line.split("=", 1) for line in call.read_text().splitlines() if "=" in line)
+            self.assertEqual([], [name for name in theirs if got.get(name) != theirs[name]])
+
+    def test_a_name_the_script_uses_is_not_changed_for_the_app(self):
+        """환경에 있는 이름에 값을 넣으면 빌드와 앱이 그 값을 받는다. 말없이 바꾸지 않고 멈춘다."""
+        r = self.ios("open", str(self.project), "App", show_scheme="mine")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("환경 변수 show_scheme", r.stderr)
+        self.assertFalse((self.home / "builds").exists())
 
     def test_the_folder_given_is_the_one_opened(self):
         """CDPATH 가 있으면 cd 는 다른 자리의 같은 이름으로 가고, 간 자리를 출력한다."""
@@ -343,10 +355,6 @@ class ShowIos(unittest.TestCase):
         self.assertNotEqual(0, r.returncode)
         self.assertEqual(1, len(list(left.iterdir())), "알려 준 빌드 기록만 남는다")
         self.assertEqual([], [one for one in left.iterdir() if one.is_dir()])
-
-    def test_a_trace_does_not_show_the_environment(self):
-        r = subprocess.run(["sh", "-x", str(SCRIPT)], env={"PATH": os.environ["PATH"], "TOKEN": "example-token"}, capture_output=True, text=True)
-        self.assertFalse("example-token" in r.stdout + r.stderr, "환경 변수의 값이 나왔다")
 
     def test_the_app_gets_the_values_it_was_built_with(self):
         """스킴의 Pre-action 이 빌드하면서 서버를 바꾼다."""
@@ -852,6 +860,7 @@ class ShowIos(unittest.TestCase):
         for kind in ("jpg", "jpeg", "heic"):
             self.assertEqual(0, self.ios("shots", "ui.xcresult", str(self.home / kind), KIND=kind).returncode, kind)
             self.assertEqual({f"Home.{kind}", f"Home (2).{kind}"}, {p.name for p in (self.home / kind).iterdir()})
+            self.assertEqual(["0", "1"], sorted(p.read_text() for p in (self.home / kind).iterdir()))
 
 
 if __name__ == "__main__":

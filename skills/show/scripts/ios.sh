@@ -8,7 +8,7 @@
 #   ios.sh close <기기 id>                           open 이 만든 기기를 끄고 지운다
 #
 # 빌드 설정과 스킴의 $(이름) 은 부른 셸의 환경 변수를 읽는다. 환경에 있는 이름에 값을 넣으면 xcodebuild 에도 그 값이 가므로,
-# 여기서 쓰는 변수는 모두 show_ 로 시작하고 환경은 그대로 둔다.
+# 여기서 쓰는 변수는 모두 show_ 로 시작하고 환경은 그대로 둔다. 부른 쪽도 그런 이름을 쓰면 시작하지 않는다.
 set -eu
 
 # 기기의 이름은 "bcode show <프로세스>-<시각>" 이다. 사용자가 비슷하게 지은 이름과 겹치지 않게 끝까지 견준다.
@@ -360,6 +360,7 @@ read_settings() {
 
 open_app() {
   [ $# -ge 2 ] || die "프로젝트 폴더와 스킴을 적는다"
+  [ -z "$show_theirs" ] || die "환경 변수 $show_theirs 를 이 스크립트도 쓴다. 빌드와 앱이 다른 값을 받지 않게, 이름을 바꾸거나 unset 하고 다시 한다"
   CDPATH= cd "$1"
   show_scheme="$2" show_wanted=""
   shift 2
@@ -519,6 +520,7 @@ close_device() {
   remove "$1"
 }
 
+show_theirs="$(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^show_/) { print name; exit } }')"
 show_action="${1:-}"
 [ $# -gt 0 ] && shift
 case "$show_action" in

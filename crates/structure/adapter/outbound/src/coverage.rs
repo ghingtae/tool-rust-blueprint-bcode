@@ -73,12 +73,18 @@ impl<'a> Record<'a> {
                     self.unread = Some(line);
                     return;
                 };
-                if let Some(at) = parts.next().and_then(|name| self.functions.get(name)) {
-                    *self.starts.entry(*at).or_default() |= times > 0;
+                // 어디서 시작하는지 모르는 함수를 넘기면 잴 것이 없는 파일로 보인다.
+                match parts.next().and_then(|name| self.functions.get(name)) {
+                    Some(at) => *self.starts.entry(*at).or_default() |= times > 0,
+                    None => self.unread = Some(line),
                 }
             }
             // 줄, 묶음, 가지, 횟수. 부르지 않은 함수의 가지는 횟수가 `-` 다.
-            "BRDA" => match (number(parts.next()), data.split(',').count() > 3, parts.next_back()) {
+            "BRDA" => match (
+                number(parts.next()),
+                data.split(',').filter(|part| !part.is_empty()).count() > 3,
+                parts.next_back(),
+            ) {
                 (Some(at), true, Some("-")) => {
                     self.starts.entry(at).or_default();
                 }
@@ -293,6 +299,7 @@ mod tests {
             ("FN:1,f\nFNDA:0,f\nLF:0\nBRDA:3,0,0,0\nBRDA:3,0,1,-\n", 0, 2),
             ("FN:1,f\nFN:2,g\nFNDA:2,f\nFNDA:0,g\nBRDA:3,0,0,0\nBRDA:3,0,1,4\n", 2, 3),
             ("FN:1,f\nFNDA:0,f\nBRDA:3,0,0,0\nDA:2,1\n", 1, 1),
+            ("FN:1,f\nFNDA:1,f\nBRDA:3,0,0,-\n", 1, 2),
             ("LF:0\nBRF:0\n", 0, 0),
         ] {
             let found = report(&format!("SF:a.ts\n{text}end_of_record\n")).unwrap();
@@ -305,6 +312,10 @@ mod tests {
             "FN:1\n",
             "FN:1,\n",
             "FN:1,f\nFNDA:a,f\n",
+            "FNDA:0,f\n",
+            "FN:1,f\nFNDA:1\n",
+            "BRDA:1,,,1\n",
+            "BRDA:1,0,,1\n",
             "BRDA:a,0,0,1\n",
             "BRDA:1,0,1\n",
             "BRDA:1,0,0,a\n",

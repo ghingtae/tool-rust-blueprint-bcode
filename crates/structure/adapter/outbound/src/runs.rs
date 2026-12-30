@@ -67,7 +67,7 @@ pub(crate) fn runs_unseen(path: &str, text: &str) -> bool {
     statements(&bare(Lang::TypeScript, text)).iter().any(|statement| {
         // 도구는 줄바꿈을 가리지 않는다.
         let statement = statement.split_whitespace().collect::<Vec<_>>().join(" ");
-        let exported = statement.trim().strip_prefix("export default").map(str::trim_start);
+        let exported = after_default(statement.trim()).map(str::trim_start);
         let declares = |what: &str| {
             // functions.one() 은 함수의 선언이 아니라 부르는 것이다.
             let first = what.split(|c| !is_name(c)).next().unwrap_or("");
@@ -249,10 +249,15 @@ fn has_function_value(code: &str) -> bool {
         let after = code.get(at + word.len()..).unwrap_or("");
         !after.starts_with(is_name) && !after.trim_start().starts_with(['(', '<'])
     });
-    // `let a: (String) -> Int = \String.count`. 타입이 함수면 키 경로가 클로저가 된다.
+    // `let a: (String) -> Int = \String.count`. 타입이 함수면 키 경로가 클로저가 된다. `KeyPath<A, () -> B>` 면 그대로 키 경로다.
+    let is_function = |kind: &str| kind.contains("->") && !kind.contains("KeyPath<");
     let converted = code.match_indices('\\').any(|(at, _)| {
-        let declared = code.get(..at).unwrap_or("").trim_end().strip_suffix('=');
-        declared.is_some_and(|before| before.rsplit(['\n', ';', '{']).next().is_some_and(|before| before.contains("->")))
+        let (before, after) = code.split_at(at);
+        let opened = |c: char| c.is_whitespace() || c == '(' || c == '[';
+        let declared = before.trim_end_matches(opened).strip_suffix('=');
+        let cast = after.split(['\n', ';', ',', '}']).next().and_then(|after| after.split_once(" as "));
+        declared.is_some_and(|before| before.rsplit(['\n', ';', '{']).next().is_some_and(is_function))
+            || cast.is_some_and(|(_, kind)| is_function(kind))
     });
     made || converted
         || code.match_indices('(').any(|(at, _)| {
@@ -279,8 +284,11 @@ fn has_function_value(code: &str) -> bool {
                     // `by: >` 의 이름을 뗀다.
                     let (label, part) = part.split_once(':').map_or(("", part), |(label, value)| (label.trim(), value));
                     let part = part.trim().trim_start_matches('(');
-                    // 함수를 받는 이름이면 어느 함수든 키 경로가 클로저가 된다(`Dictionary(grouping: a, by: \.count)`).
-                    let by_name = ["where", "by", "while", "whereSeparator"].contains(&label);
+                    // 함수를 받는 이름이면 어느 함수든 키 경로가 클로저가 된다.
+                    // `sorted(by: \.count)` 는 표준에 없다. 키 경로를 받게 만든 것이라 그대로 키 경로다. `Dictionary(grouping: a, by: \.count)` 는 함수를 받는다.
+                    let tests = ["where", "while", "whereSeparator"].contains(&label);
+                    let by_name = tests || label == "by";
+                    let converts = tests || (label == "by" && name == "Dictionary");
                     // `contains(Flags.debug)` 와 `reduce(Money.zero, add)` 의 앞의 것은 함수가 아니라 값이다.
                     let takes = takes
                         && match name {
@@ -292,7 +300,7 @@ fn has_function_value(code: &str) -> bool {
                         };
                     let operator = !part.is_empty() && part.chars().all(|c| "+-*/<>=!&|%^~".contains(c));
                     let member = part.contains('.') && part.starts_with(char::is_uppercase) && part.chars().all(|c| is_name(c) || c == '.');
-                    operator || (part.starts_with('\\') && (takes || by_name)) || (takes && member)
+                    operator || (part.starts_with('\\') && (converts || (takes && !by_name))) || (takes && member)
                 })
         })
 }
@@ -522,6 +530,11 @@ fn after_string(lang: Lang, text: &str) -> Option<&str> {
     None
 }
 
+/// `export default` 의 다음.
+fn after_default(statement: &str) -> Option<&str> {
+    statement.strip_prefix("export")?.trim_start().strip_prefix("default")
+}
+
 /// 괄호 밖의 `;` 와 줄바꿈으로 나눈 문장. 다음 줄로 이어지는 타입(`| "a"`)은 한 문장이다.
 fn statements(code: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
@@ -532,7 +545,7 @@ fn statements(code: &str) -> Vec<String> {
         let calls_it = line.starts_with(['(', '[', '`'])
             && found
                 .last()
-                .and_then(|last| last.trim().strip_prefix("export default"))
+                .and_then(|last| after_default(last.trim()))
                 .filter(|what| what.starts_with(char::is_whitespace))
                 .map(str::trim_start)
                 .is_some_and(|what| {
@@ -809,12 +822,15 @@ fn gives_one_value(rest: &str) -> bool {
     let inside = body.strip_prefix('(').and_then(|inside| inside.strip_suffix(')'));
     let value = inside.unwrap_or(body).trim();
     let number = value.strip_prefix('-').unwrap_or(value);
-    // `1e-6` 은 수 하나이고 `0xe-1` 은 뺄셈이다. `0..10` 은 범위다.
-    let number = if number.starts_with("0x") {
-        number.to_owned()
-    } else {
-        number.to_lowercase().replacen("e-", "e", 1).replacen("e+", "e", 1)
-    };
+    // `1e-6` 은 수 하나이고 `0xe-1` 과 `1usize-1` 은 뺄셈이다. `0..10` 은 범위다.
+    let power = number.split_once(['e', 'E']).and_then(|(before, after)| {
+        let plain = before.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_');
+        after
+            .strip_prefix(['-', '+'])
+            .filter(|_| plain)
+            .map(|after| format!("{before}e{after}"))
+    });
+    let number = power.unwrap_or_else(|| number.to_owned());
     let is_number = number.starts_with(|c: char| c.is_ascii_digit())
         && number.chars().all(|c| is_name(c) || c == '.')
         && number.matches('.').count() < 2;
@@ -884,6 +900,10 @@ mod tests {
             (Lang::Rust, "pub static L: fn() = || ();\n"),
             (Lang::Rust, "pub static L: fn() -> f64 = || 1.5;\n"),
             (Lang::Rust, "pub static L: fn() -> f64 = || 1e-6;\n"),
+            (Lang::Rust, "pub static L: fn() -> f64 = || 1.5E+3f64;\n"),
+            (Lang::Swift, "enum T { static let a: KeyPath<A, (String) -> Int> = \\.compute }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].sorted(by: \\.count) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].grouped(by: \\String.count) }\n"),
             (Lang::Rust, "pub static L: fn() -> f64 = || -2.5E+6;\n"),
             (Lang::Swift, "protocol P { func assert(_ b: Bool) }\n"),
             (Lang::Swift, "enum T { static let a = \\String.count }\n"),
@@ -998,6 +1018,11 @@ mod tests {
             ),
             (Lang::Swift, "enum T { static let a = [\"a\"].prefix(while: (\\.isEmpty)) }\n"),
             (Lang::Swift, "enum T { static let a: (String) -> Int = \\String.count }\n"),
+            (Lang::Swift, "enum T { static let a: (String) -> Int = (\\.count) }\n"),
+            (Lang::Swift, "enum T { static let a: [(String) -> Int] = [\\.count] }\n"),
+            (Lang::Swift, "enum T { static let a = \\String.count as (String) -> Int }\n"),
+            (Lang::Rust, "pub static L: fn() -> usize = || 1usize+1;\n"),
+            (Lang::Rust, "pub static L: fn() -> isize = || 1isize-1;\n"),
             (Lang::Rust, "pub static L: fn() -> (u8, u8) = || (1, 2);\n"),
             (Lang::Rust, "pub static L: fn() -> Option<u8> = || Some(1);\n"),
             (Lang::Rust, "pub static L: fn() -> &'static u8 = || &1;\n"),
@@ -1144,6 +1169,8 @@ mod tests {
             "export default\ncss\n`padding: 12px;`\n",
             "export default\tcss\n`padding: 12px;`\n",
             "export default css `padding: 12px;`\n",
+            "export  default css\n`padding: 12px;`\n",
+            "export  default load()\n",
             "export default styled.div\n`padding: 12px;`\n",
             "export default { url: window.location.origin + '/api' }\n",
             "export default process?.env\n",

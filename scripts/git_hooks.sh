@@ -190,21 +190,16 @@ without_coverage() {
 }
 
 # commands.sh($1)의 테스트 명령이 보고서를 만드는가. 설명이나 다른 명령에 적힌 이름은 세지 않는다.
+# 함수가 어디서 끝나는지는 셸이 안다. 선언부터 한 줄씩 늘려, 다 된 글이라고 하는 곳까지다.
 makes_report() {
-  sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' "$1" |
-    awk '
-      # 들여 쓴 선언도 있다. 여는 줄과 같은 칸의 } 에서 끝난다.
-      # 몸통은 { } 나 ( ) 로 묶는다. 한 줄에 닫으면 그 줄이 끝이다.
-      !on && /^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)/ {
-        on = 1; match($0, /^[[:space:]]*/); indent = substr($0, 1, RLENGTH)
-        body = $0; sub(/^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)[[:space:]]*/, "", body)
-        close_at = indent (substr(body, 1, 1) == "(" ? ")" : "}")
-        print
-        if (body ~ /^.+[})][;[:space:]]*$/) exit
-        next
-      }
-      on { print }
-      on && index($0, close_at) == 1 { exit }' | grep -q BCODE_COVERAGE
+  first="$(grep -nE '^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)' "$1" | head -n 1 | cut -d: -f1)"
+  [ -n "$first" ] || return 1
+  end="$first" lines="$(grep -c '' "$1")"
+  until sed -n "$first,${end}p" "$1" | sh -n 2>/dev/null; do
+    [ "$end" -lt "$lines" ] || return 1
+    end=$((end + 1))
+  done
+  sed -n "$first,${end}p" "$1" | sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' | grep -q BCODE_COVERAGE
 }
 
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.
