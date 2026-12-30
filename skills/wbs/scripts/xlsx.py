@@ -23,6 +23,8 @@ MOST_DAYS = 92
 # 늦게 끝난 것도 보이게 마지막 예정일 뒤에 더 두는 칸.
 MORE_DAYS, MORE_WEEKS = 14, 4
 NAVY, GRAY, OFF = "1F3A5F", "8A8A8A", "E3E3E3"
+# 만드는 동안 자정이 지나도 한 날짜로 센다.
+TODAY = datetime.date.today()
 # 엑셀이 받는 줄의 높이.
 TALLEST = 409
 BARS = [
@@ -58,7 +60,8 @@ def read_tasks(path):
             item = re.match(r"(?:[-*+]|[0-9]+[.)])\s+", line.strip())
             if item:
                 inside = indent + len(item[0])
-            elif apart and not indent:
+            elif not indent and (apart or re.match(r"#{1,6}\s|`{3}|~{3}|>", line)):
+                # 제목이나 펜스는 빈 줄 없이도 목록을 끝낸다.
                 inside = 0
         # <!-- 주석 --> 은 보이지 않는 글이다. 여러 줄이면 --> 까지다.
         if hidden:
@@ -74,7 +77,7 @@ def read_tasks(path):
             if under and apart and indent < 4 and re.match(r"[^\s#>|`~*+-]", line.strip()) and not re.match(r"[0-9]+[.)]\s", line.strip()):
                 line = ("# " if "=" in under[1] else "## ") + line.strip()
             elif re.fullmatch(r" {0,3}(-+|=+|([-*_]\s*){3,})\s*", line):
-                last, apart = None, True
+                last, apart, inside = None, True, inside if indent else 0
                 continue
             line = re.sub(r"^( {0,3}##?\s.*?)\s+#+\s*$", r"\1", line)
         text = line.strip()
@@ -84,9 +87,10 @@ def read_tasks(path):
             fence = "" if text.startswith(fence) and not text.strip(fence[0]) else fence
         elif fenced:
             fence, last = fenced[0], last if line[:1].isspace() else None
-        elif heading and heading[1] == "#":
+        elif heading and heading[1] == "#" and section is None:
             plan["title"] = plan["title"] or plain(heading[2])
         elif heading:
+            # 묶음 뒤에 나온 # 제목도 앞의 묶음(범위 밖)을 끝낸다.
             section, last = {"name": plain(heading[2]), "tasks": []}, None
             plan["groups"].append(section)
         elif section and re.fullmatch(r"([0-9]+[.)] *)?범위 밖 *([(:].*)?", section["name"]) and text:
@@ -150,7 +154,7 @@ def plain(text):
 def split_task(task):
     """'쿠폰 계산. 끝: 테스트가 통과한다. 선행 T1' 을 나눈다."""
     text, found = plain(task.pop("text")), []
-    before = r"(?:\(\s*|(?<!\S))선행((?:(?!끝: )[^.()])*[TX][0-9]+(?:(?!끝: )[^.()])*)\)?\.?"
+    before = r"(?:\(\s*|(?<![가-힣A-Za-z0-9_]))선행((?:(?!끝: )[^.()])*[TX][0-9]+(?:(?!끝: )[^.()])*)\)?\.?"
     for named in re.finditer(before, text):
         found += re.findall(r"[TX][0-9]+", named[1])
         # 일부만 읽으면 먼저 끝나야 할 것이 표에서 사라진다.
@@ -158,7 +162,7 @@ def split_task(task):
         if more or re.sub(r"[TX][0-9]+|작업|그리고|및|[와과:,·/&\s]", "", named[1]):
             stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{named[1]}")
     text = re.sub(before, "", text).strip()
-    missed = re.search(r"(?:\(\s*|(?<!\S))선행(?:(?!끝: )[^.])*?[TX][0-9]+[^.]*", text)
+    missed = re.search(r"(?:\(\s*|(?<![가-힣A-Za-z0-9_]))선행(?:(?!끝: )[^.])*?[TX][0-9]+[^.]*", text)
     if missed:
         stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: {missed[0]}")
     name, _, until = text.partition("끝: ")
@@ -206,12 +210,13 @@ def items(text):
 
 
 def requirements(text, named):
-    """'PAY-01, 로그인 정책' 을 나눈다. 빈칸은 이름의 것일 수 있어, 아는 이름이 들었을 때만 나눈다."""
+    """'PAY-01, 로그인 정책' 을 나눈다. 빈칸은 이름의 것일 수 있어, 모두 번호일 때만 나눈다."""
     if text in named:
         return [text]
     found = []
     for part in filter(None, (one.strip() for one in text.split(","))):
-        found += part.split() if part not in named and named & set(part.split()) else [part]
+        numbered = all(re.fullmatch(r"[A-Za-z][\w.]*-?[0-9]+", one) for one in part.split())
+        found += part.split() if part not in named and numbered else [part]
     return found
 
 
@@ -327,7 +332,7 @@ def add_schedule(task, more, plan):
         if plan["off"](when):
             stop(f"{name} 의 {when}({WEEKDAYS[when.weekday()]})은 쉬는 날이다. 일하는 날이면 off 를 고친다")
     task["finished"] = day(more["done"], name) if "done" in more else None
-    if task["finished"] and task["finished"] > datetime.date.today():
+    if task["finished"] and task["finished"] > TODAY:
         stop(f"{name} 의 완료일이 오늘보다 뒤다")
     worked = sum(not plan["off"](when) for when in days_between(task["start"], task["end"])) if start else 1
     task["days"], task["effort"] = more.get("days", worked), "days" in more
@@ -650,7 +655,7 @@ def late_now(task):
         return ""
     if task["finished"]:
         return (task["finished"] - task["end"]).days
-    passed = (datetime.date.today() - task["end"]).days
+    passed = (TODAY - task["end"]).days
     return passed if passed > 0 else ""
 
 
@@ -684,7 +689,7 @@ def time_sheet(plan, look, styles, rows, at):
     all_dates = [task[key] for task in tasks for key in ("start", "end", "finished") if task[key]] + list(plan["milestones"])
     first, last, step = min(all_dates), max(all_dates), 1
     going = any(not task["done"] for task in tasks)
-    last = max(last, datetime.date.today()) if going else last
+    last = max(last, TODAY) if going else last
     if (last - first).days + 1 >= MOST_DAYS:
         first, step = first - datetime.timedelta(days=first.weekday()), 7
     if going:
@@ -692,7 +697,7 @@ def time_sheet(plan, look, styles, rows, at):
     steps = days_between(first, last)[::step]
     if len(steps) > 1000:
         stop(f"일정이 너무 길다: {first} ~ {last}. 날짜를 확인한다")
-    today, left, top = datetime.date.today(), 7, 15
+    today, left, top = TODAY, 7, 15
     sheet = Sheet("일정표", [9, 34, 9, 7, 8, 8, 8] + [4.2] * len(steps), frozen=(left, top - 1))
     sheet.titles = f"$A:${column(left)},'일정표'!${top - 3}:${top - 1}"
     sheet.put(1, 1, "일정표", look["title"])
@@ -807,7 +812,7 @@ def color_bars(sheet, styles, top, bottom, left, is_off, step):
 
 def progress_sheet(plan, look, rows, at, steps):
     steps, step = steps
-    sheet, today = Sheet("진척계산", [13] * 4, hidden=True), datetime.date.today()
+    sheet, today = Sheet("진척계산", [13] * 4, hidden=True), TODAY
     sheet.line(1, ["날짜", "표시", "계획 누적", "실제 누적"], look["head"])
     for row, when in enumerate(steps, 2):
         until = when + datetime.timedelta(days=step - 1)

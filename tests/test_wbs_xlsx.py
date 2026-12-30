@@ -180,6 +180,7 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual(["list", "decimal", "date"], lists)
         date = next(one for one in book.trees["WBS"].iter(MAIN + "dataValidation") if one.get("type") == "date")
         self.assertEqual(("between", "TODAY()"), (date.get("operator"), date.find(MAIN + "formula2").text), "앞으로 끝낼 날은 완료일이 아니다")
+        self.assertEqual("2000-01-01", (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(date.find(MAIN + "formula1").text))).isoformat())
 
     def test_bars_are_not_drawn_on_days_off(self):
         book = self.make(plan=schedule(off={"weekdays": [], "dates": [on(-4)]}))
@@ -289,10 +290,14 @@ class WbsXlsx(unittest.TestCase):
         lined = self.make(TASKS + "\n---\n\n새로 추가한 일\n---\n\n- [ ] T9 배포\n")
         self.assertIn("T9", lined.rows("WBS"))
         self.assertIn("새로 추가한 일", lined.sheets["WBS"].values())
+        self.out.unlink()
+        after = self.make(TASKS + "\n# 다음 단계\n\n- [ ] T9 배포\n")
+        self.assertIn("T9", after.rows("WBS"))
+        self.assertIn("다음 단계", after.sheets["WBS"].values())
         self.assertNotIn("---", " ".join(lined.sheets["안내"].values()))
 
     def test_an_example_written_as_indented_code_is_not_a_task(self):
-        for written in ("## 1. 규칙 (PR 1)\n\n    - [ ] T9 예시\n    - [ ] T8 예시\n", "## 1. 규칙 (PR 1)\n\n- [ ] T7 진짜\n\n      - [ ] T9 예시\n"):
+        for written in ("## 1. 규칙 (PR 1)\n\n    - [ ] T9 예시\n    - [ ] T8 예시\n", "## 1. 규칙 (PR 1)\n\n- [ ] T7 진짜\n\n      - [ ] T9 예시\n", "## 앞\n- [ ] T7 진짜\n## 1. 규칙 (PR 1)\n\n    - [ ] T9 예시\n"):
             with self.subTest(written):
                 self.out.unlink(missing_ok=True)
                 rows = self.make(TASKS.replace("## 1. 규칙 (PR 1)\n", written)).rows("WBS")
@@ -431,6 +436,36 @@ class WbsXlsx(unittest.TestCase):
         for written in ("선행 T1 다음에 X1", "선행 T1(결제), X1(심사)", "(선행 T1), X1", "선행 (T1, X1)", "선행 작업(T1)"):
             self.refused("T2 의 선행을 읽지 못했다", TASKS.replace("선행 T1, X1", written))
 
+    def test_a_wait_written_right_after_a_period_is_read(self):
+        row = self.make(TASKS.replace(". 선행 T1, X1", ".선행 T1, X1")).rows("WBS")["T2"]
+        self.assertEqual(("T1, X1", "진짜 서버에 불러 합계가 바뀐다"), (row["선행 작업"], row["끝났다고 볼 조건"]))
+
+    def test_a_book_made_over_midnight_has_one_day(self):
+        real = datetime.date
+        days = iter(range(1000))
+
+        class Moving(type):
+            def __instancecheck__(cls, one):
+                return isinstance(one, real)
+
+        class Clock(real, metaclass=Moving):
+            @classmethod
+            def today(cls):
+                return real.today() + datetime.timedelta(days=next(days))
+
+        (self.home / "tasks.md").write_text(TASKS, encoding="utf-8")
+        plan = schedule()
+        plan["tasks"]["T2"]["end"] = on(0)
+        (self.home / "schedule.json").write_text(json.dumps(plan), encoding="utf-8")
+        with mock.patch("datetime.date", Clock), mock.patch("sys.stdout"):
+            spec = importlib.util.spec_from_file_location("xlsx_midnight", SCRIPT)
+            made = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(made)
+            made.main([str(self.home / "tasks.md"), str(self.out), str(self.home / "schedule.json")])
+        book = Book(self.out)
+        self.assertEqual(str(serial(0)), book.sheets["일정표"]["B3"])
+        self.assertFalse(book.rows("WBS")["T2"].get("지연(일)"), "오늘까지인 작업은 늦지 않았다")
+
     def test_a_wait_without_a_date_does_not_hide_what_is_before_it(self):
         plan = schedule()
         plan["tasks"]["T2"]["start"] = on(-6)
@@ -471,6 +506,7 @@ class WbsXlsx(unittest.TestCase):
             ("로그인 정책, 결제 정책", ["로그인 정책", "결제 정책"], {"로그인 정책": "T1", "결제 정책": "T1"}),
             ("PAY-01 PAY-02", ["PAY-01"], {"PAY-01": "T1", "PAY-02": "T1"}),
             ("PAY-01", [], {"PAY-01": "T1"}),
+            ("로그인 정책", ["로그인"], {"로그인": "없음", "로그인 정책": "T1"}),
         ):
             with self.subTest(named):
                 self.out.unlink(missing_ok=True)
