@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,8 @@ if args[:2] == ["simctl", "list"]:
     if os.environ.get("BROKEN"):
         sys.exit(9)
 elif args[1] == "create":
+    if os.path.exists(home + "/installed"):
+        os.remove(home + "/installed")
     devices.append({"udid": "NEW", "name": args[2], "deviceTypeIdentifier": args[3]})
     json.dump(devices, open(home + "/devices", "w"))
     if os.environ.get("STOP"):
@@ -40,6 +43,9 @@ elif args[1] == "bootstatus" and os.environ.get("OTHER"):
     import plistlib
     plistlib.dump({"CFBundleIdentifier": "org.Other"}, open(home + "/build path/Main/Main.app/Info.plist", "wb"))
 elif args[1] == "launch":
+    # 설치하지 않은 앱은 켜지지 않는다.
+    if not os.path.exists(home + "/installed") or open(home + "/installed").read() != args[3]:
+        sys.exit("not installed")
     child = {k: v for k, v in os.environ.items() if k.startswith("SIMCTL_CHILD_")}
     json.dump([args[4:], child], open(home + "/launched", "w"))
 elif args[1:2] == ["io"]:
@@ -207,6 +213,11 @@ class ShowIos(unittest.TestCase):
                     (self.home / "opened").write_text("사용자가 띄운 것")
                     self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
                     self.assertEqual("사용자가 띄운 것", (self.home / "opened").read_text())
+                    # 떠 있는지 알 수 없을 때도 사용자의 창을 건드리지 않는다.
+                    (self.home / "devices").write_text(json.dumps([self.theirs]))
+                    (self.home / "bin/pgrep").write_text("#!/bin/sh\nexit 3\n")
+                    self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
+                    self.assertEqual("사용자가 띄운 것", (self.home / "opened").read_text())
                     (self.home / "devices").write_text(json.dumps([self.theirs]))
                 (self.home / "opened").unlink()
 
@@ -332,6 +343,38 @@ class ShowIos(unittest.TestCase):
         xcodebuild.write_text(XCODEBUILD.replace("""echo '{"project": {"schemes": ["Other"]}}'""", "echo broken"))
         self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
         self.assertEqual(["THEIRS"], self.devices())
+
+    def test_a_list_of_schemes_that_ends_in_failure_is_not_believed(self):
+        (self.project / "Other.xcodeproj").mkdir()
+        xcodebuild = self.home / "bin/xcodebuild"
+        xcodebuild.write_text(XCODEBUILD.replace("""echo '{"project": {"schemes": ["Other"]}}'""", """echo '{"project": {"schemes": ["Other"]}}'; exit 65"""))
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("목록을 읽지 못했다: Other.xcodeproj", r.stderr)
+
+    def test_an_iphone_is_told_by_its_kind(self):
+        """기기의 이름은 사용자가 바꿀 수 있다."""
+        phone = {"udid": "QA", "name": "QA", "deviceTypeIdentifier": "type.iPhone-17"}
+        pad = {"udid": "PAD", "name": "iPhone 테스트", "deviceTypeIdentifier": "type.iPad-Pro"}
+        (self.home / "devices").write_text(json.dumps([phone, pad]))
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn(" type.iPhone-17 ", next(line for line in self.log().splitlines() if line.startswith("simctl create")))
+
+    @unittest.skipUnless(shutil.which("plutil"), "plutil 은 macOS 에만 있다")
+    def test_a_korean_path_is_the_same_however_it_is_written(self):
+        """Xcode 는 한글 경로를 자모로 풀어서 내기도 한다."""
+        (self.project / "App.xcodeproj/project.pbxproj").write_text("{ objects = { AA = { isa = PBXNativeTarget; name = Main; }; }; }")
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintIdentifier="AA" BlueprintName="Main" ReferencedContainer="container:App.xcodeproj"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        )
+        made = json.loads((self.home / "settings").read_text())
+        for form in ("NFC", "NFD"):
+            made[0]["buildSettings"]["PROJECT_FILE_PATH"] = unicodedata.normalize(form, str(self.project / "App.xcodeproj"))
+            (self.home / "settings").write_text(json.dumps(made))
+            r = self.ios("open", str(self.project), "App")
+            self.assertIn("앱 org.Main", r.stdout, r.stderr)
+            (self.home / "devices").write_text(json.dumps([self.theirs]))
 
     def test_nothing_is_left_when_it_is_stopped_while_the_window_opens(self):
         (self.home / "no/Applications/Simulator.app").mkdir(parents=True)

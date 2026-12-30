@@ -27,7 +27,10 @@ window() {
       # Xcode 27 부터는 이 앱이 기기의 창을 띄운다. 그냥 열면 마지막에 본 다른 기기가 나온다.
       */DeviceHub.app) open -a "$app" "devices://device/open?id=$1" || return 1 ;;
       # 이미 떠 있으면 기기를 고르는 인자가 가지 않아 사용자가 보던 기기의 창이 남는다. 그것을 새 기기의 창이라고 하지 않는다.
-      *) ! pgrep -f "$app/" >/dev/null || return 1
+      # 1 만 떠 있지 않다는 뜻이다. 목록을 읽지 못한 것(3)은 모르는 것이다.
+      *) up=0
+        pgrep -f "$app/" >/dev/null || up=$?
+        [ "$up" -eq 1 ] || return 1
         open "$app" --args -CurrentDeviceUDID "$1" || return 1 ;;
     esac
     sleep 4
@@ -44,7 +47,7 @@ devices() {
   printf '%s' "$listed"
 }
 
-# 만들 기기의 종류와 iOS. 이미 있는 기기 가운데 가장 새 iOS 의 것을 고른다. 종류를 주지 않으면 아이폰이다.
+# 만들 기기의 종류와 iOS. 이미 있는 기기 가운데 가장 새 iOS 의 것을 고른다. 종류를 주지 않으면 아이폰이다. 이름은 사용자가 바꿀 수 있어 아이폰인지는 종류로 본다.
 kind_of_device() {
   known="$(devices available)" || exit 1
   printf '%s' "$known" | python3 -I -c '
@@ -52,7 +55,7 @@ import json, re, sys
 wanted = sys.argv[1]
 version = lambda runtime: [int(n) for n in re.findall(r"[0-9]+", runtime.rpartition("iOS")[2])]
 found = [(d, runtime) for runtime, all in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in all]
-found = [(d, r) for d, r in found if (d["name"] == wanted if wanted else d["name"].startswith("iPhone"))]
+found = [(d, r) for d, r in found if (d["name"] == wanted if wanted else d.get("deviceTypeIdentifier", "").rpartition(".")[2].startswith("iPhone"))]
 if found:
     newest = max(version(r) for _, r in found)
     device, runtime = [(d, r) for d, r in found if version(r) == newest][-1]
@@ -63,8 +66,10 @@ if found:
 # 스킴의 Run 에 적힌 실행 인자와 환경 변수는 $3 에 적는다. 빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다.
 app_of() {
   python3 -I -c '
-import getpass, json, os, pathlib, re, shlex, subprocess, sys
+import getpass, json, os, pathlib, re, shlex, subprocess, sys, unicodedata
 import xml.etree.ElementTree as xml
+# Xcode 는 한글 경로를 자모로 풀어서 내기도 한다. 같은 파일을 다른 것으로 보지 않는다.
+real = lambda path: unicodedata.normalize("NFC", os.path.realpath(path))
 scheme, project = sys.argv[1], pathlib.Path(sys.argv[2])
 apps = []
 for target in json.load(sys.stdin):
@@ -73,7 +78,7 @@ for target in json.load(sys.stdin):
     if target.get("error") or not b:
         sys.exit("show: 타깃 " + target["target"] + " 의 빌드 설정을 읽지 못했다: " + str(target.get("error")))
     if b.get("WRAPPER_EXTENSION") == "app":
-        apps.append(((target["target"], os.path.realpath(b.get("PROJECT_FILE_PATH", ""))), b))
+        apps.append(((target["target"], real(b.get("PROJECT_FILE_PATH", ""))), b))
 
 def projects(node, folder):
     """워크스페이스에 든 프로젝트. 폴더에만 있는 예제 프로젝트는 들지 않는다."""
@@ -89,7 +94,7 @@ def target_of(product, near):
     """타깃의 이름과 그것이 든 프로젝트. 프로젝트를 읽을 수 없으면 이름만 안다. Xcode 는 이름이 아니라 식별자로 타깃을 찾는다. 이름은 타깃을 고친 뒤 옛것이 남아 있기도 하다."""
     where = product.get("ReferencedContainer", "container:").partition(":")[2]
     file = near / where / "project.pbxproj"
-    inside = os.path.realpath(file.parent)
+    inside = real(file.parent)
     if not file.exists():
         return product.get("BlueprintName"), None
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
@@ -126,8 +131,8 @@ schemes, seen = [], set()
 while places and not schemes:
     # 가까운 것부터 본다. 스킴이 없을 때만 안에 넣은 프로젝트로 내려간다.
     schemes = [found for place in places for found in schemes_in(place)]
-    seen.update(map(os.path.realpath, places))
-    places = [inner for place in places for inner in nested(place) if os.path.realpath(inner) not in seen]
+    seen.update(map(real, places))
+    places = [inner for place in places for inner in nested(place) if real(inner) not in seen]
 # 이름이 같은 스킴(공유와 개인) 가운데 Xcode 가 어느 것을 고르는지 알 수 없다. 실행 설정이 다르면 다른 서버에 붙을 수 있어 멈춘다.
 if len({xml.canonicalize(xml.tostring(run, "unicode"), strip_text=True) for file, _ in schemes for run in file.findall("./LaunchAction")}) > 1:
     sys.exit("show: 이름이 " + scheme + " 인 스킴이 여럿이고 Run 의 설정이 서로 다르다. 하나의 이름을 바꾼다")
