@@ -101,6 +101,9 @@ pub fn measure(
         // TypeScript 의 도구(V8, Istanbul)는 부르지 않은 파일도 읽어, 줄도 함수도 분기도 없으면 이름만 적는다. 빈 클래스와 다시 내보내기가 그렇다.
         // 다른 언어에서 줄이 하나도 없는 파일은 재지 못한 것이다.
         if source.lang == Lang::TypeScript && hits.as_ref().is_some_and(|hits| hits.lines().total == 0) {
+            if port.runs_unseen(&text) {
+                unmeasured.push(source.path.clone());
+            }
             continue;
         }
         match hits.filter(|hits| hits.lines().total > 0) {
@@ -131,7 +134,7 @@ fn leave_out_test_modules(port: &dyn CoveragePort, sources: &mut [Source]) -> Re
         };
         let modules = port.test_modules(source.lang, &text_of(&source.file)?);
         tests.extend(modules.into_iter().map(|module| match module {
-            TestModule::Named(name) => format!("{inside}/{name}"),
+            TestModule::Named(name) => joined(&inside, &name),
             // `path` 는 적은 파일이 있는 폴더에서 센다.
             TestModule::At(path) => joined(folder, path.trim_end_matches(".rs")),
         }));

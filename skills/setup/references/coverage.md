@@ -16,16 +16,16 @@
    ```bash
    # Rust (cargo install cargo-llvm-cov). 문서 속 예제 테스트가 있으면 'cargo test --workspace --doc' 을 하나 더 준다
    in_project <루트> Cargo.toml 'cargo llvm-cov --workspace --lcov --output-path "$BCODE_COVERAGE/rust.info"'
-   # pytest. pyproject.toml 의 [tool.coverage.report] 에 include_namespace_packages = true 를 적는다. 테스트가 하나도 없으면 5, 잰 것이 없으면 1 로 끝난다
-   in_project <루트> pyproject.toml 'python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || [ $? -eq 5 ]' 'python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || [ $? -eq 1 ]'
+   # pytest. pyproject.toml 의 [tool.coverage.report] 에 include_namespace_packages = true 를 적는다. 테스트가 하나도 없으면 5, 잰 것이 없으면 1 로 끝난다. 5 는 .py 파일이 아직 없는 새 레포에서만 넘긴다
+   in_project <루트> pyproject.toml 'python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || { [ $? -eq 5 ] && [ -z "$(git ls-files "*.py")" ]; }' 'python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || [ $? -eq 1 ]'
    # Vitest (@vitest/coverage-v8)
    in_project <루트> package.json 'npx --no vitest run --passWithNoTests --coverage --coverage.include="src/**" --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"'
    # Jest
    in_project <루트> package.json 'npx --no jest --passWithNoTests --coverage --collectCoverageFrom="src/**/*.{ts,tsx,js,jsx}" --coverageReporters=lcovonly --coverageDirectory="$BCODE_COVERAGE/web"'
    # SwiftPM
    in_project <루트> Package.swift 'swift test --enable-code-coverage' 'cp "$(swift test --show-codecov-path)" "$BCODE_COVERAGE/swift.json"'
-   # Gradle. JaCoCo 플러그인에 xml.required = true 를 켠다. Groovy 면 build.gradle 이다
-   in_project <루트> build.gradle.kts './gradlew test jacocoTestReport' 'cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"'
+   # Gradle. JaCoCo 플러그인에 xml.required = true 를 켠다. 모듈이 여럿이어도 gradlew 가 있는 맨 위에서 돌린다
+   in_project <루트> gradlew './gradlew test jacocoTestReport' 'cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"'
    # Xcode. 프로젝트는 폴더라 in_project 로 찾지 못한다. 프로젝트를 만든 뒤에 켠다
    xcodebuild test -scheme <스킴> -destination '<시뮬레이터>' -enableCodeCoverage YES -resultBundlePath "$BCODE_COVERAGE/app.xcresult"
    xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"
@@ -58,7 +58,8 @@
 ## 알아 둘 것
 
 - 비율은 테스트가 지나간 줄이다. 결과를 확인했는지는 모른다. 그것은 리뷰가 본다.
-- TypeScript 는 도구가 줄도 함수도 분기도 없다고 적은 파일을 세지 않는다. V8 은 `export default load()` 처럼 이름 없이 바로 내보내는 식을 줄로 세지 않으므로, 값에 이름을 붙여 내보내야 잰다.
+- TypeScript 는 도구가 줄도 함수도 분기도 없다고 적은 파일을 세지 않는다. `export default load()` 와 `class A extends mixin() {}` 만 있는 파일은 실행되는데도 도구가 적지 않아 재지 못했다고 나온다. `const a = load()` 처럼 이름을 붙이면 잰다.
+- Rust 의 `thread_local!` 만 있는 파일은 테스트가 써도 cargo llvm-cov 가 적지 않는다. 세지 못하고 지나간다.
 - 테스트 파일과 타입만 있는 파일은 세지 않는다. 자리가 틀린 파일은 전체에만 센다.
 - 테스트를 여러 번 나눠 돌려 보고서가 여럿이면 줄마다 합친다. JSON 에는 줄 번호가 없어 서로 합치지 못하고 많이 덮은 것 하나를 쓴다. Xcode 와 SwiftPM 은 한 번에 돌린다.
 - Rust 는 소스 안의 `#[cfg(test)]` 와 `#[test]` 를 빼고 센다. 줄 번호가 없는 JSON 으로는 뺄 수 없어 재지 못한 것으로 본다. 위 명령대로 LCOV 로 낸다.

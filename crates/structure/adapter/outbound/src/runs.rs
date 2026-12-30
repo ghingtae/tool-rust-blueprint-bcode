@@ -31,6 +31,28 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
     }
 }
 
+/// TypeScript 의 도구가 줄도 함수도 분기도 적지 않는데 모듈을 부를 때 실행되는 것. `export default load()` 와 `class A extends mixin() {}` 다.
+pub(crate) fn runs_unseen(text: &str) -> bool {
+    let calls = |text: &str| {
+        let called = text.match_indices('(').any(|(at, _)| {
+            text.get(..at)
+                .is_some_and(|before| before.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ')'))
+        });
+        called || text.trim_start().starts_with("new ") || text.trim_start().starts_with("await ")
+    };
+    statements(&bare(Lang::TypeScript, text)).iter().any(|statement| {
+        let exported = statement.trim().strip_prefix("export default ");
+        let declares = |what: &str| {
+            ["class ", "class{", "abstract ", "function", "async ", "interface "]
+                .iter()
+                .any(|word| what.starts_with(word))
+        };
+        let extended = statement.split('{').next().and_then(|header| header.split_once(" extends "));
+        exported.is_some_and(|value| !declares(value) && calls(value))
+            || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
+    })
+}
+
 /// `package com.shop.ordering;` 의 이름. 적지 않았으면 빈 글이다.
 pub(crate) fn package(text: &str) -> String {
     let code = bare(Lang::Java, text);
@@ -93,12 +115,11 @@ fn only_for_tests(text: &str) -> bool {
         .any(|(when, _)| needs_test(when))
 }
 
-/// `#[cfg(test)] mod support;` 로 따로 둔 파일.
+/// `#[cfg(test)] mod support;` 로 따로 둔 파일. `#[cfg(test)] mod tests { mod support; }` 가 부르는 것도 테스트다.
 pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<TestModule> {
-    if lang == Lang::Rust && only_for_tests(&bare(lang, text)) {
-        return text.lines().filter_map(module_in).collect();
-    }
-    let lines: Vec<&str> = text.lines().collect();
+    let code = bare(lang, text);
+    // 경로는 문자열이라 원래의 글에서 읽는다.
+    let lines: Vec<(&str, &str)> = code.lines().zip(text.lines()).collect();
     let ranges = inline_tests(lang, text).into_iter();
     let named = ranges.filter_map(|range| {
         let index = |number: u64| usize::try_from(number).ok()?.checked_sub(1);
@@ -108,22 +129,47 @@ pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<TestModule> {
             .get(..start)?
             .iter()
             .rev()
-            .take_while(|line| line.trim_start().starts_with("#["));
+            .take_while(|(line, _)| line.trim_start().starts_with("#["));
         let start = start.checked_sub(above.count())?;
-        module_in(&lines.get(start..=index(*range.end())?)?.join(" "))
+        let end = index(*range.end()).unwrap_or(lines.len()).saturating_add(1).min(lines.len());
+        Some(modules_in(lines.get(start..end)?))
     });
-    named.collect()
+    named.flatten().collect()
 }
 
-fn module_in(item: &str) -> Option<TestModule> {
-    let (before, declared) = item.split_once("mod ")?;
-    let (name, _) = declared.split_once(';')?;
-    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return None;
+/// 이 줄들이 부르는 다른 파일. 안에 적은 모듈(`mod a { mod b; }`)의 파일은 그 이름의 폴더에 있다.
+fn modules_in(lines: &[(&str, &str)]) -> Vec<TestModule> {
+    let mut found = Vec::new();
+    let mut within: Vec<(&str, usize)> = Vec::new();
+    let (mut depth, mut told) = (0_usize, None);
+    for (code, written) in lines {
+        // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
+        told = written.split_once("#[path").and_then(|(_, path)| path.split('"').nth(1)).or(told);
+        let declared = code
+            .split_once("mod ")
+            .filter(|(before, _)| before.is_empty() || before.ends_with(' '));
+        let opened = depth;
+        depth = (depth + code.matches('{').count()).saturating_sub(code.matches('}').count());
+        if let Some((_, declared)) = declared {
+            let name = declared.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+            let rest = declared.get(name.len()..).unwrap_or("").trim_start();
+            if rest.starts_with(';') {
+                let folder: String = within.iter().map(|(name, _)| format!("{name}/")).collect();
+                found.push(match told {
+                    Some(path) if folder.is_empty() => TestModule::At(path.to_owned()),
+                    Some(path) => TestModule::Named(format!("{folder}{}", path.trim_end_matches(".rs"))),
+                    None => TestModule::Named(format!("{folder}{name}")),
+                });
+            } else if rest.starts_with('{') && depth > opened {
+                within.push((name, opened));
+            }
+        }
+        if !code.trim_start().starts_with("#[") || declared.is_some() {
+            told = None;
+        }
+        within.retain(|(_, opened)| depth > *opened);
     }
-    // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
-    let told = before.split_once("#[path").and_then(|(_, path)| path.split('"').nth(1));
-    Some(told.map_or_else(|| TestModule::Named(name.to_owned()), |path| TestModule::At(path.to_owned())))
+    found
 }
 
 /// 줄이 테스트에만 붙는 표시로 시작하면 그 뒤의 글. `#[tokio::test]` 처럼 도구마다 이름이 있다.
@@ -160,8 +206,9 @@ fn needs_test(when: &str) -> bool {
 
 /// 설명 글과 `#` 줄뿐이면 실행할 것이 없다.
 fn python_runs(text: &str) -> bool {
-    let lines = text.lines().filter(|line| !line.trim_start().starts_with('#'));
-    let kept = lines.collect::<Vec<_>>().join("\n");
+    let is_comment = |line: &str| line.trim().is_empty() || line.trim_start().starts_with('#');
+    // 설명 글 안의 `# 제목` 은 `#` 줄이 아니다. 앞의 것만 뺀다.
+    let kept: String = text.split_inclusive('\n').skip_while(|line| is_comment(line)).collect();
     // r"""...""" 도 설명 글이다.
     let whole = kept.trim_start();
     let start = whole.trim_start_matches(['r', 'R', 'u', 'U']);
@@ -500,6 +547,7 @@ mod tests {
             (Lang::Python, "\"\"\"설명\"\"\"\n# 설명\n"),
             (Lang::Python, "r\"\"\"설명\"\"\"\n"),
             (Lang::Python, "\"설명\"\n"),
+            (Lang::Python, "# 앞의 것\n\n\"\"\"설명\n\n# 제목\"\"\"\n# 뒤의 것\n"),
             (Lang::Python, "\"\"\"설명\"\"\"  # 덧붙임\n"),
             (
                 Lang::Java,
@@ -602,6 +650,28 @@ mod tests {
     }
 
     #[test]
+    fn what_the_script_tools_do_not_write_down_is_known() {
+        for text in [
+            "export default load()\n",
+            "export default new Store()\n",
+            "export default (await load())\n",
+            "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
+        ] {
+            assert!(runs_unseen(text), "{text}");
+        }
+        for text in [
+            "export default { a: 'load()' } as const\n",
+            "export default class A extends B<C> {}\n",
+            "export { default } from './a'\n",
+            "import x from './x'\nexport default x\n",
+            "export default function (a = 1) {}\n",
+            "export default interface A { f(): void }\n",
+        ] {
+            assert!(!runs_unseen(text), "{text}");
+        }
+    }
+
+    #[test]
     fn a_brace_in_a_string_does_not_end_the_tests() {
         for inside in [
             "    let a = r#\"\n{\n  \"b\": 1\n}\n\"#;",
@@ -629,6 +699,9 @@ mod tests {
         assert!(inline_tests(Lang::Rust, "#![cfg(unix)]\nfn a() {}\n// #![cfg(test)]\n").is_empty());
         let text = "#[cfg(test)]\n#[path = \"fake.rs\"]\nmod store;\n#[cfg(not(test))]\nmod store;\n";
         assert_eq!(vec![TestModule::At("fake.rs".to_owned())], test_modules(Lang::Rust, text));
+        let text = "#[cfg(test)]\nmod checks {\n    mod fixture;\n    mod deep {\n        pub mod more;\n    }\n    #[path = \"b.rs\"]\n    mod a;\n    fn f() {}\n}\nmod product;\n";
+        let named = ["checks/fixture", "checks/deep/more", "checks/b"].map(|name| TestModule::Named(name.to_owned()));
+        assert_eq!(Vec::from(named), test_modules(Lang::Rust, text));
         let text = "#[path = \"fake.rs\"]\n#[cfg(test)]\nmod store;\n";
         assert_eq!(vec![TestModule::At("fake.rs".to_owned())], test_modules(Lang::Rust, text));
     }
