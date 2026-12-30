@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use core_platform::{DiskDir, DiskFile};
 use core_types::Lang;
 use structure_application::port::{
-    Changed, ChangedFilesPort, ConfigPort, CoveragePort, ManifestPort, Reported, ScriptPort, ScriptToolError, SyntaxPort, TestModule,
+    Changed, ChangedFilesPort, ConfigPort, CoveragePort, ManifestPort, Module, Reported, ScriptPort, ScriptToolError, SyntaxPort,
 };
 use structure_domain::{RawConfig, RawCoverageRule, RawImport, SourceFacts, SourceKind, Unparseable};
 
@@ -57,7 +57,7 @@ impl CoveragePort for CoverageReports {
         runs::runs_unseen(text)
     }
 
-    fn test_modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<TestModule>, String> {
+    fn modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<Module>, String> {
         if lang != Lang::Rust {
             return Ok(Vec::new());
         }

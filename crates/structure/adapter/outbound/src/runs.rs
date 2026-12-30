@@ -15,10 +15,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
         Lang::Rust => has_function(&code.replace('\n', " "), &["fn"], false) || has_closure(&code),
         // 맨 바깥의 글이 그대로 실행되는 파일은 main.swift 하나다.
         Lang::Swift => {
-            path.rsplit('/').next() == Some("main.swift")
-                || opens_code(&code, lang)
-                || code.lines().any(is_set_property)
-                || has_late_operand(&code)
+            path.rsplit('/').next() == Some("main.swift") || opens_code(&code, lang) || has_set_property(&code) || has_late_operand(&code)
         }
         // const 는 컴파일할 때 값으로 바뀐다.
         Lang::Kotlin => {
@@ -42,8 +39,20 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
         let called = text
             .match_indices('(')
             .any(|(at, _)| text.get(..at).is_some_and(|before| before.trim_end().ends_with(before_a_call)));
-        let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$');
-        called || text.contains('`') || words.any(|word| ["new", "await"].contains(&word))
+        // `{ new: "..." }` 와 `a.new` 는 이름이다.
+        let is_name = |c: char| c.is_alphanumeric() || "_$".contains(c);
+        let operates = ["new", "await"].iter().any(|word| {
+            text.match_indices(word).any(|(at, _)| {
+                let before = text.get(..at).unwrap_or("");
+                let after = text.get(at + word.len()..).unwrap_or("");
+                let value = after.trim_start();
+                !before.ends_with(|c| is_name(c) || c == '.')
+                    && !after.starts_with(is_name)
+                    && !value.is_empty()
+                    && !value.starts_with([':', ',', '}'])
+            })
+        });
+        called || text.contains('`') || operates
     };
     statements(&bare(Lang::TypeScript, text)).iter().any(|statement| {
         // 도구는 줄바꿈을 가리지 않는다.
@@ -125,8 +134,9 @@ fn bare(lang: Lang, text: &str) -> String {
             .or_else(|| after_string(lang, rest))
         {
             let inside = rest.get(..rest.len() - after.len()).unwrap_or("");
-            // 값을 끼워 넣는 템플릿 문자열은 부르는 것이 들었을 수 있어 표시를 남긴다.
-            let is_filled = inside.starts_with('`') && inside.contains("${");
+            // 값을 끼워 넣는 템플릿 문자열은 부르는 것이 들었을 수 있고, 이름에 붙은 것(css`...`)은 그 함수를 부른다. 표시를 남긴다.
+            let tagged = out.ends_with(|c: char| c.is_alphanumeric() || "_$)]>".contains(c));
+            let is_filled = inside.starts_with('`') && (tagged || inside.contains("${"));
             out.push_str(if is_filled { "``" } else { "\"\"" });
             out.extend(inside.chars().filter(|c| *c == '\n'));
             rest = after;
@@ -315,14 +325,21 @@ fn has_late_operand(code: &str) -> bool {
 }
 
 /// Swift 의 `var a = true`. 인스턴스를 만들 때 넣는 값이라 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
-fn is_set_property(line: &str) -> bool {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let in_a_type = line.starts_with([' ', '\t']) || line.contains('{');
-    in_a_type
-        && !line.contains("@Entry")
-        && !words.contains(&"static")
-        && (words.contains(&"let") || words.contains(&"var"))
-        && line.contains('=')
+fn has_set_property(code: &str) -> bool {
+    let mut depth = 0_i32;
+    code.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        // `#if` 안의 것은 들여 써도 바깥의 값이다. 들여쓰기가 아니라 중괄호로 본다.
+        let in_a_type = depth > 0 || line.contains('{');
+        for c in line.chars() {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+        }
+        in_a_type
+            && !line.contains("@Entry")
+            && !words.contains(&"static")
+            && (words.contains(&"let") || words.contains(&"var"))
+            && line.contains('=')
+    })
 }
 
 /// JVM 의 클래스는 적지 않아도 생성자가 있어 보고서에 줄이 나온다. 나오지 않았으면 재지 않은 것이다.
@@ -362,7 +379,12 @@ fn is_called_field(statement: &str) -> bool {
             .get(..at)
             .is_some_and(|before| before.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == '_'))
     });
-    !is_plain || calls
+    // `java.io.File.separator` 는 부를 때 읽는 값이다. 상수는 대문자로 적는다(`Integer.MAX_VALUE`).
+    let reads = value.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').any(|name| {
+        let last = name.rsplit_once('.').map(|(_, last)| last);
+        name.starts_with(char::is_alphabetic) && last.is_some_and(|last| last.starts_with(char::is_lowercase))
+    });
+    !is_plain || calls || reads
 }
 
 /// 값의 자리에 온 `|`. 패턴과 비트 연산의 `|` 앞에는 다른 값이 있다.
@@ -451,7 +473,7 @@ mod tests {
             ),
             (Lang::Kotlin, "fun interface P {\n  fun f(a: Int): Int\n}\n"),
             (Lang::Swift, "enum T {\n  static let a = Color()\n  case b\n}\n"),
-            (Lang::Swift, "#if os(iOS) && DEBUG\nlet a = 1\n#endif\n"),
+            (Lang::Swift, "#if os(iOS) && DEBUG\n  let a = 1\n#else\n  let a = 2\n#endif\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
@@ -522,6 +544,7 @@ mod tests {
             (Lang::Java, "interface A {\n  int[] SIZES = {1, 2};\n}\n"),
             (Lang::Java, "interface A {\n  Charset CHARSET = StandardCharsets.UTF_8;\n}\n"),
             (Lang::Java, "interface A {\n  int NOW = now ();\n}\n"),
+            (Lang::Java, "interface A {\n  String SEP = java.io.File.separator;\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "run()\n"),
             (Lang::Python, "\"a\".join(load())\n"),
@@ -549,6 +572,8 @@ mod tests {
             "export class A extends mix<() => B>('a') {}\n",
             "import x from './x'\nexport default x < 1 ? 1 : load()\n",
             "export default x\n  .load()\n",
+            "export default css`padding: 12px;`\n",
+            "export default { a: new Map }\n",
             "const a = { b: 1 }\nexport class A extends mix() {}\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
         ] {
@@ -562,6 +587,7 @@ mod tests {
             "export class A\n  extends B<C<new () => D>, E>\n{}\n",
             "export { default } from './a'\n",
             "export default `a()`\n",
+            "export default { new: 'a', await: 'b', renew: a.new } as const\n",
             "import x from './x'\nexport default x\n",
             "export default function (a = 1) {}\n",
             "export default interface A { f(): void }\n",

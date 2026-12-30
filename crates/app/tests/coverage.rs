@@ -222,6 +222,11 @@ fn a_script_the_tool_read_and_found_no_lines_in_is_not_missing() -> Check {
     )?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(0) && shown.contains("전체 100.0%"), "{shown}");
+    // 도구가 적지 않지만 부를 때 실행되는 것은 재지 못한 것이다.
+    service.write(words, "export default load()\n")?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("words.ts"), "{shown}");
+    service.write(words, "export default { hello: '안녕' } as const\n")?;
     // 줄이 0 이어도 지나가지 않은 분기가 있으면 실행할 코드다.
     let branch = format!(
         "{}SF:{words}\nLF:0\nBRDA:1,0,0,0\nBRDA:1,0,1,0\nend_of_record\n",
@@ -384,6 +389,33 @@ fn files_named_by_a_test_file_are_tests() -> Check {
     service.write(".githooks/coverage.toml", "minimum = 80\n")?;
     let (_, _, shown) = service.run(&["check", "r.info"])?;
     assert!(shown.contains("전체 50.0%"), "{shown}");
+    Ok(())
+}
+
+/// 테스트에서도 부른다고 제품의 파일을 빼지 않는다.
+#[test]
+fn a_product_file_that_a_test_also_names_is_counted() -> Check {
+    let service = Service::new(&[("crates", "rust")])?;
+    let at = |name: &str| format!("crates/ordering/domain/src/{name}");
+    service.write(
+        &at("lib.rs"),
+        "pub fn a() {}\n#[path = \"rules/policy.rs\"]\npub mod policy;\n#[cfg(test)]\n#[path = \"rules/policy.rs\"]\nmod policy_test;\n",
+    )?;
+    service.write(&at("rules/policy.rs"), "mod more;\npub fn a() {}\n#[cfg(test)]\nmod help;\n")?;
+    service.write(&at("rules/more.rs"), "pub fn a() {}\n")?;
+    service.write(&at("rules/help.rs"), "pub fn a() {}\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    let files = [
+        ("lib.rs", 1, 0),
+        ("rules/policy.rs", 0, 2),
+        ("rules/more.rs", 0, 1),
+        ("rules/help.rs", 9, 0),
+    ]
+    .map(|(name, hit, missed)| (at(name), hit, missed));
+    let files: Vec<_> = files.iter().map(|(name, hit, missed)| (name.as_str(), *hit, *missed)).collect();
+    service.write("r.info", &lcov(&files))?;
+    let (_, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(shown.contains("전체 25.0%"), "{shown}");
     Ok(())
 }
 

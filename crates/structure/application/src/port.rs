@@ -59,9 +59,16 @@ pub enum Changed {
     Unknown,
 }
 
-/// 테스트에서만 부르는 모듈이 있는 파일.
+/// 다른 파일에 있는 모듈.
 #[derive(Debug, PartialEq, Eq)]
-pub enum TestModule {
+pub struct Module {
+    pub file: ModuleFile,
+    pub only_in_tests: bool,
+}
+
+/// 모듈이 있는 파일을 찾는 법.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ModuleFile {
     /// `mod support;` 의 이름.
     Named(String),
     /// `#[path = "fake.rs"]` 로 적은 경로.
@@ -83,8 +90,8 @@ pub trait CoveragePort {
     fn package(&self, text: &str) -> String;
     /// 보고서에 이름만 있고 아무것도 적히지 않은 TypeScript 에, 도구가 적지 않는 실행 코드가 있는가.
     fn runs_unseen(&self, text: &str) -> bool;
-    /// 이 소스가 테스트에서만 부르는 모듈. 다른 파일에 있다. `within_tests` 면 이 소스부터 테스트에서만 부르는 것이다.
-    fn test_modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<TestModule>, String>;
+    /// 이 소스가 부르는 다른 파일의 모듈. `within_tests` 면 이 소스부터 테스트에서만 부르는 것이다. Rust 가 아니면 비어 있다.
+    fn modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<Module>, String>;
     /// 소스 안에 함께 적은 테스트의 줄 번호.
     fn inline_tests(&self, lang: Lang, text: &str) -> Result<Vec<RangeInclusive<u64>>, String>;
 }

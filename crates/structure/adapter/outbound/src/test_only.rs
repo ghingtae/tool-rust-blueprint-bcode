@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use quote::ToTokens;
-use structure_application::port::TestModule;
+use structure_application::port::{Module, ModuleFile};
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
@@ -11,11 +11,11 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ExprLit, Lit, Meta, Token};
 
-/// 테스트에만 들어가는 줄과, 테스트에서만 부르는 다른 파일.
+/// 테스트에만 들어가는 줄과, 부르는 다른 파일.
 #[derive(Default)]
 pub(crate) struct Tests {
     pub(crate) lines: Vec<RangeInclusive<u64>>,
-    pub(crate) modules: Vec<TestModule>,
+    pub(crate) modules: Vec<Module>,
 }
 
 /// `within_tests` 면 테스트에서만 부르는 파일이라, 부르는 것이 모두 테스트다.
@@ -93,13 +93,17 @@ impl<'ast> Visit<'ast> for Finder {
             self.folders.push(told.unwrap_or_else(name));
             visit::visit_item_mod(self, module);
             self.folders.pop();
-        } else if self.in_test {
+        } else {
             let folder: String = self.folders.iter().map(|name| format!("{name}/")).collect();
-            self.found.modules.push(match told {
+            let file = match told {
                 // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
-                Some(path) if folder.is_empty() => TestModule::At(path),
-                Some(path) => TestModule::Inside(format!("{folder}{path}")),
-                None => TestModule::Named(format!("{folder}{}", name())),
+                Some(path) if folder.is_empty() => ModuleFile::At(path),
+                Some(path) => ModuleFile::Inside(format!("{folder}{path}")),
+                None => ModuleFile::Named(format!("{folder}{}", name())),
+            };
+            self.found.modules.push(Module {
+                file,
+                only_in_tests: self.in_test,
             });
         }
     }
@@ -157,8 +161,13 @@ mod tests {
         read(text, false).unwrap_or_else(|why| panic!("{why}\n{text}")).lines
     }
 
-    fn modules(text: &str) -> Vec<TestModule> {
-        read(text, false).unwrap_or_else(|why| panic!("{why}\n{text}")).modules
+    fn modules(text: &str) -> Vec<ModuleFile> {
+        let found = read(text, false).unwrap_or_else(|why| panic!("{why}\n{text}")).modules;
+        found
+            .into_iter()
+            .filter(|module| module.only_in_tests)
+            .map(|module| module.file)
+            .collect()
     }
 
     #[test]
@@ -167,7 +176,7 @@ mod tests {
         assert_eq!(vec![2..=3, 6..=10, 13..=17], lines(text));
         let text = "#[cfg(test)]\nmod tests; // 설명\nfn a() {\n}\n#[test]\nfn b() {\n} // b\n#[tokio::test(flavor = \"x\")]\nasync fn c() {\n}\nfn d() {}\n#[cfg(not(test))]\nfn e() {}\n";
         assert_eq!(vec![1..=2, 5..=7, 8..=10], lines(text));
-        assert_eq!(vec![TestModule::Named("tests".to_owned())], modules(text));
+        assert_eq!(vec![ModuleFile::Named("tests".to_owned())], modules(text));
         let text = "#[cfg(all(unix, test))]\nmod a {\n}\n#[cfg(any(test, unix))]\nmod b {\n}\n#[cfg(feature = \"test\")]\nmod c {\n}\n";
         assert_eq!(vec![1..=3], lines(text));
         let text = "#[cfg(test)]\nuse std::{\n    a,\n};\nfn b() {\n}\n#[cfg(all(test, not(windows)))]\nmod c {\n}\n#[cfg(not(test))]\nfn d() {\n}\n#[cfg(all(unix, any(test, windows)))]\nfn e() {\n}\n";
@@ -199,17 +208,17 @@ mod tests {
             "#![cfg(all(\n    test,\n    unix,\n))]\nmod inner;\n",
         ] {
             assert_eq!(vec![all.clone()], lines(text));
-            assert_eq!(vec![TestModule::Named("inner".to_owned())], modules(text));
+            assert_eq!(vec![ModuleFile::Named("inner".to_owned())], modules(text));
         }
         assert!(lines("#![cfg(unix)]\nfn a() {}\n// #![cfg(test)]\n").is_empty());
         let text = "#[cfg(test)]\n#[path = \"fake.rs\"]\nmod store;\n#[cfg(not(test))]\nmod store;\n";
-        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], modules(text));
+        assert_eq!(vec![ModuleFile::At("fake.rs".to_owned())], modules(text));
         let text = "#[cfg(test)]\nmod checks {\n    mod fixture;\n    mod deep {\n        pub mod more;\n    }\n    #[path = \"b.rs\"]\n    mod a;\n    fn f() {}\n}\nmod product;\n";
-        let mut named = Vec::from(["checks/fixture", "checks/deep/more"].map(|name| TestModule::Named(name.to_owned())));
-        named.push(TestModule::Inside("checks/b.rs".to_owned()));
+        let mut named = Vec::from(["checks/fixture", "checks/deep/more"].map(|name| ModuleFile::Named(name.to_owned())));
+        named.push(ModuleFile::Inside("checks/b.rs".to_owned()));
         assert_eq!(named, modules(text));
         let text = "#[path = \"fake.rs\"]\n#[cfg(test)]\nmod store;\n";
-        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], modules(text));
+        assert_eq!(vec![ModuleFile::At("fake.rs".to_owned())], modules(text));
     }
 
     #[test]
@@ -223,7 +232,7 @@ mod tests {
     #[test]
     fn a_test_module_inside_a_product_module_keeps_its_folder() {
         let text = "mod foo {\n    #[cfg(test)]\n    mod support;\n    mod product;\n}\npub mod support;\nmod r#type {\n    #![cfg(test)]\n    mod inner;\n}\n";
-        let named = ["foo/support", "type/inner"].map(|name| TestModule::Named(name.to_owned()));
+        let named = ["foo/support", "type/inner"].map(|name| ModuleFile::Named(name.to_owned()));
         assert_eq!(Vec::from(named), modules(text));
     }
 
