@@ -202,8 +202,10 @@ project_with() {
     for file in "$@"; do
       listed="$(xcodebuild "$option" "$file" -list -json 2>/dev/null)" || die "스킴의 목록을 읽지 못했다: $file"
       found="$(printf '%s' "$listed" | python3 -I -c '
-import json, sys
-print("yes" if any(sys.argv[1] in part.get("schemes", []) for part in json.load(sys.stdin).values()) else "no")' "$scheme")" ||
+import json, sys, unicodedata
+# 한글 이름은 자모로 풀려 있기도 하다.
+same = lambda name: unicodedata.normalize("NFC", name)
+print("yes" if any(same(sys.argv[1]) == same(name) for part in json.load(sys.stdin).values() for name in part.get("schemes", [])) else "no")' "$scheme")" ||
         die "스킴의 목록을 읽지 못했다: $file"
       if [ "$found" = yes ]; then
         [ -z "$has" ] || die "스킴 $scheme 이 $has 와 $file 에 모두 있다. -- $option <파일> 로 고른다"

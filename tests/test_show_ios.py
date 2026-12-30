@@ -344,6 +344,13 @@ class ShowIos(unittest.TestCase):
         self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
+    def test_a_korean_scheme_is_found_however_it_is_written(self):
+        (self.project / "Other.xcodeproj").mkdir()
+        listed = json.dumps({"project": {"schemes": [unicodedata.normalize("NFD", "개발")]}})
+        (self.home / "bin/xcodebuild").write_text(XCODEBUILD.replace("""'{"project": {"schemes": ["Other"]}}'""", f"'{listed}'".replace("\\", "\\\\")))
+        r = self.ios("open", str(self.project), unicodedata.normalize("NFC", "개발"))
+        self.assertIn("프로젝트 -project Other.xcodeproj\n", r.stdout, r.stderr)
+
     def test_a_list_of_schemes_that_ends_in_failure_is_not_believed(self):
         (self.project / "Other.xcodeproj").mkdir()
         xcodebuild = self.home / "bin/xcodebuild"
@@ -464,6 +471,9 @@ class ShowIos(unittest.TestCase):
         (self.project / "App.xcworkspace/contents.xcworkspacedata").write_text('<Workspace><Group location="group:"><FileRef location="group:App.xcodeproj"/></Group></Workspace>')
         r = self.ios("open", str(self.project), "App")
         self.assertIn("앱 org.Main\n프로젝트 -workspace App.xcworkspace", r.stdout, r.stderr)
+        for line in (self.home / "builds").read_text().splitlines()[-2:]:
+            self.assertIn(" -workspace App.xcworkspace ", f" {line} ")
+            self.assertNotIn("-project", line)
 
     def test_the_project_can_be_pasted_into_a_command(self):
         (self.project / "App.xcodeproj").rename(self.project / "John's App.xcodeproj")
