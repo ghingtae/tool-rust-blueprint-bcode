@@ -31,11 +31,16 @@ elif args[1] == "create":
     json.dump(devices, open(home + "/devices", "w"))
     if os.environ.get("STOP"):
         os.kill(os.getppid(), 15)
+    if os.environ.get("STOP") == "아이디를 내기 전":
+        sys.exit(1)
     print("NEW")
 elif args[1] == "bootstatus" and os.environ.get("OTHER"):
     # 기기가 켜지는 사이 다른 실행이 같은 자리에 빌드한다.
     import plistlib
     plistlib.dump({"CFBundleIdentifier": "org.Other"}, open(home + "/build path/Main/Main.app/Info.plist", "wb"))
+elif args[1] == "launch":
+    child = {k: v for k, v in os.environ.items() if k.startswith("SIMCTL_CHILD_")}
+    json.dump([args[4:], child], open(home + "/launched", "w"))
 elif args[1:2] == ["io"]:
     open(args[-1], "w").write("그림")
 elif args[1] == "install":
@@ -119,6 +124,9 @@ class ShowIos(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n빌드 설정 Staging\n창 띄우지 못했다", r.stdout)
         self.assertEqual("org.Main", (self.home / "installed").read_text())
+        self.assertIn("simctl install NEW ", self.log())
+        self.assertEqual([[], {}], json.loads((self.home / "launched").read_text()))
+        self.assertNotIn("실행 설정", r.stdout)
         built = (self.home / "builds").read_text().splitlines()
         self.assertEqual("-project App.xcodeproj -scheme App -destination id=NEW build", built[-1])
         self.assertIn("simctl launch NEW org.Main\n", self.log())
@@ -129,8 +137,23 @@ class ShowIos(unittest.TestCase):
         self.assertEqual("그림", shown.read_text())
         self.assertIn("simctl io NEW screenshot", self.log())
         self.assertNotEqual(0, self.ios("shot", "NEW", str(shown), FAIL="io").returncode)
+        self.assertNotEqual(0, self.ios("close", "NEW", FAIL="delete").returncode, "지우지 못한 것을 지웠다고 하지 않는다")
         self.assertEqual(0, self.ios("close", "NEW").returncode)
         self.assertEqual(["THEIRS"], self.devices())
+
+    def test_the_app_gets_what_the_scheme_runs_it_with(self):
+        """빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다."""
+        (self.schemes / "App.xcscheme").write_text(
+            """<Scheme><LaunchAction>
+            <CommandLineArguments><CommandLineArgument argument="-UseMocks 'YES NO'" isEnabled="YES"/><CommandLineArgument argument="-Off" isEnabled="NO"/></CommandLineArguments>
+            <EnvironmentVariables><EnvironmentVariable key="API_ENV" value="sandbox-$(CONFIGURATION)" isEnabled="YES"/><EnvironmentVariable key="OFF" value="1" isEnabled="NO"/></EnvironmentVariables>
+            </LaunchAction><TestAction><EnvironmentVariables><EnvironmentVariable key="TEST" value="1" isEnabled="YES"/></EnvironmentVariables></TestAction></Scheme>"""
+        )
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual([["-UseMocks", "YES NO"], {"SIMCTL_CHILD_API_ENV": "sandbox-Staging"}], json.loads((self.home / "launched").read_text()))
+        self.assertIn("실행 설정 인자 2개, 환경 변수 API_ENV\n", r.stdout)
+        self.assertNotIn("sandbox", r.stdout, "값에는 비밀이 있을 수 있다")
 
     def test_an_app_built_by_another_run_meanwhile_is_not_installed(self):
         r = self.ios("open", str(self.project), "App", OTHER="1")
@@ -176,8 +199,10 @@ class ShowIos(unittest.TestCase):
                 self.assertEqual(["THEIRS"], self.devices())
 
     def test_nothing_is_left_when_it_is_stopped_while_making_the_device(self):
-        self.assertNotEqual(0, self.ios("open", str(self.project), "App", STOP="1").returncode)
-        self.assertEqual(["THEIRS"], self.devices())
+        for when in ("아이디를 낸 뒤", "아이디를 내기 전"):
+            with self.subTest(when):
+                self.assertNotEqual(0, self.ios("open", str(self.project), "App", STOP=when).returncode)
+                self.assertEqual(["THEIRS"], self.devices())
 
     def test_the_device_is_removed_even_when_the_list_cannot_be_read(self):
         xcrun = self.home / "bin/xcrun"

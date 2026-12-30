@@ -168,12 +168,18 @@ class Delivery(unittest.TestCase):
 
     def test_documents_and_settings_do_not_need_a_new_version(self):
         self.assert_ok(self.run_it("claim"))
-        for name in ("Docs/a.md", "Design/a.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
+        for name in ("Docs/a.md", "Design/a.md", "specs/coupon/tasks.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
             with self.subTest(name=name):
                 (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
                 self.commit(name, "x")
                 self.assert_ok(self.run_it("check"))
                 self.assert_ok(self.run_it("claim"))
+
+    def test_code_beside_the_task_list_is_code(self):
+        (self.repo / "specs").mkdir()
+        self.assert_ok(self.run_it("claim"))
+        self.commit("specs/coupon.rb", "x")
+        self.assert_stopped(self.run_it("check"), "버전을 올리고")
 
     def test_a_document_folder_that_holds_source_is_code(self):
         for folder, path in (("Design", "Design/src"), ("Docs", "./Docs"), ("Design", "scripts/../Design/src"), ("Design", "design/src"), ("Design", None)):

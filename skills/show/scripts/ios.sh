@@ -58,9 +58,10 @@ if found:
 }
 
 # 스킴이 실행하는 앱의 빌드 설정 이름과 경로. 한 스킴이 앱을 여럿 빌드하면 고른 프로젝트의 스킴 파일에서 실행 대상을 찾는다.
+# 스킴의 Run 에 적힌 실행 인자와 환경 변수는 $3 에 적는다. 빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다.
 app_of() {
   python3 -I -c '
-import getpass, json, os, pathlib, subprocess, sys
+import getpass, json, os, pathlib, re, shlex, subprocess, sys
 import xml.etree.ElementTree as xml
 scheme, project = sys.argv[1], pathlib.Path(sys.argv[2])
 apps = []
@@ -70,8 +71,7 @@ for target in json.load(sys.stdin):
     if target.get("error") or not b:
         sys.exit("show: 타깃 " + target["target"] + " 의 빌드 설정을 읽지 못했다: " + str(target.get("error")))
     if b.get("WRAPPER_EXTENSION") == "app":
-        made = b.get("CONFIGURATION", "") + "\n" + b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"]
-        apps.append(((target["target"], os.path.realpath(b.get("PROJECT_FILE_PATH", ""))), made))
+        apps.append(((target["target"], os.path.realpath(b.get("PROJECT_FILE_PATH", ""))), b))
 
 def projects(node, folder):
     """워크스페이스에 든 프로젝트. 폴더에만 있는 예제 프로젝트는 들지 않는다."""
@@ -93,17 +93,20 @@ def target_of(product, near):
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
     return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName"), inside
 
+places = [project]
+if project.suffix == ".xcworkspace" and (project / "contents.xcworkspacedata").exists():
+    places += projects(xml.parse(project / "contents.xcworkspacedata").getroot(), project.parent)
+schemes = []
+for place in places:
+    for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):
+        file = folder / "xcschemes" / (scheme + ".xcscheme")
+        if file.exists():
+            schemes.append((xml.parse(file), place.parent))
 if len(apps) > 1:
-    places = [project]
-    if project.suffix == ".xcworkspace":
-        places += projects(xml.parse(project / "contents.xcworkspacedata").getroot(), project.parent)
     run = set()
-    for place in places:
-        for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):
-            file = folder / "xcschemes" / (scheme + ".xcscheme")
-            if file.exists():
-                for product in xml.parse(file).findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
-                    run.add(target_of(product, place.parent))
+    for file, near in schemes:
+        for product in file.findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
+            run.add(target_of(product, near))
     # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다. 다른 프로젝트에 같은 이름의 타깃이 있으면 프로젝트까지 본다.
     if len(run) == 1:
         ((name, inside),) = run
@@ -113,7 +116,31 @@ if not apps:
     sys.exit("show: 스킴 " + scheme + " 이 앱을 만들지 않는다")
 if len(apps) > 1:
     sys.exit("show: 스킴이 앱을 여럿 만들고 어느 것을 켜는지 알 수 없다: " + ", ".join(sorted(target for (target, _), _ in apps)))
-print(apps[0][1])' "$@"
+b = apps[0][1]
+# Xcode 처럼 $(이름) 을 빌드 설정의 값으로 바꾼다.
+filled = lambda text: re.sub(r"\$[({](\w+)[)}]", lambda found: b.get(found[1], found[0]), text)
+used = lambda path: [node for node in schemes[0][0].findall("./LaunchAction/" + path) if node.get("isEnabled") == "YES"] if schemes else []
+try:
+    given = [part for node in used("CommandLineArguments/CommandLineArgument") for part in shlex.split(filled(node.get("argument", "")))]
+except ValueError as why:
+    sys.exit("show: 스킴의 실행 인자를 읽지 못했다: " + str(why))
+values = {node.get("key"): filled(node.get("value", "")) for node in used("EnvironmentVariables/EnvironmentVariable")}
+json.dump({"arguments": given, "environment": values}, open(sys.argv[3], "w"))
+print(b.get("CONFIGURATION", "") + "\n" + b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"])' "$@"
+}
+
+# 기기 $1 에서 앱 $2 를 $3 에 적힌 실행 설정으로 켠다. 값에는 비밀이 있을 수 있어 이름만 낸다.
+launch() {
+  python3 -I -c '
+import json, os, subprocess, sys
+device, bundle, file = sys.argv[1:]
+run = json.load(open(file))
+env = os.environ | {"SIMCTL_CHILD_" + key: value for key, value in run["environment"].items()}
+code = subprocess.run(["xcrun", "simctl", "launch", device, bundle, *run["arguments"]], env=env, stdout=sys.stderr).returncode
+if code:
+    sys.exit(code)
+if run["arguments"] or run["environment"]:
+    print("실행 설정 인자 " + str(len(run["arguments"])) + "개, 환경 변수 " + (", ".join(run["environment"]) or "없음"))' "$@"
 }
 
 # 스킴 $1 이 든 프로젝트. 워크스페이스가 있으면 그것이 먼저다. 여럿이면 스킴이 든 것을 고르고, 그래도 여럿이면 짐작하지 않는다.
@@ -189,13 +216,12 @@ open_app() {
     grep 'error:' "$log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
   }
-  app="$(printf '%s' "$settings" | app_of "$scheme" "$file")"
+  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json")"
   configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
   if ! xcodebuild "$@" build >"$log" 2>&1; then
     grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
     die "빌드가 실패했다. 모든 글은 $log 에 있다"
   fi
-  rm -f "$log"
   # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
   cp -RP "$app" "$work/" || die "만든 앱을 읽지 못했다: $app"
   app="$work/$(basename "$app")"
@@ -204,11 +230,16 @@ open_app() {
   # 설정에 적힌 번들 id 는 만들어진 앱의 것과 다르기도 하다.
   bundle="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])' "$app/Info.plist")"
   xcrun simctl install "$device" "$app"
-  xcrun simctl launch "$device" "$bundle" >/dev/null
+  settings="$(launch "$device" "$bundle" "$work/run.json" 2>"$log")" || {
+    cat "$log" >&2
+    die "앱을 켜지 못했다"
+  }
+  rm -f "$log"
   echo "기기 $device"
   echo "앱 $bundle"
   echo "프로젝트 $chosen"
   echo "빌드 설정 $configuration"
+  [ -z "$settings" ] || echo "$settings"
   if window "$device"; then
     echo "창 떴다"
   else
