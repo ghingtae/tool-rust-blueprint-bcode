@@ -174,8 +174,10 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             let root = path.get(..above).unwrap_or("").trim_end_matches('/').to_owned();
             let lang = kind.lang(&decl.lang);
             let counted = counts(kind, lang, &segments.joined())
-                && !declared.generated.iter().any(|pattern| pattern.matches(&path))
-                && !rule.is_some_and(|rule| rule.excludes(&path));
+                // macOS 의 디스크에는 한글이 풀려 있고, 설정에는 모아 적는다.
+                && ![path.as_str(), &nfc(&path)].into_iter().any(|path| {
+                    declared.generated.iter().any(|pattern| pattern.matches(path)) || rule.is_some_and(|rule| rule.excludes(path))
+                });
             let group = group_of(&segments, workspace, index);
             found.push(Source {
                 file,
@@ -266,9 +268,10 @@ fn folder_of<'s>(
     sources: &'s [Source],
     known: &BTreeMap<String, &str>,
 ) -> Result<&'s str, CoverageError> {
+    // 소스 폴더와 그 위의 모든 폴더.
     let above = |source: &'s Source| {
-        let folders = shown.iter().filter_map(|shown| folder_above(&source.path, shown));
-        folders.filter(|folder| folder.len() <= source.root.len())
+        let ends = source.root.match_indices('/').map(|(at, _)| at).chain([source.root.len()]);
+        ends.filter_map(|end| source.root.get(..end))
     };
     let mut folders: BTreeSet<&str> = sources.iter().flat_map(above).collect();
     folders.insert("");
@@ -287,11 +290,20 @@ fn folder_of<'s>(
             best.1.push(folder);
         }
     }
-    match best.1.as_slice() {
-        [first, second, ..] if best.0 > 0 => Err(CoverageError::Unreadable(format!(
+    let mut found = best.1.into_iter();
+    let first = found.next().unwrap_or("");
+    // `../shared/a.ts` 는 어느 폴더에서 보아도 같은 파일일 수 있다.
+    let files = |folder: &str| {
+        shown
+            .iter()
+            .map(|shown| known.get(&inside(folder, shown)).copied())
+            .collect::<Vec<_>>()
+    };
+    match found.find(|other| best.0 > 0 && files(other) != files(first)) {
+        Some(second) => Err(CoverageError::Unreadable(format!(
             "보고서의 경로가 '{first}/' 와 '{second}/' 가운데 어느 폴더 기준인지 알 수 없다. 도구가 절대 경로를 적게 한다"
         ))),
-        found => Ok(found.first().copied().unwrap_or("")),
+        None => Ok(first),
     }
 }
 
@@ -330,12 +342,4 @@ fn by_package<'s>(
     }
     let of = |(key, path): ((String, String), &'s str)| Some((path, packaged.remove(&key)?));
     Ok(found.into_iter().filter_map(of).collect())
-}
-
-/// `path` 가 어느 폴더 아래의 `shown` 이면 그 폴더. macOS 의 도구는 한글을 풀어 적기도 해서 모아 견준다.
-fn folder_above<'p>(path: &'p str, shown: &str) -> Option<&'p str> {
-    let depth = shown.split('/').count();
-    let start = path.rmatch_indices('/').nth(depth - 1).map(|(at, _)| at);
-    let (folder, tail) = start.map_or(("", path), |at| (path.get(..at).unwrap_or(""), path.get(at + 1..).unwrap_or("")));
-    (tail == shown || nfc(tail) == shown).then_some(folder)
 }

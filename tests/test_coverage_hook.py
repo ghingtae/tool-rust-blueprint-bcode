@@ -60,6 +60,10 @@ class CoverageHook(unittest.TestCase):
         self.git("add", "-A")
         return self.git("commit", "-q", "--allow-empty", "-m", "x", **env)
 
+    def push(self):
+        self.git("init", "-q", "--bare", str(self.home / "remote.git"))
+        return self.git("push", str(self.home / "remote.git"), "HEAD:main")
+
     def test_a_new_repo_keeps_the_minimum_from_the_first_code(self):
         self.install()
         self.assertTrue(self.rule.exists())
@@ -75,6 +79,11 @@ class CoverageHook(unittest.TestCase):
         self.assertNotIn("rule.py", r.stderr)
         self.measured(rule=(95, 96), screen=(8, 10))
         r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_the_check_told_after_installing_runs_before_the_first_commit(self):
+        self.install()
+        r = self.run_in("sh", ".githooks/run.sh", "pre-push")
         self.assertEqual(0, r.returncode, r.stderr)
 
     def test_an_old_repo_starts_where_it_is_and_does_not_go_down(self):
@@ -154,7 +163,7 @@ class CoverageHook(unittest.TestCase):
         self.assertIn("git add -f .githooks/coverage.toml", r.stderr)
         self.assertEqual(0, self.commit().returncode, "커밋에 넣으면 보는 사람이 안다")
         self.rule.write_text("minimum = 1\n")
-        self.assertNotEqual(0, self.run_in("sh", ".githooks/run.sh", "pre-push").returncode)
+        self.assertNotEqual(0, self.push().returncode)
 
     def test_the_rule_and_the_layout_are_the_ones_in_the_commit(self):
         self.install()
@@ -169,7 +178,11 @@ class CoverageHook(unittest.TestCase):
             self.git("restore", "--staged", ".githooks/coverage.toml")
             self.git("update-index", "--assume-unchanged", ".githooks/coverage.toml")
             refused()
-            self.assertNotEqual(0, self.run_in("sh", ".githooks/run.sh", "pre-push").returncode)
+            # 이 시험은 푸시의 검사를 본다. 앞의 커밋 검사를 거치면 올릴 것이 생기지 않는다.
+            self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "x")
+            r = self.push()
+            self.assertNotEqual(0, r.returncode)
+            self.assertIn("커밋에 들어 있지 않다", r.stderr)
             self.git("update-index", "--no-assume-unchanged", ".githooks/coverage.toml")
         with self.subTest("git commit -a 는 고친 기준을 담는다"):
             r = self.git("commit", "-q", "-a", "-m", "x")
@@ -205,9 +218,11 @@ class CoverageHook(unittest.TestCase):
     def test_a_command_written_on_one_line_is_read_to_its_end(self):
         self.install(test="true")
         commands = self.repo / ".githooks/commands.sh"
-        commands.write_text('lint() { :; }\nrun_tests() { :; }\nbuild() {\n  echo "$BCODE_COVERAGE"\n}\n')
-        self.run_in("sh", str(SCRIPT), "install", str(self.repo))
-        self.assertFalse(self.rule.exists())
+        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True)):
+            with self.subTest(written):
+                commands.write_text(f'lint() {{ :; }}\n{written}\nbuild() {{\n  echo "$BCODE_COVERAGE"\n}}\n')
+                self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+                self.assertEqual(on, self.rule.exists())
 
     def test_a_repo_without_the_rule_needs_no_report_folder(self):
         self.install(test="true")

@@ -59,7 +59,7 @@ pub(crate) fn inline_tests(lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
             let mut opened = same_line.trim_end().ends_with('{');
             for (number, line) in lines.by_ref() {
                 end = number;
-                if said(line) == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
+                if said(line).trim_end_matches(';') == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
                     break;
                 }
                 opened |= line.trim_end().ends_with('{');
@@ -88,14 +88,31 @@ pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<String> {
 fn after_test_attribute(line: &str) -> Option<&str> {
     let inside = line.strip_prefix("#[")?;
     let name = inside.split(['(', ']', ' ', '=']).next()?;
-    // `cfg(all(unix, test))` 도 테스트에만 있다. `not` 과 `any` 가 들면 제품에도 들어갈 수 있다.
-    let mut words = inside
-        .split(']')
-        .next()?
-        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '"');
-    let only_in_tests = name == "cfg" && words.clone().any(|word| word == "test") && !words.any(|word| word == "not" || word == "any");
+    let only_in_tests = inside
+        .strip_prefix("cfg(")
+        .and_then(|rest| rest.split_once(")]"))
+        .is_some_and(|(when, _)| needs_test(when));
     let marks_a_test = ["test", "rstest", "test_case"].contains(&name.rsplit("::").next()?);
     (only_in_tests || marks_a_test).then(|| inside.split_once(']').map_or("", |(_, rest)| rest))
+}
+
+/// 이 조건이 참이면 언제나 테스트인가. `all(unix, test)` 는 그렇고, `any(unix, test)` 는 제품에도 들어간다.
+fn needs_test(when: &str) -> bool {
+    let when = when.trim();
+    let parts = |name: &str| {
+        let list = when.strip_prefix(name)?.trim_start().strip_prefix('(')?.strip_suffix(')')?;
+        let mut depth = 0_i32;
+        let split = list.split(move |c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ',' && depth == 0
+        });
+        Some(split.filter(|part| !part.trim().is_empty()).collect::<Vec<_>>())
+    };
+    match (parts("all"), parts("any")) {
+        (Some(all), _) => all.into_iter().any(needs_test),
+        (_, Some(any)) => !any.is_empty() && any.into_iter().all(needs_test),
+        _ => when == "test",
+    }
 }
 
 /// 설명 글과 `#` 줄뿐이면 실행할 것이 없다.
@@ -172,7 +189,7 @@ fn statements(code: &str) -> Vec<String> {
         let joined =
             depth > 0 || goes_on || after_header || line.starts_with(['|', '&', '?', ':', '=', '>']) || line.starts_with("extends ");
         let mut statement = if joined { found.pop().unwrap_or_default() } else { String::new() };
-        statement.push(' ');
+        statement.push('\n');
         for c in line.chars() {
             match c {
                 '(' | '[' | '{' => depth += 1,
@@ -206,6 +223,11 @@ fn opened_by_interface(statement: &str) -> bool {
 fn is_type_only(statement: &str) -> bool {
     let statement = statement.trim();
     let starts = |text: &str, words: &[&str]| words.iter().any(|word| text.starts_with(word));
+    let shared = statement.strip_prefix("export ").unwrap_or(statement);
+    if let Some((_, inside)) = shared.strip_prefix("namespace ").and_then(|space| space.split_once('{')) {
+        let inside = inside.rsplit_once('}').map_or(inside, |(inside, _)| inside);
+        return statements(inside).iter().all(|statement| is_type_only(statement));
+    }
     match statement.strip_prefix("export ") {
         Some(shared) => starts(shared, &["interface ", "type ", "declare ", "default interface ", "{", "*"]),
         None if statement.is_empty() || statement == "\"\"" => true,
@@ -253,9 +275,13 @@ fn opens_code(code: &str, lang: Lang) -> bool {
                     rest = rest.split_once('}').map_or("", |(_, after)| after);
                     continue;
                 }
-                let words = header.split(|c: char| !c.is_alphanumeric() && c != '_');
-                let opener = words.rev().find(|word| TYPES.contains(word) || RUN.contains(word));
-                if !opener.is_some_and(|word| TYPES.contains(&word)) {
+                let words = header
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|word| !word.is_empty());
+                let mut before = words.rev().skip_while(|word| !TYPES.contains(word) && !RUN.contains(word));
+                let opens_type = before.next().is_some_and(|word| TYPES.contains(&word));
+                // `func record(...)` 의 record 는 이름이다.
+                if !opens_type || before.next().is_some_and(|word| RUN.contains(&word)) {
                     return true;
                 }
                 header.clear();
@@ -302,7 +328,9 @@ fn without_arguments(code: &str) -> String {
 }
 
 fn is_called_field(statement: &str) -> bool {
-    statement.split_once('=').is_some_and(|(_, value)| value.contains('('))
+    statement
+        .split_once('=')
+        .is_some_and(|(_, value)| ["(", "::", "->"].iter().any(|made| value.contains(made)))
 }
 
 /// 값의 자리에 온 `|`. 패턴과 비트 연산의 `|` 앞에는 다른 값이 있다.
@@ -371,6 +399,10 @@ mod tests {
                 Lang::Java,
                 "@Tags({\"a\"})\npublic interface P {\n  int f(int a) throws E;\n  @Named(value = \"a\") int B = 1;\n}\n",
             ),
+            (
+                Lang::TypeScript,
+                "export namespace E {\n  export type A = string\n  export type B = { c: number }\n}\n",
+            ),
             (Lang::TypeScript, "// const a\nexport type A = { a: string }\nexport * from './b'\n"),
             (
                 Lang::TypeScript,
@@ -408,6 +440,15 @@ mod tests {
             (Lang::Java, "public interface A {\n  @Deprecated long T =\n      now();\n}\n"),
             (Lang::Java, "public record C(int a) {}\n"),
             (Lang::Swift, "struct Flag {\n  var enabled = true\n}\n"),
+            (Lang::Swift, "struct Recorder {\n  func record(_ event: String) {\n  }\n}\n"),
+            (
+                Lang::Java,
+                "interface A {\n  Comparator<String> ORDER = String::compareToIgnoreCase;\n}\n",
+            ),
+            (
+                Lang::TypeScript,
+                "export namespace E {\n  export type A = string\n  export const b = 1\n}\n",
+            ),
             (Lang::TypeScript, "import (\"./a\").then(() => 1)\n"),
             (Lang::Kotlin, "class A {\n  init {\n    f()\n  }\n}\n"),
             (Lang::Kotlin, "val x = load()\n"),
@@ -447,6 +488,8 @@ mod tests {
         assert_eq!(vec!["tests"], test_modules(Lang::Rust, text));
         let text = "#[cfg(all(unix, test))]\nmod a {\n}\n#[cfg(any(test, unix))]\nmod b {\n}\n#[cfg(feature = \"test\")]\nmod c {\n}\n";
         assert_eq!(vec![1..=3], inline_tests(Lang::Rust, text));
+        let text = "#[cfg(test)]\nuse std::{\n    a,\n};\nfn b() {\n}\n#[cfg(all(test, not(windows)))]\nmod c {\n}\n#[cfg(not(test))]\nfn d() {\n}\n#[cfg(all(unix, any(test, windows)))]\nfn e() {\n}\n";
+        assert_eq!(vec![1..=4, 7..=9], inline_tests(Lang::Rust, text));
     }
 
     #[test]

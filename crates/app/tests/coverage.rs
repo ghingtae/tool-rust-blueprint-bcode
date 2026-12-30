@@ -168,6 +168,23 @@ fn a_path_that_goes_up_is_followed() -> Check {
     service.write("r.info", &lcov(&[(own, 1, 0), (shared, 1, 1)]))?;
     let (code, floor, shown) = service.run(&["floor", "r.info"])?;
     assert!(code == Some(0) && floor.contains("total = 66.6"), "{floor} {shown}");
+    fs::remove_file(service.path().join("web/src/ordering/domain/web.py"))?;
+    service.write("r.info", &lcov(&[(shared, 1, 1)]))?;
+    let (code, floor, shown) = service.run(&["floor", "r.info"])?;
+    assert!(
+        code == Some(0) && floor.contains("total = 50.0"),
+        "공용 코드만 지나갔다: {floor} {shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_name_the_disk_writes_apart_is_still_excluded() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    service.write("src/app/\u{1100}\u{1167}\u{11af}\u{110c}\u{1166}.py", "a = 1\n")?;
+    service.write(".githooks/coverage.toml", "exclude = [\"src/app/결제.py\"]\n")?;
+    let (code, _, shown) = service.run(&["check"])?;
+    assert_eq!(Some(0), code, "{shown}");
     Ok(())
 }
 

@@ -282,7 +282,9 @@ not_checked() {
 }
 
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
+pushing=""
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
+  pushing=yes
   # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽고 맨 뒤로 옮긴다. 모르는 꼴은 ? 로 두어 막는다.
   refs="$(sed -e '/^$/d' -e 's/^\(.*\) \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\2 \3 \1/' -e t -e 's/^/? /')" || cannot_look
   asked="" received="" address="$3"
@@ -401,9 +403,9 @@ structure() {
 
 # 기준 파일이 있는 레포만 잰다. 테스트 명령은 보고서를 $BCODE_COVERAGE 폴더에 만든다. 비어 있는 새 폴더라 지난번의 보고서를 읽지 않는다.
 coverage_rule=.githooks/coverage.toml
-# 만들고 있는 커밋(푸시는 HEAD)에 든 파일 $1 의 내용 번호. 들어 있지 않으면 빈 글이다. git commit <파일> 과 -a 는 따로 만든 인덱스를 쓴다.
+# 만들고 있는 커밋(git 이 부른 푸시는 HEAD)에 든 파일 $1 의 내용 번호. 들어 있지 않으면 빈 글이다. git commit <파일> 과 -a 는 따로 만든 인덱스를 쓴다.
 committed() {
-  if [ "$stage" = pre-push ]; then
+  if [ -n "$pushing" ]; then
     git rev-parse -q --verify "HEAD:./$1"
   else
     GIT_INDEX_FILE="${index:-$(git rev-parse --git-path index)}" git rev-parse -q --verify ":./$1"
@@ -412,6 +414,8 @@ committed() {
 
 # 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다. git diff 는 무시하라고 적어 둔 변경을 말하지 않아 내용을 견준다.
 same_as_committed() {
+  # 손으로 돌려 보는 것은 커밋도 푸시도 아니다. 설치하고 첫 커밋 전에 그렇게 확인한다.
+  [ -n "$pushing$index" ] || return 0
   for file in "$coverage_rule" archcheck.toml; do
     [ "$(committed "$file")" != "$(git hash-object "$file")" ] || continue
     echo "bcode: $file 의 지금 내용이 커밋에 들어 있지 않다. git add -f $file 로 넣거나 git restore $file 로 되돌린다." >&2
