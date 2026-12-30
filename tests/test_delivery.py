@@ -168,7 +168,7 @@ class Delivery(unittest.TestCase):
 
     def test_documents_and_settings_do_not_need_a_new_version(self):
         self.assert_ok(self.run_it("claim"))
-        for name in ("Docs/a.md", "Design/a.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
+        for name in ("Docs/a.md", "Design/a.md", "Docs/specs/coupon/tasks.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
             with self.subTest(name=name):
                 (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
                 self.commit(name, "x")
@@ -186,6 +186,21 @@ class Delivery(unittest.TestCase):
                 self.assert_ok(self.run_it("claim"))
                 self.commit(f"{folder}/theme.js", "blue")
                 self.assert_stopped(self.run_it("check"), "버전을 올리고")
+
+    def test_a_config_that_cannot_be_read_is_not_taken_as_no_source(self):
+        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "Docs"\n')
+        self.commit("a.txt", "x")
+        config = self.repo / "archcheck.toml"
+        config.chmod(0)
+        self.addCleanup(config.chmod, 0o644)
+        if os.access(config, os.R_OK):
+            self.skipTest("관리자는 언제나 읽는다")
+        self.assert_stopped(self.run_it("check"), "archcheck.toml 을 읽지 못했다")
+
+    def test_a_config_whose_link_is_broken_is_not_taken_as_no_source(self):
+        (self.repo / "archcheck.toml").symlink_to("없는 파일")
+        self.commit("a.txt", "x")
+        self.assert_stopped(self.run_it("check"), "archcheck.toml 을 읽지 못했다")
 
     def test_only_a_plain_version_is_taken(self):
         for version in ("1.040.0", "01.40.0", "1.40", "v1.40.0", "1.40.0-beta", "1.40.0\n1.41.0", ""):
