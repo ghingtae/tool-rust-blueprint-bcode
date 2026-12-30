@@ -222,7 +222,7 @@ fn without_type_arguments(text: &str) -> String {
 /// Swift 가 함수를 값으로 넘기는 자리(`map(String.init)`, `map(\.count)`, `sorted(by: >)`). 컴파일러가 줄이 있는 클로저로 만든다.
 /// `map(abs)` 처럼 이름만 넘긴 것과 `String.init(3)` 처럼 부른 것은 만들지 않는다.
 fn has_function_value(code: &str) -> bool {
-    const TAKES: [&str; 14] = [
+    const TAKES: [&str; 20] = [
         "map",
         "flatMap",
         "compactMap",
@@ -234,6 +234,12 @@ fn has_function_value(code: &str) -> bool {
         "forEach",
         "contains",
         "first",
+        "last",
+        "firstIndex",
+        "lastIndex",
+        "drop",
+        "prefix",
+        "split",
         "allSatisfy",
         "min",
         "max",
@@ -254,6 +260,10 @@ fn has_function_value(code: &str) -> bool {
         if owner.ends_with(['@', '#']) || name == "available" {
             return false;
         }
+        // 조건을 클로저로 감싸 받는다.
+        if ["assert", "precondition"].contains(&name) && !owner.ends_with('.') {
+            return true;
+        }
         let selects = owner.rsplit_once("#selector(").is_some_and(|(_, since)| !since.contains(')'));
         let named = !selects && inside.ends_with(':') && inside.chars().all(|c| is_name(c) || c == ':');
         let takes = owner.ends_with('.') && TAKES.contains(&name);
@@ -265,13 +275,13 @@ fn has_function_value(code: &str) -> bool {
                 // `contains(Flags.debug)` 와 `reduce(Money.zero, add)` 의 앞의 것은 함수가 아니라 값이다.
                 let takes = takes
                     && match name {
-                        "contains" | "first" | "min" | "max" | "sorted" => ["where", "by"].contains(&label),
+                        "map" | "flatMap" | "compactMap" | "mapValues" | "compactMapValues" | "filter" | "forEach" | "allSatisfy" => true,
                         "reduce" => at > 0,
-                        _ => true,
+                        _ => ["where", "by", "while", "whereSeparator"].contains(&label),
                     };
                 let operator = !part.is_empty() && part.chars().all(|c| "+-*/<>=!&|%^~".contains(c));
                 let member = part.contains('.') && part.starts_with(char::is_uppercase) && part.chars().all(|c| is_name(c) || c == '.');
-                operator || (takes && (part.starts_with("\\.") || member))
+                operator || (takes && (part.starts_with('\\') || member))
             })
     })
 }
@@ -507,8 +517,8 @@ fn statements(code: &str) -> Vec<String> {
     let (mut depth, mut goes_on) = (0_i32, false);
     for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let after_header = line.starts_with('{') && found.last().is_some_and(|last| last.contains("interface ") && !last.contains('{'));
-        // `export default load` 의 다음 줄이 `(` 로 시작하면 그 함수를 부르는 것이다.
-        let calls_it = line.starts_with(['(', '['])
+        // `export default load` 의 다음 줄이 `(` 나 템플릿으로 시작하면 그 함수를 부르는 것이다.
+        let calls_it = line.starts_with(['(', '[', '`'])
             && found
                 .last()
                 .and_then(|last| last.trim().strip_prefix("export default "))
@@ -773,17 +783,26 @@ fn without_previews(code: &str) -> String {
     out + rest
 }
 
-/// 클로저 `|a| b` 의 뒤(`a| b ...`)를 보고, 값 하나(`1`, `"a"`, `a`, `-1`)만 돌려주는지 안다. cargo-llvm-cov 는 그런 것을 적지 않는다.
+/// 클로저 `|a| b` 의 뒤(`a| b ...`)를 보고, 값 하나(`()`, `(1)`, `-1.5`, `"a"`, `a`, `u8::MAX`)만 돌려주는지 안다. cargo-llvm-cov 는 그런 것을 적지 않는다.
 fn gives_one_value(rest: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
     let Some((given, body)) = rest.split_once('|') else { return false };
-    let body = body.split([')', ',', ';', ']', '}']).next().unwrap_or("").trim();
-    let number = body
-        .strip_prefix('-')
-        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-    let plain = body.strip_prefix('-').filter(|_| number).unwrap_or(body);
-    let is_text = plain == "\"\"";
-    given.chars().all(|c| is_name(c) || ":, ".contains(c)) && !plain.is_empty() && (is_text || plain.chars().all(is_name))
+    let mut depth = 0_i32;
+    let end = body.find(|c| {
+        depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));
+        depth < 0 || (depth == 0 && ",;".contains(c))
+    });
+    let body = body.get(..end.unwrap_or(body.len())).unwrap_or("").trim();
+    let inside = body.strip_prefix('(').and_then(|inside| inside.strip_suffix(')'));
+    let value = inside.unwrap_or(body).trim();
+    let number = value.strip_prefix('-').unwrap_or(value);
+    let is_number = number.starts_with(|c: char| c.is_ascii_digit()) && number.chars().all(|c| is_name(c) || c == '.');
+    let is_path = value.chars().all(|c| is_name(c) || c == ':') && (!value.is_empty() || inside.is_some());
+    // 글자의 안은 이미 비웠다. `b"a"` 는 `b""` 다.
+    let is_text = ["", "b", "r", "br", "c"]
+        .iter()
+        .any(|kind| value.strip_prefix(kind).is_some_and(|text| text == "\"\"" || text == "''"));
+    given.chars().all(|c| is_name(c) || ":, ".contains(c)) && (is_number || is_path || is_text)
 }
 
 /// 값의 자리에 온 `|`. 패턴과 비트 연산의 `|` 앞에는 다른 값이 있다.
@@ -841,6 +860,13 @@ mod tests {
             (Lang::Rust, "pub static L: LazyLock<&str> = LazyLock::new(|| \"a\");\n"),
             (Lang::Rust, "pub static L: fn(u8) -> u8 = |a: u8| a;\n"),
             (Lang::Rust, "pub static L: fn() -> i8 = || -1;\n"),
+            (Lang::Rust, "pub static L: fn() = || ();\n"),
+            (Lang::Rust, "pub static L: fn() -> f64 = || 1.5;\n"),
+            (Lang::Rust, "pub static L: fn() -> u8 = || (1);\n"),
+            (Lang::Rust, "pub static L: fn() -> u8 = || b'a';\n"),
+            (Lang::Rust, "pub static L: fn() -> char = || 'a';\n"),
+            (Lang::Rust, "pub static L: fn() -> &'static str = || r\"a\";\n"),
+            (Lang::Rust, "pub static L: fn() -> u8 = || std::u8::MAX;\n"),
             // SwiftPM 은 미리보기를 적지 않는다.
             (Lang::Swift, "import SwiftUI\n#Preview { Profile() }\n"),
             (
@@ -900,6 +926,8 @@ mod tests {
             ),
             (Lang::Swift, "enum T { static let a = #selector(C.go(_:)) }\n"),
             (Lang::Swift, "enum T { static let a = all.contains(Flags.debug) }\n"),
+            (Lang::Swift, "enum T { static let a = all.firstIndex(of: Flags.debug) }\n"),
+            (Lang::Swift, "enum T { static let a = rule.assert(1) }\n"),
             (Lang::Swift, "enum T { static let a = [1].reduce(Money.zero, add) }\n"),
             (Lang::Swift, "#if os(iOS) && DEBUG\n  let a = 1\n#else\n  let a = 2\n#endif\n"),
             (Lang::Python, ""),
@@ -930,6 +958,10 @@ mod tests {
             (Lang::Rust, "pub static L: LazyLock<String> = LazyLock::new(|| String::new());\n"),
             (Lang::Rust, "pub static L: LazyLock<Vec<u8>> = LazyLock::new(|| vec![1]);\n"),
             (Lang::Rust, "pub static L: LazyLock<u8> = LazyLock::new(|| { 1 });\n"),
+            (Lang::Rust, "pub static L: fn(&(u8, u8)) -> u8 = |a| a.0;\n"),
+            (Lang::Rust, "pub static L: fn() -> (u8, u8) = || (1, 2);\n"),
+            (Lang::Rust, "pub static L: fn() -> Option<u8> = || Some(1);\n"),
+            (Lang::Rust, "pub static L: fn() -> &'static u8 = || &1;\n"),
             (Lang::Rust, "pub static L: fn(u8) -> (u8, u8) = |a| (a, 1);\n"),
             (Lang::Rust, "pub static L: fn(&u8) -> u8 = |a| *a;\n"),
             (
@@ -963,6 +995,18 @@ mod tests {
             (Lang::Swift, "enum T { static let a = [1].map(String.init(_:)) }\n"),
             (Lang::Swift, "enum T { static let a: (Int) -> String = String.init }\n"),
             (Lang::Swift, "enum T { static let a = [\"a\"].map(\\.count) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].map(\\String.count) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].last(where: \\.isEmpty) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].firstIndex(where: \\.isEmpty) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].drop(while: \\.isEmpty) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].prefix(while: \\.isEmpty) }\n"),
+            (Lang::Swift, "enum T { static let a = [\"a\"].lastIndex(where: \\.isEmpty) }\n"),
+            (
+                Lang::Swift,
+                "enum T { static let a = \"a b\".split(whereSeparator: \\.isWhitespace) }\n",
+            ),
+            (Lang::Swift, "enum T { static let a: () = assert(1 < 2) }\n"),
+            (Lang::Swift, "enum T { static let a: () = precondition(1 < 2, \"b\") }\n"),
             (Lang::Swift, "enum T { static let a = [3, 1].sorted(by: >) }\n"),
             (Lang::Swift, "enum T { static let a = [3, 1].reduce(0, +) }\n"),
             (Lang::Swift, "enum T { static let a = [1].map(Rule.apply) }\n"),
@@ -1057,6 +1101,7 @@ mod tests {
             "import x from './x'\nexport default x < 1 ? 1 : load()\n",
             "export default x\n  .load()\n",
             "export default css`padding: 12px;`\n",
+            "export default css\n`padding: 12px;`\n",
             "export default css `padding: 12px;`\n",
             "export default styled.div\n`padding: 12px;`\n",
             "export default { url: window.location.origin + '/api' }\n",

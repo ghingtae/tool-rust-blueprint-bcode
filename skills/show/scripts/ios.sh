@@ -9,6 +9,9 @@
 set -eu
 unset CDPATH
 
+# 스킴의 $(이름) 은 부른 셸의 환경 변수를 읽는다. 아래에서 쓰는 변수가 같은 이름(app, scheme)의 것을 덮기 전에 담아 둔다.
+shell_values="$(python3 -I -c 'import json, os; print(json.dumps(dict(os.environ)))')"
+
 # 기기의 이름은 "bcode show <프로세스>-<시각>" 이다. 사용자가 비슷하게 지은 이름과 겹치지 않게 끝까지 견준다.
 prefix="bcode show"
 
@@ -203,42 +206,55 @@ CHANGES = {
     "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", units(text)),
 }
 
-def parted(text):
-    """괄호 밖의 : 에서 나눈다. default 의 값에 든 $(URL:lower) 는 나누지 않는다."""
-    parts, depth = [""], 0
-    for c in text:
-        depth = max(0, depth + (c in "([{") - (c in ")]}"))
-        if c == ":" and not depth:
+CLOSES = {"(": ")", "[": "]", "{": "}"}
+
+def parted(text, closes):
+    """closes 로 닫힐 때까지를 : 에서 나누고, 남은 글과 함께 낸다. 안에 든 $(URL:lower) 는 나누지 않는다. 보통의 괄호는 글자다."""
+    parts, open_ones, before = [""], [closes], ""
+    for at, c in enumerate(text):
+        if c == open_ones[-1]:
+            open_ones.pop()
+            if not open_ones:
+                return parts, text[at + 1:]
+        elif before == "$" and c in CLOSES:
+            open_ones.append(CLOSES[c])
+        if c == ":" and len(open_ones) == 1:
             parts.append("")
         else:
             parts[-1] += c
-    return parts
+        before = c
+    return parts, ""
 
+shell = json.loads(os.environ["SHELL_VALUES"])
 looking = []
 def named(name):
     """프로젝트가 정한 값. 없으면 셸의 환경 변수다(CI 와 xcodebuild 를 부른 셸이 서버를 고르기도 한다). 어디에도 없으면 None 이다."""
+    if name == "SDKROOT" and "SDK_NAME" in b:
+        # 빌드 설정을 물으면 경로를 내지만, 스킴에는 이름을 넣는다.
+        name = "SDK_NAME"
     if name in b:
         return str(b[name])
-    if name not in os.environ or name in looking:
+    if name not in shell or name in looking:
         return None
     # 환경 변수의 글에 든 $(이름) 도 바꾼다.
     looking.append(name)
-    value = filled(os.environ[name])
+    value = filled(shell[name])
     looking.pop()
     return value
 
-def value_of(inside):
-    name, *changes = parted(inside)
-    value = named(filled(name)) or ""
+def value_of(name, *changes):
+    value, spare = named(filled(name)) or "", False
     for change in changes:
         if change.startswith("default="):
             # 기본값을 쓰면 뒤의 변환은 하지 않는다.
             if not value:
                 return filled(change[len("default="):])
+            spare = True
         elif change in CHANGES:
             value = CHANGES[change](value)
-        else:
-            sys.exit("show: 스킴의 실행 설정에 있는 $(" + inside + ") 의 " + change + " 를 바꿀 줄 모른다")
+        elif not spare:
+            # 기본값의 : 뒤는 변환이 아니라 값의 나머지(`default=http://b`)일 수 있다. Xcode 도 넘긴다.
+            sys.exit("show: 스킴의 실행 설정에 있는 $(" + ":".join([name, *changes]) + ") 의 " + change + " 를 바꿀 줄 모른다")
     return value
 
 def filled(text):
@@ -249,15 +265,9 @@ def filled(text):
         if text.startswith("$"):
             # $$ 는 글자 $ 다.
             done, text = done + "$", text[1:]
-        elif text[:1] in ("(", "{", "["):
-            opens, closes = text[0], ")}]"["({[".index(text[0])]
-            depth, end = 0, len(text)
-            for at, c in enumerate(text):
-                depth += (c == opens) - (c == closes)
-                if not depth:
-                    end = at
-                    break
-            done, text = done + value_of(text[1:end]), text[end + 1:]
+        elif text[:1] in CLOSES:
+            parts, text = parted(text[1:], CLOSES[text[0]])
+            done += value_of(*parts)
         else:
             # 괄호가 없으면 정한 이름만 바꾼다. 점도 이름의 글자로 본다.
             name = re.match(r"(?:[A-Za-z_][A-Za-z0-9_.]*)?", text)[0]
@@ -343,7 +353,7 @@ read_settings() {
     grep 'error:' "$log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
   }
-  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json" "$asked")"
+  app="$(printf '%s' "$settings" | SHELL_VALUES="$shell_values" app_of "$scheme" "$file" "$work/run.json" "$asked")"
   configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
 }
 

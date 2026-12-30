@@ -50,10 +50,12 @@ struct Record<'a> {
     /// 함수와 분기가 시작하는 줄. Vitest 는 `export default JSON.parse(a ?? b)` 에 분기만 적고 줄은 0 이라고 한다.
     starts: BTreeMap<u64, bool>,
     functions: BTreeMap<&'a str, u64>,
+    /// 읽지 못한 함수나 분기. 줄이 있으면 쓰지 않으므로 줄이 없을 때만 실패다.
+    unread: Option<&'a str>,
 }
 
 impl<'a> Record<'a> {
-    /// 함수(`FN`, `FNDA`)와 분기(`BRDA`). 줄이 있는 파일에서는 쓰지 않으므로, 모르는 모양은 넘긴다.
+    /// 함수(`FN`, `FNDA`)와 분기(`BRDA`).
     fn read_start(&mut self, line: &'a str) {
         let number = |text: Option<&str>| text.and_then(|n| n.parse::<u64>().ok());
         let (kind, data) = line.split_once(':').unwrap_or((line, ""));
@@ -63,6 +65,8 @@ impl<'a> Record<'a> {
                 if let (Some(at), Some(name)) = (number(parts.next()), parts.next_back()) {
                     self.functions.insert(name, at);
                     self.starts.entry(at).or_default();
+                } else {
+                    self.unread = Some(line);
                 }
             }
             "FNDA" => {
@@ -74,6 +78,8 @@ impl<'a> Record<'a> {
             "BRDA" => {
                 if let Some(at) = number(parts.next()) {
                     *self.starts.entry(at).or_default() |= number(parts.next_back()).is_some_and(|times| times > 0);
+                } else {
+                    self.unread = Some(line);
                 }
             }
             _ => {}
@@ -109,6 +115,13 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     }
     if current.is_some() {
         return Err("LCOV 가 중간에서 끊겼다".to_owned());
+    }
+    if let Some(line) = files
+        .values()
+        .filter(|record| record.lines.is_empty())
+        .find_map(|record| record.unread)
+    {
+        return Err(format!("LCOV 의 줄을 읽지 못했다: {line}"));
     }
     let files = files.into_iter().map(|(path, record)| Reported {
         at: ReportedAt::Path(path.to_owned()),
@@ -279,6 +292,11 @@ mod tests {
         ] {
             let found = report(&format!("SF:a.ts\n{text}end_of_record\n")).unwrap();
             assert_eq!(Lines { covered, total }, found[0].hits.lines(), "{text}");
+        }
+        // 줄이 0 이면 함수와 분기가 결과가 된다. 읽지 못하고 넘기면 재지 않은 파일이 빠진다.
+        for broken in ["FN:f\n", "BRDA:a,0,0,1\n", "FN:\n"] {
+            assert!(report(&format!("SF:a.ts\n{broken}LF:0\nend_of_record\n")).is_err(), "{broken}");
+            assert!(report(&format!("SF:a.ts\n{broken}DA:1,1\nend_of_record\n")).is_ok(), "{broken}");
         }
         assert!(report("SF:a.py\nDA:1\nend_of_record\n").is_err());
         assert!(report("SF:a.py\nDA:1,1\nSF:b.py\nDA:1,1\nend_of_record\n").is_err());

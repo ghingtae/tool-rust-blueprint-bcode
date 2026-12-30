@@ -25,6 +25,9 @@ if args[1] == os.environ.get("FAIL"):
     sys.exit("fail")
 if args[:2] == ["simctl", "list"]:
     runtimes = os.environ.get("RUNTIMES", "27-2").split()
+    if "available" not in args:
+        # 지운 시스템의 기기도 목록에는 남는다.
+        runtimes.append("99-0")
     print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-" + r: devices for r in runtimes}}))
     if os.environ.get("BROKEN"):
         sys.exit(9)
@@ -66,13 +69,14 @@ elif args[1] == "delete":
     devices = [d for d in devices if d["udid"] not in args[2:]]
 elif args[:3] == ["xcresulttool", "export", "attachments"]:
     out = args[args.index("--output-path") + 1]
-    names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + ".png" for n in "12"]
+    kind = os.environ.get("KIND", "png")
+    names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + "." + kind for n in "12"]
     for n, name in enumerate(names):
-        open(f"{out}/{n}.png", "w").write(str(n))
+        open(f"{out}/{n}.{kind}", "w").write(str(n))
     # 로그도 첨부로 남는다.
     open(f"{out}/log.txt", "w").write("로그")
     log = {"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}
-    shots = [{"exportedFileName": f"{n}.png", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
+    shots = [{"exportedFileName": f"{n}.{kind}", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
     if os.environ.get("EMPTY"):
         shots = []
     if os.environ.get("CASE"):
@@ -231,19 +235,19 @@ class ShowIos(unittest.TestCase):
         """빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다."""
         (self.schemes / "App.xcscheme").write_text(
             """<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable>
-            <CommandLineArguments><CommandLineArgument argument="-UseMocks 'YES NO'" isEnabled="YES"/><CommandLineArgument argument="-Off" isEnabled="NO"/></CommandLineArguments>
+            <CommandLineArguments><CommandLineArgument argument="-UseMocks 'YES NO'" isEnabled="YES"/><CommandLineArgument argument="-server $(CONFIGURATION)" isEnabled="YES"/><CommandLineArgument argument="-Off" isEnabled="NO"/></CommandLineArguments>
             <EnvironmentVariables><EnvironmentVariable key="API_ENV" value="sandbox-$(CONFIGURATION)" isEnabled="YES"/><EnvironmentVariable key="OFF" value="1" isEnabled="NO"/></EnvironmentVariables>
             </LaunchAction><TestAction><EnvironmentVariables><EnvironmentVariable key="TEST" value="1" isEnabled="YES"/></EnvironmentVariables></TestAction></Scheme>"""
         )
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual([["-UseMocks", "YES NO"], {"SIMCTL_CHILD_API_ENV": "sandbox-Staging"}], json.loads((self.home / "launched").read_text()))
-        self.assertIn("실행 설정 인자 2개, 환경 변수 API_ENV\n", r.stdout)
+        self.assertEqual([["-UseMocks", "YES NO", "-server", "Staging"], {"SIMCTL_CHILD_API_ENV": "sandbox-Staging"}], json.loads((self.home / "launched").read_text()))
+        self.assertIn("실행 설정 인자 4개, 환경 변수 API_ENV\n", r.stdout)
         self.assertNotIn("sandbox", r.stdout, "값에는 비밀이 있을 수 있다")
 
     def test_the_values_of_the_scheme_are_filled_as_xcode_fills_them(self):
         made = json.loads((self.home / "settings").read_text())
-        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "FACE": "😀xé", "SERVER": "", "POINTER": "NAME"}
+        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "FACE": "😀xé", "SERVER": "", "POINTER": "NAME", "SDKROOT": "/Xcode/iPhoneSimulator27.2.sdk", "SDK_NAME": "iphonesimulator27.2"}
         (self.home / "settings").write_text(json.dumps(made))
         run = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         for value, filled in {
@@ -257,6 +261,16 @@ class ShowIos(unittest.TestCase):
             "$(NOT_SET:default=STAGE:lower)": "STAGE",
             "$(NOT_SET:upper:default=q)": "q",
             "$(NOT_SET:default=(a))z": "(a)z",
+            # 값 안의 보통 괄호는 콜론을 감싸지 않는다. $ 다음의 괄호만 감싼다.
+            "$(NOT_SET:default=[::1])": "[",
+            "$(NOT_SET:default={test:foo})": "{test",
+            "$(NOT_SET:default=(a:b)c:upper)": "(ac:upper)",
+            "$(NOT_SET:default=${URL:upper}):lower)": "HTTPS://H:1/A:lower)",
+            "$(NOT_SET:default=$[URL:upper]:lower)": "HTTPS://H:1/A",
+            "$(CONFIGURATION:default=[::1])": "Staging",
+            "$(SDKROOT)": "iphonesimulator27.2",
+            # 스크립트가 안에서 쓰는 이름이어도 셸의 값이다.
+            "$(configuration) $(app) $(scheme) $(log)": "mine-1 mine-2 mine-3 mine-4",
             "$(CONFIGURATION:default=b)": "Staging",
             "$(CONFIGURATION:default=a/b:upper)": "STAGING",
             "$(CONFIGURATION:default=$(URL):upper)": "STAGING",
@@ -279,7 +293,7 @@ class ShowIos(unittest.TestCase):
         }.items():
             with self.subTest(value):
                 (self.schemes / "App.xcscheme").write_text(run.format(value))
-                r = self.ios("open", str(self.project), "App", SHELL_ENV="sandbox", SHELL_REF="$(CONFIGURATION)", SHELL_ITSELF="$(SHELL_ITSELF)", SERVER="shell")
+                r = self.ios("open", str(self.project), "App", SHELL_ENV="sandbox", SHELL_REF="$(CONFIGURATION)", SHELL_ITSELF="$(SHELL_ITSELF)", SERVER="shell", configuration="mine-1", app="mine-2", scheme="mine-3", log="mine-4")
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual({"SIMCTL_CHILD_A": filled}, json.loads((self.home / "launched").read_text())[1])
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
@@ -791,6 +805,9 @@ class ShowIos(unittest.TestCase):
         self.assertIn("남긴 화면이 없다", r.stderr)
         self.assertEqual(0, self.ios("shots", "ui.xcresult", str(other), CASE="1").returncode)
         self.assertEqual(["0", "1"], sorted(p.read_text() for p in other.iterdir()))
+        for kind in ("jpg", "jpeg", "heic"):
+            self.assertEqual(0, self.ios("shots", "ui.xcresult", str(self.home / kind), KIND=kind).returncode, kind)
+            self.assertEqual({f"Home.{kind}", f"Home (2).{kind}"}, {p.name for p in (self.home / kind).iterdir()})
 
 
 if __name__ == "__main__":

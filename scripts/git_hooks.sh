@@ -194,7 +194,7 @@ makes_report() {
   sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' "$1" |
     awk '
       # 들여 쓴 선언도 있다. 여는 줄과 같은 칸의 } 에서 끝난다.
-      !on && /^[[:space:]]*run_tests[[:space:]]*\(\)/ { on = 1; match($0, /^[[:space:]]*/); close_at = substr($0, 1, RLENGTH) "}" }
+      !on && /^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)/ { on = 1; match($0, /^[[:space:]]*/); close_at = substr($0, 1, RLENGTH) "}" }
       on { print }
       on && (index($0, close_at) == 1 || /^[[:space:]]*run_tests.*}[[:space:]]*$/) { exit }' | grep -q BCODE_COVERAGE
 }
