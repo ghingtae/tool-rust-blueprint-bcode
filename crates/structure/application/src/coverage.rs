@@ -98,7 +98,7 @@ pub fn measure(
         let text = text_of(&source.file)?;
         let tests = port.inline_tests(source.lang, &text);
         let hits = measured.remove(source.path.as_str()).map(|hits: Hits| hits.without(&tests));
-        // TypeScript 의 도구(V8, Istanbul)는 부르지 않은 파일도 읽어, 실행할 줄이 없으면 이름만 적는다. 빈 클래스와 다시 내보내기가 그렇다.
+        // TypeScript 의 도구(V8, Istanbul)는 부르지 않은 파일도 읽어, 줄도 함수도 분기도 없으면 이름만 적는다. 빈 클래스와 다시 내보내기가 그렇다.
         // 다른 언어에서 줄이 하나도 없는 파일은 재지 못한 것이다.
         if source.lang == Lang::TypeScript && hits.as_ref().is_some_and(|hits| hits.lines().total == 0) {
             continue;
@@ -268,11 +268,11 @@ fn source_at<'s>(
     known: &BTreeMap<String, &'s str>,
 ) -> Result<Option<&'s str>, CoverageError> {
     let path = joined(folder, shown);
-    // 설정 폴더 밖의 소스 폴더는 절대 경로로 안다.
-    if path.starts_with("../") {
-        return on_disk(&workspace.config_dir.join_raw(&path), workspace, known);
+    if let Some(source) = known.get(&path) {
+        return Ok(Some(*source));
     }
-    Ok(known.get(&path).copied())
+    // 설정 폴더 밖의 소스 폴더, 링크, macOS 에서 대소문자가 다른 이름은 디스크에서 찾아야 안다.
+    on_disk(&workspace.config_dir.join_raw(&path), workspace, known)
 }
 
 /// 상대 경로는 도구를 돌린 폴더 기준인데, 보고서에는 그 폴더가 없다. 한 보고서의 폴더는 하나이므로, 적힌 파일이 가장 많이 있는 곳을 고른다.

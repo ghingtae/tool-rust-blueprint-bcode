@@ -144,8 +144,9 @@ class CoverageHook(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
 
     def test_a_rule_changed_while_the_tests_run_is_not_used(self):
-        self.install(test='cp report.info "$BCODE_COVERAGE/" 2>/dev/null; if [ -e lower ]; then echo "minimum = 0" > .githooks/coverage.toml; fi')
-        self.commit()
+        self.install(test='cp report.info "$BCODE_COVERAGE/" 2>/dev/null || true; if [ -e lower ]; then echo "minimum = 0" > .githooks/coverage.toml; fi')
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
         self.measured(rule=(1, 10))
         self.write("lower", "")
         r = self.commit()
@@ -200,7 +201,8 @@ class CoverageHook(unittest.TestCase):
         commands = self.repo / ".githooks/commands.sh"
         commands.write_text(commands.read_text().replace("run_tests() {", 'run_tests() {\n  # TODO "$BCODE_COVERAGE"\n  true # "$BCODE_COVERAGE"').replace("build() {", 'build() {\n  echo "$BCODE_COVERAGE"'))
         self.assertEqual(3, commands.read_text().count("BCODE_COVERAGE"))
-        self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+        self.git("add", ".githooks/commands.sh")
+        self.assertEqual(0, self.run_in("sh", str(SCRIPT), "install", str(self.repo)).returncode)
         self.assertFalse(self.rule.exists(), "설명과 빌드 명령에만 적혀 있다")
         self.write(self.PATHS["rule"], "x = 1\n")
         self.assertEqual(0, self.commit().returncode)

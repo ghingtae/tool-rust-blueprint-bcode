@@ -222,9 +222,34 @@ fn a_script_the_tool_read_and_found_no_lines_in_is_not_missing() -> Check {
     )?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(0) && shown.contains("전체 100.0%"), "{shown}");
+    // 줄이 0 이어도 지나가지 않은 분기가 있으면 실행할 코드다.
+    let branch = format!(
+        "{}SF:{words}\nLF:0\nBRDA:1,0,0,0\nBRDA:1,0,1,0\nend_of_record\n",
+        lcov(&[(rule, 1, 0)])
+    );
+    service.write("r.info", &branch)?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("전체 50.0%"), "{shown}");
     service.write("r.info", &lcov(&[(rule, 1, 0)]))?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(1) && shown.contains("words.ts"), "{shown}");
+    Ok(())
+}
+
+/// 소스 폴더가 링크면 도구는 링크의 이름을 적기도 한다.
+#[cfg(unix)]
+#[test]
+fn a_report_that_names_the_link_is_matched() -> Check {
+    let service = Service::new(&[("code", "python")])?;
+    service.write("code/ordering/domain/a.py", "a = 1\n")?;
+    std::os::unix::fs::symlink("code", service.path().join("src"))?;
+    service.write(
+        "archcheck.toml",
+        "contexts = [\"ordering\"]\n[[root]]\npath = \"src\"\nlang = \"python\"\n",
+    )?;
+    service.write("r.info", &lcov(&[("src/ordering/domain/a.py", 1, 1)]))?;
+    let (code, floor, shown) = service.run(&["floor", "r.info"])?;
+    assert!(code == Some(0) && floor.contains("total = 50.0"), "{floor} {shown}");
     Ok(())
 }
 

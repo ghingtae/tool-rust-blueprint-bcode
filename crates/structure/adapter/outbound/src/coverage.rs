@@ -43,9 +43,47 @@ pub(crate) fn report(text: &str) -> Result<Vec<Reported>, String> {
     }
 }
 
+/// LCOV 가 한 파일에 적은 것.
+#[derive(Default)]
+struct Record<'a> {
+    lines: BTreeMap<u64, bool>,
+    /// 함수와 분기가 시작하는 줄. Vitest 는 `export default JSON.parse(a ?? b)` 에 분기만 적고 줄은 0 이라고 한다.
+    starts: BTreeMap<u64, bool>,
+    functions: BTreeMap<&'a str, u64>,
+}
+
+impl<'a> Record<'a> {
+    /// 함수(`FN`, `FNDA`)와 분기(`BRDA`). 줄이 있는 파일에서는 쓰지 않으므로, 모르는 모양은 넘긴다.
+    fn read_start(&mut self, line: &'a str) {
+        let number = |text: Option<&str>| text.and_then(|n| n.parse::<u64>().ok());
+        let (kind, data) = line.split_once(':').unwrap_or((line, ""));
+        let mut parts = data.split(',');
+        match kind {
+            "FN" => {
+                if let (Some(at), Some(name)) = (number(parts.next()), parts.next_back()) {
+                    self.functions.insert(name, at);
+                    self.starts.entry(at).or_default();
+                }
+            }
+            "FNDA" => {
+                let called = number(parts.next()).is_some_and(|times| times > 0);
+                if let Some(at) = parts.next().and_then(|name| self.functions.get(name)) {
+                    *self.starts.entry(*at).or_default() |= called;
+                }
+            }
+            "BRDA" => {
+                if let Some(at) = number(parts.next()) {
+                    *self.starts.entry(at).or_default() |= number(parts.next_back()).is_some_and(|times| times > 0);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 한 파일이 여러 번 나올 수 있다(테스트 실행마다 하나). 줄마다 한 번이라도 지나갔으면 덮은 것이다.
 fn lcov(text: &str) -> Result<Vec<Reported>, String> {
-    let mut files: BTreeMap<&str, BTreeMap<u64, bool>> = BTreeMap::new();
+    let mut files: BTreeMap<&str, Record> = BTreeMap::new();
     let mut current = None;
     for line in text.lines() {
         if let Some(path) = line.strip_prefix("SF:") {
@@ -61,18 +99,20 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             let number = parts.next().and_then(|n| n.parse::<u64>().ok());
             // 큰 횟수를 1e+06 처럼 적는 도구가 있다.
             let hits = parts.next().and_then(|n| n.parse::<f64>().ok());
-            let (Some(lines), Some(number), Some(hits)) = (current.and_then(|path| files.get_mut(path)), number, hits) else {
+            let (Some(record), Some(number), Some(hits)) = (current.and_then(|path| files.get_mut(path)), number, hits) else {
                 return Err(format!("LCOV 의 줄을 읽지 못했다: {line}"));
             };
-            *lines.entry(number).or_default() |= hits > 0.0;
+            *record.lines.entry(number).or_default() |= hits > 0.0;
+        } else if let Some(record) = current.and_then(|path| files.get_mut(path)) {
+            record.read_start(line);
         }
     }
     if current.is_some() {
         return Err("LCOV 가 중간에서 끊겼다".to_owned());
     }
-    let files = files.into_iter().map(|(path, lines)| Reported {
+    let files = files.into_iter().map(|(path, record)| Reported {
         at: ReportedAt::Path(path.to_owned()),
-        hits: Hits::by_line(lines),
+        hits: Hits::by_line(if record.lines.is_empty() { record.starts } else { record.lines }),
     });
     Ok(files.collect())
 }
@@ -230,6 +270,16 @@ mod tests {
     #[test]
     fn a_report_cut_in_the_middle_is_an_error() {
         assert!(report("SF:a.py\nDA:1,1\n").is_err());
+        // 줄이 0 이어도 함수와 분기가 있으면 그것으로 안다. 줄이 있으면 줄만 센다.
+        for (text, covered, total) in [
+            ("FN:1,f\nFNDA:0,f\nLF:0\nBRDA:3,0,0,0\nBRDA:3,0,1,-\n", 0, 2),
+            ("FN:1,f\nFN:2,g\nFNDA:2,f\nFNDA:0,g\nBRDA:3,0,0,0\nBRDA:3,0,1,4\n", 2, 3),
+            ("FN:1,f\nFNDA:0,f\nBRDA:3,0,0,0\nDA:2,1\n", 1, 1),
+            ("LF:0\nBRF:0\n", 0, 0),
+        ] {
+            let found = report(&format!("SF:a.ts\n{text}end_of_record\n")).unwrap();
+            assert_eq!(Lines { covered, total }, found[0].hits.lines(), "{text}");
+        }
         assert!(report("SF:a.py\nDA:1\nend_of_record\n").is_err());
         assert!(report("SF:a.py\nDA:1,1\nSF:b.py\nDA:1,1\nend_of_record\n").is_err());
         assert!(report(r#"{"data":[{"files":[{"filename":"a"}]}]}"#).is_err());

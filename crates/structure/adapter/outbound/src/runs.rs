@@ -46,6 +46,8 @@ pub(crate) fn inline_tests(lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
     if lang != Lang::Rust {
         return Vec::new();
     }
+    // 여러 줄 문자열에 든 `}` 와 설명을 코드로 읽지 않는다.
+    let text = &bare(lang, text);
     if only_for_tests(text) {
         return std::iter::once(1..=u64::MAX).collect();
     }
@@ -65,13 +67,12 @@ pub(crate) fn inline_tests(lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
             continue;
         };
         let closing = format!("{}}}", line.get(..line.len() - trimmed.len()).unwrap_or(""));
-        let said = |line: &str| line.split(" //").next().unwrap_or(line).trim_end().to_owned();
-        let ends = |item: &str| [item.trim_end(), &said(item)].iter().any(|item| item.ends_with([';', '}']));
+        let ends = |item: &str| item.trim_end().ends_with([';', '}']);
         if !ends(same_line) {
             let mut opened = same_line.trim_end().ends_with('{');
             for (number, line) in lines.by_ref() {
                 end = number;
-                if said(line).trim_end_matches(';') == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
+                if line.trim_end().trim_end_matches(';') == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
                     break;
                 }
                 opened |= line.trim_end().ends_with('{');
@@ -94,7 +95,7 @@ fn only_for_tests(text: &str) -> bool {
 
 /// `#[cfg(test)] mod support;` 로 따로 둔 파일.
 pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<TestModule> {
-    if lang == Lang::Rust && only_for_tests(text) {
+    if lang == Lang::Rust && only_for_tests(&bare(lang, text)) {
         return text.lines().filter_map(module_in).collect();
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -171,7 +172,7 @@ fn python_runs(text: &str) -> bool {
     rest.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// 설명을 빼고 문자열의 속을 비운 글. 줄은 그대로 나뉜다. 닫히지 않은 것은 설명이나 문자열이 아닐 수 있어 남긴다.
+/// 설명을 빼고 문자열의 속을 비운 글. 줄의 번호는 그대로다. 닫히지 않은 것은 설명이나 문자열이 아닐 수 있어 남긴다.
 fn bare(lang: Lang, text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -181,12 +182,22 @@ fn bare(lang: Lang, text: &str) -> String {
             continue;
         }
         if let Some((comment, after)) = rest.strip_prefix("/*").and_then(|inside| inside.split_once("*/")) {
-            out.push(if comment.contains('\n') { '\n' } else { ' ' });
+            out.push(' ');
+            out.extend(comment.chars().filter(|c| *c == '\n'));
             rest = after;
             continue;
         }
-        if let Some(after) = after_string(lang, rest) {
+        // `r#"` 의 r 앞에 다른 글자가 있으면 이름의 끝이다. br, cr 는 문자열이다.
+        let mut before = out.chars().rev().skip_while(|c| ['b', 'c'].contains(c));
+        let is_raw = lang == Lang::Rust && !before.next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if let Some(after) = is_raw
+            .then(|| after_raw_string(rest))
+            .flatten()
+            .or_else(|| after_string(lang, rest))
+        {
             out.push_str("\"\"");
+            let inside = rest.get(..rest.len() - after.len()).unwrap_or("");
+            out.extend(inside.chars().filter(|c| *c == '\n'));
             rest = after;
             continue;
         }
@@ -196,8 +207,32 @@ fn bare(lang: Lang, text: &str) -> String {
     out
 }
 
+/// Rust 의 `r#"..."#`. 속의 따옴표와 `\` 는 글자다.
+fn after_raw_string(text: &str) -> Option<&str> {
+    let marked = text.strip_prefix('r')?;
+    let inside = marked.trim_start_matches('#').strip_prefix('"')?;
+    let marks = "#".repeat(marked.len() - inside.len() - 1);
+    inside.split_once(&format!("\"{marks}")).map(|(_, after)| after)
+}
+
+/// Rust 의 글자 `'"'`, `'\''`. 수명(`'a`)은 아니다.
+fn after_char(text: &str) -> Option<&str> {
+    let inside = text.strip_prefix('\'')?;
+    let mut chars = inside.chars();
+    match chars.next()? {
+        '\\' => {
+            chars.next();
+            chars.as_str().split_once('\'').map(|(_, after)| after)
+        }
+        _ => chars.as_str().strip_prefix('\''),
+    }
+}
+
 /// `text` 가 문자열로 시작하면 그 뒤의 글.
 fn after_string(lang: Lang, text: &str) -> Option<&str> {
+    if lang == Lang::Rust && text.starts_with('\'') {
+        return after_char(text);
+    }
     if let Some(inside) = text.strip_prefix("\"\"\"") {
         return inside.split_once("\"\"\"").map(|(_, after)| after);
     }
@@ -564,6 +599,21 @@ mod tests {
         assert_eq!(vec![1..=4, 7..=9], inline_tests(Lang::Rust, text));
         let text = "#[cfg(all(\n    test,\n    any(unix, windows),\n))]\nmod a {\n}\n#[cfg(any(\n    test,\n    unix,\n))]\nfn b() {\n}\n#[allow(\n    x,\n)]\nfn c() {\n}\n";
         assert_eq!(vec![1..=6], inline_tests(Lang::Rust, text));
+    }
+
+    #[test]
+    fn a_brace_in_a_string_does_not_end_the_tests() {
+        for inside in [
+            "    let a = r#\"\n{\n  \"b\": 1\n}\n\"#;",
+            "    let a = \"\n{\n\\\"\n}\n\";",
+            "    /*\n{\n\n}\n */",
+            "    let a = br##\"\n\"#\n{\n}\n\"##;",
+            "    let a = ['\"', '{', '\\''];\n    let b: &'static str = \"\n}\n\";\n",
+        ] {
+            let text = format!("#[cfg(test)]\nmod tests {{\n    fn a() {{\n{inside}\n    }}\n}}\nfn b() {{}}\n");
+            let last = u64::try_from(text.lines().count()).unwrap() - 1;
+            assert_eq!(vec![1..=last], inline_tests(Lang::Rust, &text), "{text}");
+        }
     }
 
     #[test]
