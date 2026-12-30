@@ -4,7 +4,7 @@
 #
 #   ios.sh open <프로젝트 폴더> <스킴> [기기 종류] [-- xcodebuild 인자...]   빌드하고, 설치하고, 켠다. 기기 id 와 고른 프로젝트를 낸다
 #   ios.sh shot <기기 id> <파일.png>                 지금 화면을 찍는다
-#   ios.sh shots <결과.xcresult> <빈 폴더>           UI 테스트가 남긴 화면(XCTAttachment)을 이름대로 꺼낸다
+#   ios.sh shots <결과.xcresult> <새 폴더>           UI 테스트가 남긴 화면(XCTAttachment)을 이름대로 꺼낸다
 #   ios.sh close <기기 id>                           open 이 만든 기기를 끄고 지운다
 set -eu
 unset CDPATH
@@ -47,10 +47,10 @@ if found:
     print(found[-1][0]["deviceTypeIdentifier"], found[-1][1])' "$1"
 }
 
-# 스킴이 실행하는 앱의 "번들 id 경로". 한 스킴이 앱을 여럿 빌드하면 고른 프로젝트의 스킴 파일에서 실행 대상을 찾는다.
+# 스킴이 실행하는 앱의 경로. 한 스킴이 앱을 여럿 빌드하면 고른 프로젝트의 스킴 파일에서 실행 대상을 찾는다.
 app_of() {
   python3 -I -c '
-import getpass, json, pathlib, sys
+import getpass, json, pathlib, subprocess, sys
 import xml.etree.ElementTree as xml
 scheme, project = sys.argv[1], pathlib.Path(sys.argv[2])
 apps = []
@@ -60,7 +60,7 @@ for target in json.load(sys.stdin):
     if target.get("error") or not b:
         sys.exit("show: 타깃 " + target["target"] + " 의 빌드 설정을 읽지 못했다: " + str(target.get("error")))
     if b.get("WRAPPER_EXTENSION") == "app":
-        apps.append((target["target"], b["PRODUCT_BUNDLE_IDENTIFIER"] + " " + b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"]))
+        apps.append((target["target"], b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"]))
 
 def projects(node, folder):
     """워크스페이스에 든 프로젝트. 폴더에만 있는 예제 프로젝트는 들지 않는다."""
@@ -72,6 +72,15 @@ def projects(node, folder):
         elif path.suffix == ".xcodeproj":
             yield path
 
+def target_of(product, near):
+    """Xcode 는 이름이 아니라 식별자로 타깃을 찾는다. 이름은 타깃을 고친 뒤 옛것이 남아 있기도 하다."""
+    where = product.get("ReferencedContainer", "container:").partition(":")[2]
+    file = near / where / "project.pbxproj"
+    if not file.exists():
+        return product.get("BlueprintName")
+    objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
+    return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName")
+
 if len(apps) > 1:
     places = [project]
     if project.suffix == ".xcworkspace":
@@ -82,7 +91,7 @@ if len(apps) > 1:
             file = folder / "xcschemes" / (scheme + ".xcscheme")
             if file.exists():
                 for product in xml.parse(file).findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
-                    run.add(product.get("BlueprintName"))
+                    run.add(target_of(product, place.parent))
     # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다.
     apps = [app for app in apps if app[0] in run] if len(run) == 1 else apps
 if not apps:
@@ -95,21 +104,27 @@ print(apps[0][1])' "$@"
 # 스킴 $1 이 든 프로젝트. 워크스페이스가 있으면 그것이 먼저다. 여럿이면 스킴이 든 것을 고르고, 그래도 여럿이면 짐작하지 않는다.
 project_with() {
   scheme="$1"
+  # 하나뿐이면 묻지 않는다. 목록을 읽는 데 오래 걸리기도 한다.
+  only="$(for file in *.xcworkspace *.xcodeproj; do [ ! -e "$file" ] || echo "$file"; done)"
+  case "$only" in
+    "") die "Xcode 프로젝트가 없다: $PWD" ;;
+    *"
+"*) ;;
+    *) echo "$only"; return ;;
+  esac
   for kind in xcworkspace xcodeproj; do
     set -- *."$kind"
     [ -e "$1" ] || continue
-    if [ $# -eq 1 ]; then
-      echo "$1"
-      return
-    fi
     option=-project
     [ "$kind" = xcodeproj ] || option=-workspace
     has=""
     for file in "$@"; do
       listed="$(xcodebuild "$option" "$file" -list -json 2>/dev/null)" || die "스킴의 목록을 읽지 못했다: $file"
-      if printf '%s' "$listed" | python3 -I -c '
+      found="$(printf '%s' "$listed" | python3 -I -c '
 import json, sys
-sys.exit(not any(sys.argv[1] in part.get("schemes", []) for part in json.load(sys.stdin).values()))' "$scheme"; then
+print("yes" if any(sys.argv[1] in part.get("schemes", []) for part in json.load(sys.stdin).values()) else "no")' "$scheme")" ||
+        die "스킴의 목록을 읽지 못했다: $file"
+      if [ "$found" = yes ]; then
         [ -z "$has" ] || die "스킴 $scheme 이 $has 와 $file 에 모두 있다. -- $option <파일> 로 고른다"
         has="$file"
       fi
@@ -163,17 +178,19 @@ open_app() {
   app="$(printf '%s' "$settings" | app_of "$scheme" "$file")"
   xcrun simctl boot "$device"
   xcrun simctl bootstatus "$device" >/dev/null
-  xcrun simctl install "$device" "${app#* }"
-  xcrun simctl launch "$device" "${app%% *}" >/dev/null
-  trap - EXIT HUP INT TERM
+  # 설정에 적힌 번들 id 는 만들어진 앱의 것과 다르기도 하다.
+  bundle="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])' "$app/Info.plist")"
+  xcrun simctl install "$device" "$app"
+  xcrun simctl launch "$device" "$bundle" >/dev/null
   echo "기기 $device"
-  echo "앱 ${app%% *}"
+  echo "앱 $bundle"
   echo "프로젝트 $chosen"
   if window "$device"; then
     echo "창 떴다"
   else
     echo "창 띄우지 못했다. 화면은 찍을 수 있지만 사용자는 직접 눌러 볼 수 없다"
   fi
+  trap - EXIT HUP INT TERM
 }
 
 shot() {
@@ -188,13 +205,12 @@ shots() {
   raw="$(mktemp -d)"
   trap 'rm -rf "$raw"' EXIT
   xcrun xcresulttool export attachments --path "$1" --output-path "$raw" >/dev/null || die "화면을 꺼내지 못했다: $1"
-  mkdir -p "$2"
+  # 새로 만든 폴더에만 넣는다. 지난번이나 다른 실행의 그림과 섞이면 어느 것이 이번 결과인지 알 수 없다.
+  mkdir -p "$(dirname "$2")"
+  mkdir "$2" || die "이미 있는 폴더다. 새 폴더를 준다: $2"
   python3 -I -c '
 import json, os, re, shutil, sys
 raw, out = sys.argv[1:]
-# 지난번의 그림과 섞이면 어느 것이 이번 결과인지 알 수 없다.
-if os.listdir(out):
-    sys.exit("show: 폴더가 비어 있지 않다. 새 폴더를 준다: " + out)
 found = False
 for test in json.load(open(os.path.join(raw, "manifest.json"))):
     for shot in test["attachments"]:

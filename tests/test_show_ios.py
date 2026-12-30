@@ -2,7 +2,9 @@
 
 import json
 import os
+import plistlib
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -44,6 +46,7 @@ XCODEBUILD = """#!/bin/sh
 echo "$*" >> "$FAKE/builds"
 case "$*" in
   *-showBuildSettings*) cat "$FAKE/settings" ;;
+  *"Tools.xcworkspace -list"*) echo '{"workspace": {"schemes": ["Tools"]}}' ;;
   *"Other.xcodeproj -list"*) echo '{"project": {"schemes": ["Other"]}}' ;;
   *-list*) echo '{"project": {"schemes": ["App", "Both"]}}' ;;
 esac
@@ -67,11 +70,16 @@ class ShowIos(unittest.TestCase):
         self.builds("Main")
 
     def builds(self, *apps):
+        for app in apps:
+            name = "Demo" if len(apps) > 1 else app
+            plist = self.home / f"build path/{app}/{name}.app/Info.plist"
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            plist.write_bytes(plistlib.dumps({"CFBundleIdentifier": f"org.{app}"}))
         settings = lambda app: {
             "WRAPPER_EXTENSION": "app",
             "WRAPPER_NAME": f"{app}.app",
-            "PRODUCT_BUNDLE_IDENTIFIER": f"org.{app}",
-            "TARGET_BUILD_DIR": f"/build path/{app}",
+            "PRODUCT_BUNDLE_IDENTIFIER": "설정에만 적힌 것",
+            "TARGET_BUILD_DIR": f"{self.home}/build path/{app}",
         } | ({"WRAPPER_NAME": "Demo.app"} if len(apps) > 1 else {})
         (self.home / "settings").write_text(json.dumps([{"target": app, "buildSettings": settings(app)} for app in apps]))
 
@@ -89,7 +97,7 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n창 띄우지 못했다", r.stdout)
-        self.assertIn("simctl install NEW /build path/Main/Main.app\n", self.log())
+        self.assertIn(f"simctl install NEW {self.home}/build path/Main/Main.app\n", self.log())
         self.assertIn("simctl launch NEW org.Main\n", self.log())
         self.assertNotIn("THEIRS", self.log())
         self.assertNotIn("-configuration", (self.home / "builds").read_text(), "빌드 설정은 스킴이 정한다")
@@ -128,11 +136,38 @@ class ShowIos(unittest.TestCase):
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("App", "--", "-project", "Other.xcodeproj").stdout)
         self.assertNotIn("-project App.xcodeproj", (self.home / "builds").read_text().splitlines()[-1])
+        (self.project / "Tools.xcworkspace").mkdir()
+        self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout, "스킴이 없는 워크스페이스")
         (self.project / "Third.xcodeproj").mkdir()
         for scheme, why in (("Both", "모두 있다"), ("None", "없다")):
             r = chosen(scheme)
             self.assertNotEqual(0, r.returncode)
             self.assertIn(why, r.stderr)
+
+    def test_a_list_that_cannot_be_read_is_not_taken_as_no_scheme(self):
+        (self.project / "Other.xcodeproj").mkdir()
+        xcodebuild = self.home / "bin/xcodebuild"
+        xcodebuild.write_text(XCODEBUILD.replace("""echo '{"project": {"schemes": ["Other"]}}'""", "echo broken"))
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+
+    def test_nothing_is_left_when_it_is_stopped_while_the_window_opens(self):
+        (self.home / "no/Applications/Simulator.app").mkdir(parents=True)
+        (self.home / "no/Developer").mkdir()
+        (self.home / "bin/open").write_text("#!/bin/sh\nkill -TERM $PPID\n")
+        (self.home / "bin/open").chmod(0o755)
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+
+    @unittest.skipUnless(shutil.which("plutil"), "plutil 은 macOS 에만 있다")
+    def test_a_target_is_found_by_its_identifier(self):
+        self.builds("Helper", "Main")
+        (self.project / "App.xcodeproj/project.pbxproj").write_text("{ objects = { AA = { isa = PBXNativeTarget; name = Main; }; }; }")
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintIdentifier="AA" BlueprintName="Helper" ReferencedContainer="container:App.xcodeproj"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        )
+        r = self.ios("open", str(self.project), "App")
+        self.assertIn("앱 org.Main", r.stdout, r.stderr)
 
     def test_settings_that_were_not_read_are_not_taken_as_no_app(self):
         settings = json.loads((self.home / "settings").read_text())
@@ -185,6 +220,9 @@ class ShowIos(unittest.TestCase):
         self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode, "지난번의 그림을 덮어쓰지 않는다")
         self.assertEqual(kept, {p.name: p.read_text() for p in out.iterdir()})
         other = self.home / "other"
+        other.mkdir()
+        self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(other)).returncode, "있던 폴더에 섞지 않는다")
+        other.rmdir()
         self.assertEqual(0, self.ios("shots", "ui.xcresult", str(other), CASE="1").returncode)
         self.assertEqual(["0", "1"], sorted(p.read_text() for p in other.iterdir()))
 
