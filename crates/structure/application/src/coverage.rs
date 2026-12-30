@@ -98,7 +98,11 @@ pub fn measure(
         let text = text_of(&source.file)?;
         let tests = port.inline_tests(source.lang, &text);
         let hits = measured.remove(source.path.as_str()).map(|hits: Hits| hits.without(&tests));
-        // 이름만 있고 줄이 하나도 없는 파일도 재지 못한 것이다.
+        // TypeScript 의 도구(V8, Istanbul)는 부르지 않은 파일도 읽어, 실행할 줄이 없으면 이름만 적는다. 빈 클래스와 다시 내보내기가 그렇다.
+        // 다른 언어에서 줄이 하나도 없는 파일은 재지 못한 것이다.
+        if source.lang == Lang::TypeScript && hits.as_ref().is_some_and(|hits| hits.lines().total == 0) {
+            continue;
+        }
         match hits.filter(|hits| hits.lines().total > 0) {
             Some(hits) => files.push(MeasuredFile {
                 path: source.path.clone(),

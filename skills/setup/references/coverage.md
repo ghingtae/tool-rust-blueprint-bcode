@@ -4,29 +4,34 @@
 
 `.githooks/coverage.toml` 이 있는 레포는 커밋하고 푸시할 때 테스트가 지나간 줄의 비율을 잰다. 전체와 계층(업무 규칙, 유스케이스, 화면과 API, 외부 연결, 조립, 공통)마다 80% 가 기준이다. 하나라도 낮으면 멈추고 지금 비율, 기준, 가장 많이 빈 파일을 보인다. 전체만 보면 잘 덮인 안쪽이 빈 화면을 가리기 때문이다.
 
-- 코드가 없는 새 레포는 `hooks.md` 의 `install` 에 아래 표의 명령을 `--test` 로 주면 이 파일을 함께 만든다. 첫 코드부터 80% 를 지킨다. 표의 명령을 주지 않으면 켜지 않고 남은 일로 알린다.
+- 코드가 없는 새 레포는 `hooks.md` 의 `install` 에 아래의 명령을 `--test` 로 주면 이 파일을 함께 만든다. 첫 코드부터 80% 를 지킨다. 그 명령을 주지 않으면 켜지 않고 남은 일로 알린다.
 - 이미 코드가 있는 레포는 아래 "켜기"로 지금 비율에서 시작한다.
 
 ## 켜기
 
 1. **테스트 명령이 보고서를 만들게 한다.** 훅이 비어 있는 폴더를 만들어 `$BCODE_COVERAGE` 로 알려 준다. 그 폴더나 바로 아래 폴더에 `.info`, `.json`, `.xml` 로 둔다. 테스트를 두 번 돌리지 않도록 원래 명령을 아래로 바꾼다. 처음 만드는 훅이면 `install` 의 `--test` 로 준다. 이미 있으면 `.githooks/commands.sh` 의 `run_tests` 를 고치고(사람이 승인한다) `git add` 한다.
 
-   | 도구 | 명령 |
-   |---|---|
-   | Rust | `cargo llvm-cov --workspace --lcov --output-path "$BCODE_COVERAGE/rust.info"` (`cargo install cargo-llvm-cov`). 문서 속 예제 테스트가 있으면 `cargo test --workspace --doc` 을 한 줄 더한다 |
-   | pytest | 표 아래의 두 줄. `pyproject.toml` 의 `[tool.coverage.report]` 에 `include_namespace_packages = true` 를 적는다 |
-   | Vitest | `npx --no vitest run --passWithNoTests --coverage --coverage.include='src/**' --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"` (`@vitest/coverage-v8`) |
-   | Jest | `npx --no jest --passWithNoTests --coverage --collectCoverageFrom='src/**/*.{ts,tsx,js,jsx}' --coverageReporters=lcovonly --coverageDirectory="$BCODE_COVERAGE/web"` |
-   | SwiftPM | `swift test --enable-code-coverage` 다음 줄에 `cp "$(swift test --show-codecov-path)" "$BCODE_COVERAGE/swift.json"` |
-   | Xcode | `xcodebuild test -scheme <스킴> -destination '<시뮬레이터>' -enableCodeCoverage YES -resultBundlePath "$BCODE_COVERAGE/app.xcresult"` 다음 줄에 `xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"` |
-   | Gradle | JaCoCo 플러그인에 `xml.required = true` 를 켜고 `./gradlew test jacocoTestReport` 다음 줄에 `cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"` |
+   `in_project <소스 루트> <파일> '<명령>'...` 은 훅에 있는 함수다. 소스 루트(`archcheck.toml` 의 `[[root]]` 의 `path`)에서 위로 올라가며 그 파일이 있는 폴더를 찾아 명령을 돌리고, 코드도 그 파일도 아직 없는 새 레포에서는 건너뛴다. 이것 없이 명령만 적으면 새 레포의 첫 커밋이 막힌다.
 
    ```bash
-   python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || [ $? -eq 5 ]
-   python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || echo "보고서를 만들지 못했다"
+   # Rust (cargo install cargo-llvm-cov). 문서 속 예제 테스트가 있으면 'cargo test --workspace --doc' 을 하나 더 준다
+   in_project <루트> Cargo.toml 'cargo llvm-cov --workspace --lcov --output-path "$BCODE_COVERAGE/rust.info"'
+   # pytest. pyproject.toml 의 [tool.coverage.report] 에 include_namespace_packages = true 를 적는다. 테스트가 하나도 없으면 5 로 끝난다
+   in_project <루트> pyproject.toml 'python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || [ $? -eq 5 ]' 'python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || echo "보고서를 만들지 못했다"'
+   # Vitest (@vitest/coverage-v8)
+   in_project <루트> package.json 'npx --no vitest run --passWithNoTests --coverage --coverage.include="src/**" --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"'
+   # Jest
+   in_project <루트> package.json 'npx --no jest --passWithNoTests --coverage --collectCoverageFrom="src/**/*.{ts,tsx,js,jsx}" --coverageReporters=lcovonly --coverageDirectory="$BCODE_COVERAGE/web"'
+   # SwiftPM
+   in_project <루트> Package.swift 'swift test --enable-code-coverage' 'cp "$(swift test --show-codecov-path)" "$BCODE_COVERAGE/swift.json"'
+   # Gradle. JaCoCo 플러그인에 xml.required = true 를 켠다. Groovy 면 build.gradle 이다
+   in_project <루트> build.gradle.kts './gradlew test jacocoTestReport' 'cp <만든 XML> "$BCODE_COVERAGE/jvm.xml"'
+   # Xcode. 프로젝트는 폴더라 in_project 로 찾지 못한다. 프로젝트를 만든 뒤에 켠다
+   xcodebuild test -scheme <스킴> -destination '<시뮬레이터>' -enableCodeCoverage YES -resultBundlePath "$BCODE_COVERAGE/app.xcresult"
+   xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"
    ```
 
-   pytest 는 테스트가 하나도 없으면 5 로 끝난다. 코드가 없는 새 레포는 통과하고, 코드가 있는데 보고서가 없으면 훅이 멈춘다. SwiftPM, Xcode, Gradle 은 테스트가 없으면 명령이 실패하므로 첫 테스트를 만든 뒤에 켠다.
+   코드가 있는데 보고서가 없으면 훅이 멈춘다. Cargo, SwiftPM, Gradle 은 프로젝트 파일만 있고 crate 나 테스트가 없으면 명령이 실패한다. 프로젝트 파일을 첫 코드와 테스트와 함께 커밋한다.
 
    화면을 누르는 테스트(XCUITest 등)가 있으면 같은 명령에 넣는다. 도구를 새로 설치하기 전에 사용자에게 묻는다.
 2. **지금 비율을 잰다.** 위 명령을 임시 폴더로 한 번 돌리고, 나온 보고서로 기준 파일의 글을 만든다.
@@ -44,7 +49,7 @@
 
 재지 못한 것은 통과가 아니다.
 
-- **보고서에 없는 파일이 있다**: 여러 도구가 테스트가 한 번도 부르지 않은 파일을 말없이 뺀다. 그대로 세면 비율이 실제보다 높게 나온다. 위 표의 `include`, `--source`, `collectCoverageFrom` 을 확인한다.
+- **보고서에 없는 파일이 있다**: 여러 도구가 테스트가 한 번도 부르지 않은 파일을 말없이 뺀다. 그대로 세면 비율이 실제보다 높게 나온다. 위 명령의 `include`, `--source`, `collectCoverageFrom` 을 확인한다.
 - Java 와 Kotlin 은 클래스마다 생성자의 줄이 있어, 클래스가 든 파일은 모두 보고서에 나와야 한다. interface 만 있는 파일은 나오지 않아도 된다.
 - **보고서를 만들지 않았다**: 테스트 명령이 `$BCODE_COVERAGE` 에 쓰는지 본다.
 - **어느 폴더 기준인지 알 수 없다**: 프로젝트가 여럿인 레포에서 상대 경로가 겹친 것이다. 도구가 절대 경로를 적게 한다. 여러 프로젝트의 보고서는 하나로 합치지 말고 따로 둔다.
@@ -55,7 +60,7 @@
 - 비율은 테스트가 지나간 줄이다. 결과를 확인했는지는 모른다. 그것은 리뷰가 본다.
 - 테스트 파일과 타입만 있는 파일은 세지 않는다. 자리가 틀린 파일은 전체에만 센다.
 - 테스트를 여러 번 나눠 돌려 보고서가 여럿이면 줄마다 합친다. JSON 에는 줄 번호가 없어 서로 합치지 못하고 많이 덮은 것 하나를 쓴다. Xcode 와 SwiftPM 은 한 번에 돌린다.
-- Rust 는 소스 안의 `#[cfg(test)]` 와 `#[test]` 를 빼고 센다. 줄 번호가 없는 JSON 으로는 뺄 수 없어 재지 못한 것으로 본다. 표대로 LCOV 로 낸다.
+- Rust 는 소스 안의 `#[cfg(test)]` 와 `#[test]` 를 빼고 센다. 줄 번호가 없는 JSON 으로는 뺄 수 없어 재지 못한 것으로 본다. 위 명령대로 LCOV 로 낸다.
 - 한 레포에 언어가 여럿이면 같은 계층끼리 더한다.
 - bcode 가 없는 컴퓨터에서는 재지 못한다. 커밋할 때는 알리기만 하고, 푸시할 때 멈춘다.
 - 재면 테스트가 느려진다. 오래 걸리면 커밋 명령의 제한 시간을 늘리거나 백그라운드로 돌린다.

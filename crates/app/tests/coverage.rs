@@ -208,6 +208,26 @@ fn a_file_named_twice_in_one_jacoco_report_adds_up() -> Check {
     Ok(())
 }
 
+/// Vitest 는 다시 내보내기와 번역 문자열을 LF:0 으로 적는다. 보고서에 아예 없는 파일은 재지 않은 것이다.
+#[test]
+fn a_script_the_tool_read_and_found_no_lines_in_is_not_missing() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let (rule, words) = ("src/ordering/domain/rule.ts", "src/ordering/domain/words.ts");
+    service.write(rule, "export const a = 1\n")?;
+    service.write(words, "export default { hello: '안녕' } as const\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    service.write(
+        "r.info",
+        &format!("{}SF:{words}\nLF:0\nLH:0\nend_of_record\n", lcov(&[(rule, 1, 0)])),
+    )?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(0) && shown.contains("전체 100.0%"), "{shown}");
+    service.write("r.info", &lcov(&[(rule, 1, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("words.ts"), "{shown}");
+    Ok(())
+}
+
 /// 단위 테스트와 화면 테스트가 서로 다른 줄을 덮는다. 보고서의 순서가 결과를 바꾸지 않는다.
 #[test]
 fn reports_of_one_file_add_up_line_by_line() -> Check {

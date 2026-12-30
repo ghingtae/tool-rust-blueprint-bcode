@@ -296,6 +296,28 @@ class CoverageHook(unittest.TestCase):
         self.assertIn("재지 못했다", r.stderr)
         r = self.run_in("sh", ".githooks/run.sh", "pre-push", BCODE_HOME="")
         self.assertNotEqual(0, r.returncode, "올리기 전에는 멈춘다")
+        # 구조는 PR 이 대신 보게 해 두면 커버리지까지 온다.
+        self.write(".github/workflows/arch.yml", (HARNESS / "templates/arch.yml").read_text())
+        self.assertEqual(0, self.commit().returncode)
+        r = self.run_in("sh", ".githooks/run.sh", "pre-push", BCODE_HOME="")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("'커버리지' 에서 멈췄다", r.stderr)
+
+    def test_a_low_share_is_not_pushed(self):
+        """커밋 전 검사를 거치지 않은 커밋도 올리기 전에 막는다."""
+        self.install()
+        self.assertEqual(0, self.commit().returncode)
+        self.measured(rule=(1, 10))
+        self.git("add", "-A")
+        self.assertEqual(0, self.git("-c", "core.hooksPath=none", "commit", "-q", "-m", "x").returncode)
+        r = self.push()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("'커버리지' 에서 멈췄다", r.stderr)
+        self.assertIn("전체 10.0%", r.stderr)
+        self.measured(rule=(9, 10))
+        self.assertEqual(0, self.commit().returncode)
+        r = self.push()
+        self.assertEqual(0, r.returncode, r.stderr)
 
     def test_generated_and_excluded_files_and_tests_are_not_counted(self):
         self.install()

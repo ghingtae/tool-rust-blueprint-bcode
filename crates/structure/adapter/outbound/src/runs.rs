@@ -20,6 +20,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
         Lang::Swift => path.rsplit('/').next() == Some("main.swift") || opens_code(&code, lang) || code.lines().any(is_set_property),
         // const 는 컴파일할 때 값으로 바뀐다.
         Lang::Kotlin => {
+            let code = code.replace("fun interface", "interface");
             makes_class(&code)
                 || opens_code(&code, lang)
                 || code.contains(" by ")
@@ -100,7 +101,15 @@ pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<TestModule> {
     let ranges = inline_tests(lang, text).into_iter();
     let named = ranges.filter_map(|range| {
         let index = |number: u64| usize::try_from(number).ok()?.checked_sub(1);
-        module_in(&lines.get(index(*range.start())?..=index(*range.end())?)?.join(" "))
+        // `#[path]` 를 `#[cfg(test)]` 보다 먼저 적기도 한다.
+        let start = index(*range.start())?;
+        let above = lines
+            .get(..start)?
+            .iter()
+            .rev()
+            .take_while(|line| line.trim_start().starts_with("#["));
+        let start = start.checked_sub(above.count())?;
+        module_in(&lines.get(start..=index(*range.end())?)?.join(" "))
     });
     named.collect()
 }
@@ -252,58 +261,6 @@ fn opened_by_interface(statement: &str) -> bool {
     statement.split('{').next().is_some_and(|header| header.contains("interface "))
 }
 
-/// 실행되는 줄이 없는 class. 타입만 적은 필드, 추상 메서드, 속이 빈 메서드뿐이다. 도구도 줄을 세지 않는다.
-fn is_bare_class(shared: &str) -> bool {
-    let shared = shared.strip_prefix("default ").unwrap_or(shared);
-    let shared = shared.strip_prefix("abstract ").unwrap_or(shared);
-    let body = shared.strip_prefix("class").filter(|rest| rest.starts_with([' ', '{']));
-    let Some((header, inside)) = body.and_then(|rest| rest.trim_end().strip_suffix('}')?.split_once('{')) else {
-        return false;
-    };
-    let count = |c: char| header.replace("=>", "").matches(c).count();
-    // `<T extends { a: 1 }>` 의 중괄호를 몸통으로 읽었다.
-    if count('<') != count('>') || header.contains('(') || inside.contains('@') {
-        return false;
-    }
-    let mut depth = 0_i32;
-    let closes_early = inside.chars().any(|c| {
-        depth += i32::from(c == '{') - i32::from(c == '}');
-        depth < 0
-    });
-    !closes_early && statements(inside).iter().all(|member| is_bare_member(member))
-}
-
-fn is_bare_member(member: &str) -> bool {
-    let types = member.replace("=>", "");
-    if types.contains('=') {
-        return false;
-    }
-    match types.find([':', '(', '{']).and_then(|at| types.get(at..)) {
-        None => true,
-        Some(rest) if rest.starts_with(':') => true,
-        // `constructor(private a: string) {}` 은 값을 넣는 줄이 있다.
-        Some(_) => {
-            let mut words = types.split(|c: char| !c.is_alphanumeric());
-            let mut arguments = types
-                .split_once('(')
-                .map_or("", |(_, rest)| rest)
-                .split(|c: char| !c.is_alphanumeric());
-            let sets = arguments.any(|word| ["public", "private", "protected", "readonly", "override"].contains(&word));
-            words.any(|word| word == "abstract") || !types.contains('{') || (!sets && has_empty_body(&types))
-        }
-    }
-}
-
-/// 중괄호가 끝의 빈 몸통 하나뿐인가.
-fn has_empty_body(declaration: &str) -> bool {
-    let header = declaration
-        .trim_end()
-        .strip_suffix('}')
-        .map(str::trim_end)
-        .and_then(|rest| rest.strip_suffix('{'));
-    header.is_some_and(|header| !header.contains(['{', '}']))
-}
-
 /// 타입 선언, 가져오기, 다시 내보내기, `"use client"`. 실행할 줄이 없다.
 fn is_type_only(statement: &str) -> bool {
     let statement = statement.trim();
@@ -313,11 +270,6 @@ fn is_type_only(statement: &str) -> bool {
     if let Some((_, inside)) = shared.strip_prefix("namespace ").and_then(|space| space.split_once('{')) {
         let inside = inside.rsplit_once('}').map_or(inside, |(inside, _)| inside);
         return statements(inside).iter().all(|statement| is_type_only(statement));
-    }
-    let function = shared.strip_prefix("default ").unwrap_or(shared);
-    let function = function.strip_prefix("async ").unwrap_or(function);
-    if is_bare_class(shared) || (function.starts_with("function") && !function.contains("=>") && has_empty_body(function)) {
-        return true;
     }
     match exported.map(str::trim_start) {
         Some(shared) => starts(shared, &["interface ", "type ", "declare ", "default interface ", "{", "*"]),
@@ -418,24 +370,21 @@ fn without_arguments(code: &str) -> String {
     out
 }
 
+/// interface 의 필드는 원시 타입과 String 의 상수만 컴파일할 때 값이 된다. 나머지는 클래스를 부를 때 넣는 코드가 있다.
 fn is_called_field(statement: &str) -> bool {
-    // `Integer LIMIT = 25;` 는 Integer.valueOf 를 부른다. 원시 타입과 String 의 상수만 컴파일할 때 값이 된다.
-    const BOXED: [&str; 10] = [
-        "Integer",
-        "Long",
-        "Short",
-        "Byte",
-        "Character",
-        "Boolean",
-        "Double",
-        "Float",
-        "Object",
-        "Number",
-    ];
-    statement.split_once('=').is_some_and(|(declared, value)| {
-        let mut words = declared.split(|c: char| !c.is_alphanumeric());
-        ["(", "::", "->", "{", "new "].iter().any(|made| value.contains(made)) || words.any(|word| BOXED.contains(&word))
-    })
+    const PLAIN: [&str; 9] = ["int", "long", "short", "byte", "char", "boolean", "float", "double", "String"];
+    let Some((declared, value)) = statement.split_once('=') else {
+        return false;
+    };
+    let type_name = declared.split_whitespace().rev().nth(1).unwrap_or("");
+    let is_plain = PLAIN.contains(&type_name.trim_start_matches("java.lang.")) && !declared.contains('[');
+    // `(1 << 4) - 1` 의 괄호는 부르는 것이 아니다.
+    let calls = value.match_indices('(').any(|(at, _)| {
+        value
+            .get(..at)
+            .is_some_and(|before| before.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    });
+    !is_plain || calls
 }
 
 /// 값의 자리에 온 `|`. 패턴과 비트 연산의 `|` 앞에는 다른 값이 있다.
@@ -517,23 +466,15 @@ mod tests {
             (Lang::Python, "r\"\"\"설명\"\"\"\n"),
             (Lang::Python, "\"설명\"\n"),
             (Lang::Python, "\"\"\"설명\"\"\"  # 덧붙임\n"),
+            (
+                Lang::Java,
+                "interface A {\n  int ALL = (1 << 4) - 1;\n  java.lang.String B = \"b\";\n}\n",
+            ),
+            (Lang::Kotlin, "fun interface P {\n  fun f(a: Int): Int\n}\n"),
             (Lang::Swift, "enum T {\n  static let a = Color()\n  case b\n}\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
-            // 아래는 Vitest 가 LF:0 으로 적는 것이다.
-            (
-                Lang::TypeScript,
-                "export class E extends Error {}\nexport default class extends Error {\n}\n",
-            ),
-            (
-                Lang::TypeScript,
-                "export abstract class A<T extends Map<string, number>> {\n  a!: string\n  b?: { c(x: number): void };\n  static readonly d: () => void\n  e\n  abstract f(a: { x: string }): { y: number }\n  g(a: string): void\n  g() {}\n  constructor(a: string) {}\n}\n",
-            ),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
-            (
-                Lang::TypeScript,
-                "export function noop() {}\nexport default async function () {\n}\n",
-            ),
         ];
         for (lang, text) in only_types {
             assert!(!runs(lang, "a", text), "{lang:?} {text}");
@@ -597,6 +538,8 @@ mod tests {
             (Lang::TypeScript, "export function f() { run() }\n"),
             (Lang::Java, "interface A {\n  Integer LIMIT = 25;\n}\n"),
             (Lang::Java, "interface A {\n  int[] SIZES = {1, 2};\n}\n"),
+            (Lang::Java, "interface A {\n  Charset CHARSET = StandardCharsets.UTF_8;\n}\n"),
+            (Lang::Java, "interface A {\n  int NOW = now ();\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "run()\n"),
             (Lang::Python, "\"a\".join(load())\n"),
@@ -635,6 +578,8 @@ mod tests {
         }
         assert!(inline_tests(Lang::Rust, "#![cfg(unix)]\nfn a() {}\n// #![cfg(test)]\n").is_empty());
         let text = "#[cfg(test)]\n#[path = \"fake.rs\"]\nmod store;\n#[cfg(not(test))]\nmod store;\n";
+        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], test_modules(Lang::Rust, text));
+        let text = "#[path = \"fake.rs\"]\n#[cfg(test)]\nmod store;\n";
         assert_eq!(vec![TestModule::At("fake.rs".to_owned())], test_modules(Lang::Rust, text));
     }
 
