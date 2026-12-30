@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 
 use core_platform::{DiskFile, FsError, LinkEnd, Presence, RawPath, nfc, nfd, read_text};
 use core_types::{Lang, Segments};
-use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file};
+use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file, tests_that_are_routes};
 
 use crate::check::{find_config, list_sources};
 use crate::port::{ConfigPort, CoveragePort, ModuleFile, Reported, ReportedAt};
@@ -236,6 +236,8 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
         if let Some(e) = failed.into_iter().next() {
             return Err(e.into());
         }
+        let shown: Vec<String> = files.iter().filter_map(|file| Some(root.segments_of(file)?.joined())).collect();
+        let routes = tests_that_are_routes(shown.iter().map(String::as_str));
         for file in files {
             let Some(segments) = root.segments_of(&file) else { continue };
             let Some(kind) = segments.as_slice().last().and_then(|name| classify(&decl.lang, name)) else {
@@ -245,7 +247,7 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             let above = path.len().saturating_sub(segments.joined().len());
             let root = path.get(..above).unwrap_or("").trim_end_matches('/').to_owned();
             let lang = kind.lang(&decl.lang);
-            let is_test = !counts(kind, lang, &segments.joined());
+            let is_test = !counts(kind, lang, &segments.joined(), &routes);
             let counted = !is_test
                 // macOS 는 한글을 풀어 적기도 하고 모아 적기도 한다. 디스크와 설정이 서로 달라도 같은 파일이다.
                 && ![path.as_str(), &nfc(&path), &nfd(&path)].into_iter().any(|path| {

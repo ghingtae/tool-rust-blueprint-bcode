@@ -1,6 +1,6 @@
 //! 테스트가 코드의 줄을 얼마나 덮었는가. 전체와 자리(계층)마다 기준과 견준다. 전체만 보면 잘 덮인 안쪽이 빈 화면을 가린다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use core_types::{Lang, Pattern};
@@ -315,21 +315,43 @@ pub fn emptiest<'f>(files: &'f [MeasuredFile], short: &[Group]) -> Vec<&'f Measu
     empty
 }
 
+/// 이름은 `tests` 지만 Next.js 의 주소인 폴더(`app/tests/page.tsx` 는 /tests 화면이다). 그 안의 것은 제품이다.
+pub fn tests_that_are_routes<'p>(paths: impl Iterator<Item = &'p str>) -> BTreeSet<String> {
+    const ROUTES: [&str; 8] = ["page", "route", "layout", "template", "default", "loading", "error", "not-found"];
+    let mut found = BTreeSet::new();
+    for path in paths {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name.split_once('.').is_some_and(|(stem, _)| ROUTES.contains(&stem)) {
+            found.extend(folders_named_tests(path).map(str::to_owned));
+        }
+    }
+    found
+}
+
+/// `a/tests/b/tests/c.ts` 의 `a/tests` 와 `a/tests/b/tests`.
+fn folders_named_tests(path: &str) -> impl Iterator<Item = &str> {
+    let folders = path.match_indices('/').filter_map(|(at, _)| path.get(..at));
+    folders.filter(|folder| *folder == "tests" || folder.ends_with("/tests"))
+}
+
 /// 비율에 넣는 파일인가. 의존 목록, 타입만 적는 파일, 빌드 스크립트, 테스트는 넣지 않는다.
-pub fn counts(kind: SourceFile, lang: Lang, path: &str) -> bool {
+pub fn counts(kind: SourceFile, lang: Lang, path: &str, routes: &BTreeSet<String>) -> bool {
     kind != SourceFile::Manifest
         && ![".d.ts", ".d.mts", ".d.cts"].iter().any(|end| path.ends_with(end))
         && !path.ends_with(".kts")
-        && !is_test_file(lang, path)
+        && !is_test_file(lang, path, routes)
 }
 
 /// 소스 폴더에 함께 두는 테스트인가. 테스트가 테스트를 덮은 비율은 세지 않는다.
-fn is_test_file(lang: Lang, path: &str) -> bool {
+fn is_test_file(lang: Lang, path: &str, routes: &BTreeSet<String>) -> bool {
     let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
     let in_dir = |names: &[&str]| dirs.split('/').any(|dir| names.contains(&dir));
     match lang {
         // Vitest 의 setupFiles 는 보고서에도 나오지 않는다.
-        Lang::TypeScript => name.contains(".test.") || name.contains(".spec.") || in_dir(&["__tests__", "__mocks__", "tests"]),
+        Lang::TypeScript => {
+            let beside = in_dir(&["__tests__", "__mocks__"]) || folders_named_tests(path).any(|folder| !routes.contains(folder));
+            name.contains(".test.") || name.contains(".spec.") || beside
+        }
         Lang::Python => name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" || in_dir(&["tests"]),
         // `[lib] path` 로 src/ 없이 두는 crate 도 있다. src/ 밖에서는 cargo 가 정한 자리만 코드가 아니다.
         Lang::Rust => {
@@ -452,7 +474,7 @@ mod tests {
             ("app/build/watch.rs", true),
             ("ordering/domain/rule.rs", false),
         ] {
-            assert_eq!(test, is_test_file(Lang::Rust, path), "{path}");
+            assert_eq!(test, is_test_file(Lang::Rust, path, &BTreeSet::new()), "{path}");
         }
     }
 
@@ -464,8 +486,13 @@ mod tests {
             ("ordering/domain/a.test.ts", true),
             ("ordering/domain/tests.ts", false),
             ("ordering/domain/latest/a.ts", false),
+            // /tests 화면과 그 옆의 부품은 제품이고, 그 화면의 테스트는 테스트다.
+            ("app/tests/page.tsx", false),
+            ("app/tests/list.tsx", false),
+            ("app/tests/list.test.tsx", true),
         ] {
-            assert_eq!(test, is_test_file(Lang::TypeScript, path), "{path}");
+            let routes = tests_that_are_routes(["app/tests/page.tsx", "ordering/tests/setup.ts"].into_iter());
+            assert_eq!(test, is_test_file(Lang::TypeScript, path, &routes), "{path}");
         }
     }
 

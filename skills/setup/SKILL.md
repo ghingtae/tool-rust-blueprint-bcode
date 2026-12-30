@@ -11,7 +11,7 @@ description: 레포에 검사와 배포를 설정한다. 커밋·푸시 전 검�
 |---|---|
 | new 나 rebuild 가 불렀다, "이 레포 설정해 줘" | 아래 순서를 모두 |
 | "커밋 전에 검사하게 해 줘", "커밋이 막혔어", 새로 받은 레포에서 켜기 | `references/hooks.md` 만 |
-| "커버리지로 막아 줘", "80% 안 되면 커밋 못 하게 해 줘" | `references/coverage.md` 만. 훅이 없거나 `.githooks/run.sh` 에 `BCODE_COVERAGE` 가 없는 옛 훅이면 `references/hooks.md` 의 `install` 을 먼저 |
+| "커버리지로 막아 줘", "80% 안 되면 커밋 못 하게 해 줘" | `references/coverage.md` 만. 훅이 없거나 `.githooks/run.sh` 에 `BCODE_COVERAGE` 가 없는 옛 훅이면 `references/hooks.md` 의 `install` 을, 이 컴퓨터에서 켜지 않았으면 그 문서의 "켜기"를 먼저 |
 | "빌드에서도 막아 줘" | `references/build.md` 만 |
 | "배포 워크플로 만들어 줘" | `references/workflows.md` 만 |
 | "버전이 그대로라 헷갈려", "QA 가 버전을 구분하게 해 줘" | `references/version.md` 만 |

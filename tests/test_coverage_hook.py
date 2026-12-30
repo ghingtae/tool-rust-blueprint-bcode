@@ -256,6 +256,8 @@ class CoverageHook(unittest.TestCase):
         commands = self.repo / ".githooks/commands.sh"
         for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('  run_tests() {\n    true\n  }\n  build() {\n    echo "$BCODE_COVERAGE"\n  }', False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True), ('  run_tests() { cp a "$BCODE_COVERAGE/"; }', True)):
             with self.subTest(written):
+                # 앞에서 만든 기준이 남아 있으면 install 이 다시 보지 않는다.
+                self.rule.unlink(missing_ok=True)
                 commands.write_text(f'lint() {{ :; }}\n{written}\nbuild() {{\n  echo "$BCODE_COVERAGE"\n}}\n')
                 self.git("add", ".githooks/commands.sh")
                 self.run_in("sh", str(SCRIPT), "install", str(self.repo))
