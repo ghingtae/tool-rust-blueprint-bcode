@@ -1,9 +1,9 @@
 """show 스킬의 ios.sh 가 남의 기기와 앱을 건드리지 않는지 가짜 xcrun, xcodebuild 로 확인한다."""
 
-import getpass
 import json
 import os
 import plistlib
+import pwd
 import shlex
 import shutil
 import subprocess
@@ -243,16 +243,30 @@ class ShowIos(unittest.TestCase):
 
     def test_the_values_of_the_scheme_are_filled_as_xcode_fills_them(self):
         made = json.loads((self.home / "settings").read_text())
-        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱"}
+        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "POINTER": "NAME"}
         (self.home / "settings").write_text(json.dumps(made))
         run = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         for value, filled in {
             "$(CONFIGURATION:lower)-${CONFIGURATION:upper}": "staging-STAGING",
             "x$(NOT_SET)y": "xy",
             "$(API_$(CONFIGURATION))": "https://a",
-            "$(NOT_SET:default=http://b)": "http://b",
+            # 여기부터는 진짜 Xcode 27 이 만든 값이다.
+            "$(NOT_SET:default=b)": "b",
+            "$(NOT_SET:default=http://b)": "http",
+            "$(NOT_SET:default=$(URL))": "https://h:1/a",
+            "$(NOT_SET:default=STAGE:lower)": "STAGE",
+            "$(NOT_SET:upper:default=q)": "q",
+            "$(NOT_SET:default=(a))z": "(a)z",
             "$(CONFIGURATION:default=b)": "Staging",
-            # 진짜 xcodebuild -showBuildSettings 로 본 값이다.
+            "$(CONFIGURATION:default=a/b:upper)": "STAGING",
+            "$(CONFIGURATION:default=$(URL):upper)": "STAGING",
+            "$CONFIGURATION/$CONFIGURATION앱:lower": "Staging/Staging앱:lower",
+            "$NOT_SET $CONFIGURATION.x $1 cost$": "$NOT_SET $CONFIGURATION.x $1 cost$",
+            "$$CONFIGURATION $$(CONFIGURATION) $$$CONFIGURATION": "$CONFIGURATION $(CONFIGURATION) $Staging",
+            "$(DOLLAR) $DOLLAR": "$NAME $NAME",
+            "$($(POINTER)) $(API_$CONFIGURATION)": "a b.c https://a",
+            "$[CONFIGURATION] $(CONFIGURATION:)": "Staging Staging",
+            "$(CONFIGURATION": "Staging",
             "$(NAME:rfc1034identifier) $(NAME:identifier:upper)": "a-b-c A_B_C",
             "$(DIGIT:rfc1034identifier) $(DIGIT:identifier) $(DIGIT:c99extidentifier)": "-a-- _a__ _a_앱",
             "$5 (a)": "$5 (a)",
@@ -278,6 +292,36 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual({"SIMCTL_CHILD_SERVER": "sandbox"}, json.loads((self.home / "launched").read_text())[1])
+
+    def test_the_app_is_taken_from_where_the_build_put_it(self):
+        """빌드가 설정을 바꾸면 앱이 놓이는 자리도 바뀐다. 앞서 읽은 자리에는 옛 앱이 남아 있다."""
+        made = json.loads((self.home / "settings").read_text())
+        old = self.home / "build path/Old/Main.app/Info.plist"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.Old"}))
+        (self.home / "settings after").write_text(json.dumps(made))
+        made[0]["buildSettings"]["TARGET_BUILD_DIR"] = f"{self.home}/build path/Old"
+        (self.home / "settings").write_text(json.dumps(made))
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("앱 org.Main\n", r.stdout)
+        self.assertEqual("org.Main", (self.home / "installed").read_text())
+
+    def test_an_xcode_with_brackets_in_its_name_is_found(self):
+        """떠 있는지는 pgrep 이 정규식으로 찾는다. 받은 파일을 풀면 이름에 괄호가 붙기도 한다."""
+        app = self.home / "Xcode (1).app/Applications/DeviceHub.app"
+        app.mkdir(parents=True)
+        (self.home / "Xcode (1).app/Developer").mkdir()
+        for name, text in {
+            "xcode-select": 'echo "$FAKE/Xcode (1).app/Developer"',
+            "open": 'echo "$2/Contents/MacOS/DeviceHub" > "$FAKE/running"',
+            "pgrep": 'grep -Eq -- "$2" "$FAKE/running"',
+            "sleep": ":",
+        }.items():
+            (self.home / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+            (self.home / "bin" / name).chmod(0o755)
+        r = self.ios("open", str(self.project), "App")
+        self.assertIn("창 떴다", r.stdout, r.stderr)
 
     def test_the_kind_that_is_asked_for_is_made(self):
         """다른 종류의 기기에 같은 이름을 붙여 두었다."""
@@ -357,13 +401,15 @@ class ShowIos(unittest.TestCase):
 
     def test_schemes_with_one_name_that_run_differently_are_not_guessed(self):
         scheme = '<Scheme>{}<LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
-        mine = self.project / f"App.xcodeproj/xcuserdata/{getpass.getuser()}.xcuserdatad/xcschemes"
+        mine = self.project / f"App.xcodeproj/xcuserdata/{pwd.getpwuid(os.getuid()).pw_name}.xcuserdatad/xcschemes"
         mine.mkdir(parents=True)
         (self.schemes / "App.xcscheme").write_text(scheme.format("", "production"))
         (mine / "App.xcscheme").write_text(scheme.format("\n", "sandbox"))
         r = self.ios("open", str(self.project), "App")
         self.assertNotEqual(0, r.returncode)
         self.assertIn("Run 의 설정이 서로 다르다", r.stderr)
+        # 셸의 이름을 바꿔도 Xcode 가 쓰는 폴더는 계정의 이름이다.
+        self.assertIn("Run 의 설정이 서로 다르다", self.ios("open", str(self.project), "App", LOGNAME="other", USER="other").stderr)
         self.assertNotIn("launch", self.log())
         (mine / "App.xcscheme").write_text(scheme.format("\n", "production"))
         self.assertEqual(0, self.ios("open", str(self.project), "App").returncode)
@@ -455,7 +501,10 @@ class ShowIos(unittest.TestCase):
         left.mkdir()
         for step in ("boot", "bootstatus", "install", "launch"):
             with self.subTest(step):
+                (self.home / "log").write_text("")
                 self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL=step, TMPDIR=str(left)).returncode)
+                done = [line.split()[1] for line in self.log().splitlines() if line.split()[1] not in ("list", "create", "shutdown", "delete")]
+                self.assertEqual(step, done[-1], "실패한 뒤에 다음 일을 하지 않는다")
                 # xcrun_db 는 macOS 의 python3 가 스스로 만든다.
                 self.assertEqual([], [one for one in left.iterdir() if one.name != "xcrun_db"])
                 self.assertEqual(["THEIRS"], self.devices())
@@ -652,7 +701,7 @@ class ShowIos(unittest.TestCase):
 
     def test_a_scheme_without_a_run_differs_from_one_that_has_it(self):
         runs = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
-        for folder, text in (("xcshareddata", "<Scheme><TestAction/></Scheme>"), (f"xcuserdata/{getpass.getuser()}.xcuserdatad", runs)):
+        for folder, text in (("xcshareddata", "<Scheme><TestAction/></Scheme>"), (f"xcuserdata/{pwd.getpwuid(os.getuid()).pw_name}.xcuserdatad", runs)):
             there = self.project / "App.xcodeproj" / folder / "xcschemes"
             there.mkdir(parents=True, exist_ok=True)
             (there / "App.xcscheme").write_text(text)

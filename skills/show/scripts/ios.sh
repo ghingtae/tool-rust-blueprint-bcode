@@ -23,19 +23,21 @@ window() {
   for app in "$apps/Simulator.app" "$beside/Simulator.app" "$beside/DeviceHub.app"; do
     [ -d "$app" ] || continue
     app="$(cd "$app" && pwd -P)"
+    # pgrep 은 정규식으로 찾는다. 경로의 괄호와 점을 글자로 본다.
+    process="$(printf '%s' "$app/" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
     case "$app" in
       # Xcode 27 부터는 이 앱이 기기의 창을 띄운다. 그냥 열면 마지막에 본 다른 기기가 나온다.
       */DeviceHub.app) open -a "$app" "devices://device/open?id=$1" || return 1 ;;
       # 이미 떠 있으면 기기를 고르는 인자가 가지 않아 사용자가 보던 기기의 창이 남는다. 그것을 새 기기의 창이라고 하지 않는다.
       # 1 만 떠 있지 않다는 뜻이다. 목록을 읽지 못한 것(3)은 모르는 것이다.
       *) up=0
-        pgrep -f "$app/" >/dev/null || up=$?
+        pgrep -f "$process" >/dev/null || up=$?
         [ "$up" -eq 1 ] || return 1
         open "$app" --args -CurrentDeviceUDID "$1" || return 1 ;;
     esac
     sleep 4
     # 떴다가 죽은 것을 떴다고 하지 않는다.
-    pgrep -f "$app/" >/dev/null
+    pgrep -f "$process" >/dev/null
     return
   done
   return 1
@@ -70,7 +72,7 @@ if found:
 # 스킴의 Run 에 적힌 실행 인자와 환경 변수는 $3 에 적는다. 빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다.
 app_of() {
   python3 -I -c '
-import getpass, json, os, pathlib, re, shlex, subprocess, sys, unicodedata
+import json, os, pathlib, pwd, re, shlex, subprocess, sys, unicodedata
 import xml.etree.ElementTree as xml
 # Xcode 는 한글 경로를 자모로 풀어서 내기도 한다. 같은 파일을 다른 것으로 보지 않는다.
 real = lambda path: unicodedata.normalize("NFC", os.path.realpath(path))
@@ -113,11 +115,11 @@ def target_of(product, near):
     return objects.get(identifier, {}).get("name") or product.get("BlueprintName"), inside
 
 def schemes_in(place):
-    for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):
+    for folder in (place / "xcshareddata", place / "xcuserdata" / (pwd.getpwuid(os.getuid()).pw_name + ".xcuserdatad")):
         file = folder / "xcschemes" / (scheme + ".xcscheme")
         # 읽지 못한 스킴을 없는 것으로 보면, 시험 서버를 고르는 실행 설정 없이 앱을 켠다.
         for part in (folder, file.parent, file):
-            if part.is_symlink() and not os.path.exists(part):
+            if os.path.islink(part) and not os.path.exists(part):
                 sys.exit("show: 스킴의 링크가 끊어졌다: " + str(part))
         try:
             os.stat(file)
@@ -189,33 +191,63 @@ b = apps[0][1]
 asked = sys.argv[4] or next((run.get("buildConfiguration") for file, _ in schemes for run in file.findall("./LaunchAction")), None)
 if asked and asked != b.get("CONFIGURATION"):
     sys.exit("show: 빌드 설정 " + asked + " 이 프로젝트에 없어 Xcode 가 " + str(b.get("CONFIGURATION")) + " 로 만든다. 이름을 확인한다")
-# Xcode 처럼 $(이름) 을 빌드 설정의 값으로 바꾼다.
-def value_of(found):
-    name, *changes = (found[1] or found[2]).split(":")
-    value = str(b.get(name, ""))
+# Xcode 처럼 $(이름) 을 빌드 설정의 값으로 바꾼다. 진짜 Xcode 가 만든 xctestrun 과 견준 규칙이다.
+CHANGES = {
+    "": str,
+    "lower": str.lower,
+    "upper": str.upper,
+    "identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9_]", "_", text),
+    "c99extidentifier": lambda text: re.sub(r"^[0-9]|\W", "_", text),
+    "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", text),
+}
+
+def parted(text):
+    """괄호 밖의 : 에서 나눈다. default 의 값에 든 $(URL:lower) 는 나누지 않는다."""
+    parts, depth = [""], 0
+    for c in text:
+        depth = max(0, depth + (c in "([{") - (c in ")]}"))
+        if c == ":" and not depth:
+            parts.append("")
+        else:
+            parts[-1] += c
+    return parts
+
+def value_of(inside):
+    name, *changes = parted(inside)
+    value = str(b.get(filled(name), ""))
     for change in changes:
-        # default 의 값에는 : 이 들 수 있다(https://).
         if change.startswith("default="):
-            return value or (found[1] or found[2]).split(":default=", 1)[1]
-        known = {
-            "lower": str.lower,
-            "upper": str.upper,
-            "identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9_]", "_", text),
-            "c99extidentifier": lambda text: re.sub(r"^[0-9]|\W", "_", text),
-            "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", text),
-        }
-        if change not in known:
-            sys.exit("show: 스킴의 실행 설정에 있는 " + found[0] + " 의 " + change + " 를 바꿀 줄 모른다")
-        value = known[change](value)
+            # 기본값을 쓰면 뒤의 변환은 하지 않는다.
+            if not value:
+                return filled(change[len("default="):])
+        elif change in CHANGES:
+            value = CHANGES[change](value)
+        else:
+            sys.exit("show: 스킴의 실행 설정에 있는 $(" + inside + ") 의 " + change + " 를 바꿀 줄 모른다")
     return value
 
 def filled(text):
-    # 안쪽부터 바꾼다($(API_$(CONFIGURATION))). 정하지 않은 이름은 Xcode 처럼 빈 글이 된다.
-    for _ in range(9):
-        text, count = re.subn(r"\$(?:\((\w+(?::[^$()]*)?)\)|\{(\w+(?::[^${}]*)?)\})", value_of, text)
-        if not count:
-            return text
-    sys.exit("show: 스킴의 실행 설정이 서로를 부른다")
+    done = ""
+    while "$" in text:
+        before, _, text = text.partition("$")
+        done += before
+        if text.startswith("$"):
+            # $$ 는 글자 $ 다.
+            done, text = done + "$", text[1:]
+        elif text[:1] in ("(", "{", "["):
+            opens, closes = text[0], ")}]"["({[".index(text[0])]
+            depth, end = 0, len(text)
+            for at, c in enumerate(text):
+                depth += (c == opens) - (c == closes)
+                if not depth:
+                    end = at
+                    break
+            done, text = done + value_of(text[1:end]), text[end + 1:]
+        else:
+            # 괄호가 없으면 정한 이름만 바꾼다. 점도 이름의 글자로 본다.
+            name = re.match(r"(?:[A-Za-z_][A-Za-z0-9_.]*)?", text)[0]
+            done, text = done + (str(b[name]) if name in b else "$" + name), text[len(name):]
+    return done + text
 used = lambda path: [node for node in schemes[0][0].findall("./LaunchAction/" + path) if node.get("isEnabled") == "YES"] if schemes else []
 try:
     given = [part for node in used("CommandLineArguments/CommandLineArgument") for part in shlex.split(filled(node.get("argument", "")))]
