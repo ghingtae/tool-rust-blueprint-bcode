@@ -154,6 +154,7 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual({"계획": "1.0", "실제": "0.25", "차이": "-0.75", "늦은 작업": "2"}, {times[f"A{n}"]: times[f"B{n}"] for n in range(4, 8)})
         self.assertIn("출시", times.values())
         self.assertIn("xl/charts/chart1.xml", book.parts)
+        self.assertEqual({"일정표": 1, "WBS": 0}, {name: len(list(book.trees[name].iter(MAIN + "drawing"))) for name in ("일정표", "WBS")})
         self.assertEqual(["0.0", "0.25", "0.25", "0.25", "0.25", "1.0"], [book.sheets["진척계산"][f"C{n}"] for n in range(2, 8)])
         self.assertEqual(["0.0", "0.0", "0.0", "0.25", "0.25", "0.25"], [book.sheets["진척계산"][f"D{n}"] for n in range(2, 8)])
         self.assertIn('hidden', re.search('<sheet name="진척계산"[^>]*>', book.parts["xl/workbook.xml"])[0])
@@ -172,6 +173,13 @@ class WbsXlsx(unittest.TestCase):
         areas = {one.get("sqref") for one in book.trees["일정표"].iter(MAIN + "conditionalFormatting") if one.get("sqref").startswith("H15")}
         self.assertEqual({"H15:I19 K15:AB19"}, areas)
 
+    def test_every_kind_of_bar_has_its_own_color(self):
+        book = self.make(plan=schedule())
+        rules = [rule.find(MAIN + "cfRule") for rule in book.trees["일정표"].iter(MAIN + "conditionalFormatting") if rule.get("sqref").startswith("H15")]
+        looks = ElementTree.fromstring(book.parts["xl/styles.xml"]).find(MAIN + "dxfs")
+        colors = [looks[int(rule.get("dxfId"))].find(f"{MAIN}fill/{MAIN}patternFill/{MAIN}bgColor").get("rgb") for rule in rules]
+        self.assertEqual((6, 6), (len(colors), len(set(colors))), colors)
+
     def test_the_share_is_split_by_working_days_when_no_effort_is_given(self):
         plan = schedule(off={"weekdays": [], "dates": [on(-4)]})
         plan["tasks"] = {"T1": {"start": on(-9), "end": on(-7), "done": on(-7)}, "T2": {"start": on(-5), "end": on(-3)}}
@@ -186,6 +194,9 @@ class WbsXlsx(unittest.TestCase):
         self.assertTrue(30 < len(weeks) < 38 and set(weeks) == {"주"}, weeks)
         progress = book.sheets["진척계산"]
         self.assertEqual("1.0", progress[f"C{len(weeks) + 1}"])
+        bars = [rule.find(MAIN + "cfRule/" + MAIN + "formula").text for rule in book.trees["일정표"].iter(MAIN + "conditionalFormatting") if rule.get("sqref").startswith("H15")]
+        # 주의 가운데에 시작하고 끝나는 작업도 그 주에 보인다.
+        self.assertEqual("AND(ISNUMBER($E15),ISNUMBER($F15),H$12<=$F15,H$12+6>=$E15)", bars[-1])
         # 한 칸은 월요일에 시작하고, 그 주의 일요일까지 끝난 것을 더한다. 1899-12-30 은 토요일이다.
         self.assertEqual({1}, {int(progress[f"A{row}"]) % 7 for row in range(2, len(weeks) + 2)})
         self.assertIn("IF(A2-6>TODAY(),NA(),", book.formulas["진척계산"]["D2"])
@@ -254,17 +265,19 @@ class WbsXlsx(unittest.TestCase):
         shown = datetime.date.today() + datetime.timedelta(days=14)
         self.assertEqual(
             f'IF(COUNTIF({area("실제 완료일")},">"&DATE({shown.year},{shown.month},{shown.day}))>0,"완료일이 일정표의 날짜를 넘었다. 엑셀을 새로 만든다",'
-            'IF(B5>=1,"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))',
+            f'IF(COUNTIFS({area("비중(%)")},">0",{area("실제 완료일")},"<="&B3)=COUNTIF({area("비중(%)")},">0"),'
+            '"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))',
             times["B8"],
         )
         found = lambda name, here: f'INDEX({area(name)},MATCH({here},{area("WBS ID")},0))'
         shows = lambda name, here: f'IF({found(name, here)}="","",{found(name, here)})'
         state = lambda here: f'IF({found("실제 완료일", here)}<>"","완료",IF({found("상태", here)}="완료","완료일 없음",{found("상태", here)}))'
         self.assertEqual((total("완료 예정일", "A2"), f'IF(A2>TODAY(),NA(),{total("실제 완료일", "A2")})'), (progress["C2"], progress["D2"]))
-        self.assertEqual("T1", book.sheets["일정표"]["A16"])
-        self.assertEqual(state("$A16"), times["C16"])
-        for col, name in zip("BDEFG", ("작업 패키지", "지연(일)", "시작", "완료 예정일", "실제 완료일")):
-            self.assertEqual(shows(name, "$A16"), times[f"{col}16"])
+        for row, task in ((16, "T1"), (17, "T2"), (19, "X1")):
+            self.assertEqual(task, book.sheets["일정표"][f"A{row}"])
+            self.assertEqual(state(f"$A{row}"), times[f"C{row}"])
+            for col, name in zip("BDEFG", ("작업 패키지", "지연(일)", "시작", "완료 예정일", "실제 완료일")):
+                self.assertEqual(shows(name, f"$A{row}"), times[f"{col}{row}"])
         effort = at["공수(일)"]
         self.assertEqual(f"{effort}3*100/SUM({effort}$2:{effort}$6)", book.formulas["WBS"][f"{at['비중(%)']}3"])
         end, done = f"{at['완료 예정일']}3", f"{at['실제 완료일']}3"
@@ -325,6 +338,10 @@ class WbsXlsx(unittest.TestCase):
                 self.assertEqual({"T1", "T2", "T3", "X1"}, {name for name in book.rows("WBS") if re.fullmatch("[TX][0-9]+", name)})
         self.out.unlink()
         self.refused("닫지 않은 ```", TASKS.replace(code, "```\n예제"))
+        self.refused("닫지 않은 <!--", TASKS.replace(code, "<!--\n예제"))
+        noted = self.make(TASKS.replace(code, "<!--\n## 범위 밖\n- [ ] T9 예전\n-->\n- [ ] T3 인수 <!-- 나중에 -->\n- [ ] T4 `<!--` 를 지운다"))
+        self.assertEqual({"T1", "T2", "T3", "T4", "X1"}, {name for name in noted.rows("WBS") if re.fullmatch("[TX][0-9]+", name)})
+        self.assertEqual("인수", noted.rows("WBS")["T3"]["작업 패키지"])
 
     def test_everything_it_waits_for_is_read(self):
         for written in ("선행 T1 및 X1", "선행 T1,  X1", "선행: T1과 X1", "선행 작업 T1 · X1", "(선행 T1, X1)"):
@@ -333,7 +350,34 @@ class WbsXlsx(unittest.TestCase):
                 row = self.make(TASKS.replace("선행 T1, X1", written)).rows("WBS")["T2"]
                 self.assertEqual(("T1, X1", "진짜 서버에 불러 합계가 바뀐다"), (row["선행 작업"], row["끝났다고 볼 조건"]))
         self.out.unlink()
-        self.refused("T2 의 선행을 읽지 못했다", TASKS.replace("선행 T1, X1", "선행 T1 다음에 X1"))
+        for written in ("선행 T1 다음에 X1", "선행 T1(결제), X1(심사)", "(선행 T1), X1"):
+            self.refused("T2 의 선행을 읽지 못했다", TASKS.replace("선행 T1, X1", written))
+
+    def test_a_wait_without_a_date_does_not_hide_what_is_before_it(self):
+        plan = schedule()
+        plan["tasks"]["T2"]["start"] = on(-6)
+        del plan["tasks"]["X1"]
+        self.refused("선행 T1 이 끝나기 전", TASKS.replace("선행 T1, X1", "선행 X1").replace("(기획)", "(기획). 선행 T1"), plan)
+
+    def test_a_requirement_is_the_same_in_both_sheets(self):
+        for task, tasks in (({"requirement": "PAY-01, PAY-02"}, {}), ({}, {"tasks": ["T1"]})):
+            with self.subTest(task):
+                self.out.unlink(missing_ok=True)
+                book = self.make(plan={"tasks": {"T1": task}, "requirements": [{"item": "PAY-01", **tasks}]})
+                self.assertEqual("T1", book.sheets["요구사항_대응"]["D2"])
+                self.assertIn("PAY-01", book.rows("WBS")["T1"]["관련 요구사항"])
+
+    def test_what_waits_is_shown_with_what_else_is_touched(self):
+        for impact, shown in (("T1", "T2, T1"), ("T2", "T2")):
+            with self.subTest(impact):
+                self.out.unlink(missing_ok=True)
+                self.assertEqual(shown, self.make(plan={"tasks": {"X1": {"impact": impact}}}).rows("외부대기_위험")["X1"]["영향 작업"])
+
+    def test_a_tiny_task_that_is_left_is_not_forgotten(self):
+        plan = schedule()
+        plan["tasks"]["T1"]["days"], plan["tasks"]["T2"]["days"] = 1000, 0.01
+        times = self.make(plan=plan).sheets["일정표"]
+        self.assertEqual(("1.0", "계획대로 가고 있다"), (times["B5"], times["B8"]))
 
     def test_a_book_that_could_not_be_written_is_not_left_behind(self):
         loaded = importlib.util.spec_from_file_location("xlsx", SCRIPT)
@@ -359,6 +403,7 @@ class WbsXlsx(unittest.TestCase):
             "선행 T9": TASKS.replace("선행 T1", "선행 T9"),
             "서로를 기다린다": TASKS.replace("통과한다", "통과한다. 선행 T2"),
             "작업이 없다": "# 빈 목록\n",
+            "작업 번호와 같다": TASKS.replace("## 1. 규칙 (PR 1)", "## t1"),
         }.items():
             with self.subTest(why):
                 self.refused(why, tasks)
@@ -375,6 +420,8 @@ class WbsXlsx(unittest.TestCase):
         del unfinished["tasks"]["T1"]["done"]
         for why, plan in {
             "JSON 으로 읽지 못했다": "{",
+            "두 번 나온다": '{"tasks": {"T1": {"days": 1}, "T1": {"owner": "BE"}}}',
+            "대응하는 {": schedule(requirements=[{"item": "A", "tasks": [{"id": "T1"}]}]),
             "{ } 로 적는다": "[]",
             "모르는 이름": schedule(milestone={}),
             "모양이 틀렸다": schedule(milestones=[]),

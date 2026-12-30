@@ -45,8 +45,17 @@ def read_tasks(path):
     with open(path, encoding="utf-8") as file:
         lines = file.read().splitlines()
     plan = {"title": "", "notes": [], "groups": [], "out": []}
-    section, last, fence = None, None, ""
+    section, last, fence, hidden = None, None, "", False
     for number, line in enumerate(lines, 1):
+        # <!-- 주석 --> 은 보이지 않는 글이다. 여러 줄이면 --> 까지다.
+        if hidden:
+            hidden = "-->" not in line
+            continue
+        if not fence:
+            line = re.sub(r"(?<!`)<!--.*?-->", "", line)
+            hidden = line.lstrip().startswith("<!--")
+            if hidden:
+                continue
         text = line.strip()
         fenced, heading = re.match(r"`{3,}(?=[^`]*$)|~{3,}", text), re.match(r" {0,3}(##?)\s+(.+)", line)
         if fence:
@@ -77,13 +86,17 @@ def read_tasks(path):
         else:
             words = plain(re.sub(r"^[-*+] ", "", text))
             plan["notes"].append(f"{section['name']}: {words}")
-    if fence:
-        stop(f"{path} 에 닫지 않은 {fence} 가 있다. 그 뒤의 작업을 읽지 못한다")
+    if fence or hidden:
+        stop(f"{path} 에 닫지 않은 {fence or '<!--'} 가 있다. 그 뒤의 작업을 읽지 못한다")
     plan["groups"] = [group for group in plan["groups"] if group["tasks"]]
     tasks = [task for group in plan["groups"] for task in group["tasks"]]
     if not tasks:
         stop(f"{path} 에 작업이 없다")
     known = [task["id"] for task in tasks]
+    for group in plan["groups"]:
+        # 다른 시트가 번호로 작업을 찾을 때 제목의 줄이 먼저 나온다.
+        if group["name"].upper() in known:
+            stop(f"묶음의 제목이 작업 번호와 같다: {group['name']}")
     for task in tasks:
         if known.count(task["id"]) > 1:
             stop(f"{task['id']} 가 두 번 나온다")
@@ -106,7 +119,8 @@ def split_task(task):
     for named in re.finditer(before, text):
         found += re.findall(r"[TX][0-9]+", named[1])
         # 일부만 읽으면 먼저 끝나야 할 것이 표에서 사라진다.
-        if re.sub(r"[TX][0-9]+|작업|그리고|및|[와과:,·/&\s]", "", named[1]):
+        more = re.match(r"\s*[(,]", text[named.end():]) and not named[0].endswith(".")
+        if more or re.sub(r"[TX][0-9]+|작업|그리고|및|[와과:,·/&\s]", "", named[1]):
             stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{named[1]}")
     text = re.sub(before, "", text).strip()
     name, _, until = text.partition("끝: ")
@@ -140,6 +154,19 @@ def shaped(given, key, kind):
     return value
 
 
+def once(pairs):
+    """같은 이름을 두 번 적으면 json 은 앞의 것을 말없이 버린다."""
+    names = [name for name, _ in pairs]
+    for name in names:
+        if names.count(name) > 1:
+            stop(f"일정에 {name} 가 한곳에 두 번 나온다. 하나로 합친다")
+    return dict(pairs)
+
+
+def items(text):
+    return [one for one in re.split(r"[,\s]+", text) if one]
+
+
 def day(text, where):
     try:
         return datetime.datetime.strptime(text, "%Y-%m-%d").date()
@@ -153,7 +180,7 @@ def read_schedule(path, plan):
     if path:
         with open(path, encoding="utf-8") as file:
             try:
-                given = json.load(file)
+                given = json.load(file, object_pairs_hook=once)
             except ValueError as why:
                 stop(f"{path} 를 JSON 으로 읽지 못했다: {why}")
     only(given, ["info", "off", "milestones", "tasks", "requirements", "risks"], "맨 위")
@@ -185,7 +212,14 @@ def read_schedule(path, plan):
             stop(f"{task['id']} 에 날짜가 없다. 날짜를 적으려면 모든 작업에 적는다")
         if task["done"] and not task["finished"]:
             stop(f"{task['id']} 는 끝난 작업이다. 진척을 셀 수 있게 일정에 완료일(done)을 적는다")
-        for name in task["after"]:
+        # 날짜를 모르는 X 를 사이에 두어도 그 앞의 것보다 먼저 시작하지 못한다.
+        waiting, seen = list(task["after"]), set()
+        while waiting:
+            name = waiting.pop(0)
+            if name in seen:
+                continue
+            seen.add(name)
+            waiting += tasks[name]["after"]
             before = tasks[name]["end"]
             if before and task["start"] and task["start"] < before:
                 stop(f"{task['id']} 가 선행 {name} 이 끝나기 전({before})에 시작한다")
@@ -199,9 +233,17 @@ def read_schedule(path, plan):
     plan["risks"] = shaped(given, "risks", list)
     for one in plan["requirements"]:
         only(one, ["source", "item", "text", "tasks", "note"], "requirements")
+        item = str(one.get("item", ""))
         for name in shaped(one, "tasks", list):
-            if name not in tasks:
-                stop(f"요구사항 '{one.get('item', '')}' 에 대응하는 {name} 가 할 일 목록에 없다")
+            if not isinstance(name, str) or name not in tasks:
+                stop(f"요구사항 '{item}' 에 대응하는 {name} 가 할 일 목록에 없다")
+        # 작업과 요구사항 어느 쪽에 적었든 두 시트가 같게 보인다.
+        for name, task in tasks.items():
+            known = item and (item == task["requirement"] or item in items(task["requirement"]))
+            if item and name in one.get("tasks", []) and not known:
+                task["requirement"] = ", ".join(filter(None, (task["requirement"], item)))
+            elif known and name not in one.get("tasks", []):
+                one["tasks"] = one.get("tasks", []) + [name]
     for one in plan["risks"]:
         only(one, ["id", "text", "impact", "response", "checked", "status"], "risks")
 
@@ -580,6 +622,7 @@ def time_sheet(plan, look, styles, rows, at):
     sheet.put(1, 3, "입력은 WBS 시트에서만 한다. 끝나면 실제 완료일을 적고 상태를 '완료'로, 하고 있으면 '진행'으로. 이 시트는 저절로 바뀐다.", look["note"])
     sheet.heights[1] = 28
     planned, actual = share_until(rows, "end", today), share_until(rows, "finished", today)
+    ended = all(task["waits"] or task["finished"] for task in tasks)
     late = f"WBS!${at['지연(일)']}$2:${at['지연(일)']}${max(rows)}"
     summary = [
         ("기준일", F("TODAY()", today), "date"),
@@ -588,10 +631,12 @@ def time_sheet(plan, look, styles, rows, at):
         ("차이", F("B5-B4", round(actual - planned, 4)), "percent"),
         ("늦은 작업", F(f'COUNTIF({late},">0")', sum(1 for task in tasks if not task["waits"] and task["late"] != "" and task["late"] > 0)), "mid"),
     ]
-    verdict = "모든 작업을 끝냈다" if actual >= 1 else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up((planned - actual) * 100, 1)}%p 늦다"
+    verdict = "모든 작업을 끝냈다" if ended else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up((planned - actual) * 100, 1)}%p 늦다"
     shown = steps[-1] + datetime.timedelta(days=step - 1)
-    done = f"WBS!${at['실제 완료일']}$2:${at['실제 완료일']}${max(rows)}"
-    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))>0,"완료일이 일정표의 날짜를 넘었다. 엑셀을 새로 만든다",' + 'IF(B5>=1,"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))', verdict), "mid"))
+    done, share = (f"WBS!${at[name]}$2:${at[name]}${max(rows)}" for name in ("실제 완료일", "비중(%)"))
+    # 반올림한 진척률로 정하면 작은 작업이 남아도 끝난 것이 된다.
+    all_done = f'COUNTIFS({share},">0",{done},"<="&B3)=COUNTIF({share},">0")'
+    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))>0,"완료일이 일정표의 날짜를 넘었다. 엑셀을 새로 만든다",' + f'IF({all_done},' + '"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))', verdict), "mid"))
     for row, (name, value, style) in enumerate(summary, 3):
         sheet.put(row, 1, name, look["label"])
         sheet.put(row, 2, value, look[style])
@@ -723,7 +768,9 @@ def wait_sheet(plan, look, rows, at):
         if task["waits"]:
             row += 1
             checked = linked(at, "실제 완료일", rows, f"$A{row}", task["finished"]) if plan["dated"] else ""
-            blocked = task["impact"] or ", ".join(other["id"] for other in tasks if task["id"] in other["after"])
+            waiting = [other["id"] for other in tasks if task["id"] in other["after"]]
+            more = task["impact"] if set(items(task["impact"])) - set(waiting) else ""
+            blocked = ", ".join(waiting + [more] if more else waiting)
             words = [task["id"], task["name"] + (f"\n{task['until']}" if task["until"] else ""), blocked, task["response"], checked, linked(at, "상태", rows, f"$A{row}", task["status"])]
             sheet.line(row, words, [look[name] for name in ("mid", "text", "text", "text", "date", "mid")])
     for one in plan["risks"]:
