@@ -168,18 +168,12 @@ class Delivery(unittest.TestCase):
 
     def test_documents_and_settings_do_not_need_a_new_version(self):
         self.assert_ok(self.run_it("claim"))
-        for name in ("Docs/a.md", "Design/a.md", "specs/coupon/tasks.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
+        for name in ("Docs/a.md", "Design/a.md", "Docs/specs/coupon/tasks.md", "README.md", ".agents/skills/a.md", ".claude/a.md"):
             with self.subTest(name=name):
                 (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
                 self.commit(name, "x")
                 self.assert_ok(self.run_it("check"))
                 self.assert_ok(self.run_it("claim"))
-
-    def test_code_beside_the_task_list_is_code(self):
-        (self.repo / "specs").mkdir()
-        self.assert_ok(self.run_it("claim"))
-        self.commit("specs/coupon.rb", "x")
-        self.assert_stopped(self.run_it("check"), "버전을 올리고")
 
     def test_a_document_folder_that_holds_source_is_code(self):
         for folder, path in (("Design", "Design/src"), ("Docs", "./Docs"), ("Design", "scripts/../Design/src"), ("Design", "design/src"), ("Design", None)):
@@ -193,17 +187,9 @@ class Delivery(unittest.TestCase):
                 self.commit(f"{folder}/theme.js", "blue")
                 self.assert_stopped(self.run_it("check"), "버전을 올리고")
 
-    def test_a_task_list_folder_that_holds_source_is_code(self):
-        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "specs"\nlang = "python"\n')
-        (self.repo / "specs").mkdir()
-        self.commit("specs/a.md", "하나")
-        self.assert_ok(self.run_it("claim"))
-        self.commit("specs/a.md", "둘")
-        self.assert_stopped(self.run_it("check"), "버전을 올리고")
-
     def test_a_config_that_cannot_be_read_is_not_taken_as_no_source(self):
-        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "specs"\n')
-        self.commit("specs.txt", "x")
+        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "Docs"\n')
+        self.commit("a.txt", "x")
         config = self.repo / "archcheck.toml"
         config.chmod(0)
         self.addCleanup(config.chmod, 0o644)

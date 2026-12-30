@@ -152,8 +152,6 @@ may_hold_code() {
 for folder in Docs Design; do
   may_hold_code "$folder" || set -- "$@" ":(exclude)$folder"
 done
-# 할 일 목록과 명세(wbs 스킬이 쓴다). 같은 이름의 폴더에 코드를 두는 레포가 있어 글만 뺀다.
-may_hold_code specs || set -- "$@" ':(exclude,glob)specs/**/*.md'
 # 커밋을 먼저 정하고 버전을 읽는다. 그 사이 브랜치가 바뀌면 unchanged 가 안다.
 commit="$(git rev-parse -q --verify HEAD)" || commit=""
 version="$(one_version)" || stop "버전을 읽지 못했다"

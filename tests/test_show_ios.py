@@ -379,8 +379,9 @@ class ShowIos(unittest.TestCase):
     def test_nothing_is_left_when_it_is_stopped_while_the_window_opens(self):
         (self.home / "no/Applications/Simulator.app").mkdir(parents=True)
         (self.home / "no/Developer").mkdir()
-        (self.home / "bin/open").write_text("#!/bin/sh\nkill -TERM $PPID\n")
-        (self.home / "bin/open").chmod(0o755)
+        for name, text in {"open": "kill -TERM $PPID", "pgrep": "exit 1"}.items():
+            (self.home / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+            (self.home / "bin" / name).chmod(0o755)
         self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
@@ -468,6 +469,14 @@ class ShowIos(unittest.TestCase):
         (self.project / "App.xcodeproj").rename(self.project / "John's App.xcodeproj")
         shown = self.ios("open", str(self.project), "App").stdout.split("프로젝트 ")[1].splitlines()[0]
         self.assertEqual(["-project", "John's App.xcodeproj"], shlex.split(shown))
+
+    def test_the_device_that_was_named_is_made(self):
+        other = {"udid": "OTHER", "name": "iPhone Air", "deviceTypeIdentifier": "type.iPhone-Air"}
+        for name, kind in (("iPhone 17", "type.iPhone-17"), ("iPhone Air", "type.iPhone-Air")):
+            (self.home / "devices").write_text(json.dumps([self.theirs, other]))
+            r = self.ios("open", str(self.project), "App", name)
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertIn(f" {kind} ", [line for line in self.log().splitlines() if line.startswith("simctl create")][-1])
 
     def test_a_device_kind_that_is_not_here_is_reported(self):
         r = self.ios("open", str(self.project), "App", "iPhone 3")
