@@ -95,6 +95,8 @@ def target_of(product, near):
     where = product.get("ReferencedContainer", "container:").partition(":")[2]
     file = near / where / "project.pbxproj"
     inside = real(file.parent)
+    if where and not file.parent.exists():
+        sys.exit("show: 스킴의 Run 이 켜는 프로젝트가 없다: " + where + ". 스킴의 Run 에서 앱을 다시 고른다")
     if not file.exists():
         return product.get("BlueprintName"), None
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
@@ -146,6 +148,9 @@ if apps:
         # 다른 것을 켜라고 정한 스킴에서 빌드한 앱을 대신 켜지 않는다.
         if file.find("./LaunchAction/PathRunnable") is not None or file.find("./LaunchAction/RemoteRunnable") is not None:
             sys.exit("show: 스킴 " + scheme + " 의 Run 은 이 프로젝트가 만들지 않는 앱을 켠다. 스킴의 Run 에서 앱을 고른다")
+    # 켤 것이 없다고 적은 스킴이다. 스킴 파일이 없는 것(Xcode 가 저절로 만든 스킴)은 앱을 켠다.
+    if schemes and not run:
+        sys.exit("show: 스킴 " + scheme + " 의 Run 에 켤 앱이 없다. 스킴의 Run 에서 앱을 고른다")
     # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다. 다른 프로젝트에 같은 이름의 타깃이 있으면 프로젝트까지 본다.
     if len(run) == 1:
         ((name, inside),) = run
@@ -159,6 +164,10 @@ if not apps:
 if len(apps) > 1:
     sys.exit("show: 스킴이 앱을 여럿 만들고 어느 것을 켜는지 알 수 없다: " + ", ".join(sorted(target for (target, _), _ in apps)))
 b = apps[0][1]
+# 프로젝트에 없는 이름을 주면 Xcode 는 말없이 기본 설정(대개 Release)으로 만든다. 시험용 대신 운영용 앱이 켜진다.
+asked = sys.argv[4] or next((run.get("buildConfiguration") for file, _ in schemes for run in file.findall("./LaunchAction")), None)
+if asked and asked != b.get("CONFIGURATION"):
+    sys.exit("show: 빌드 설정 " + asked + " 이 프로젝트에 없어 Xcode 가 " + str(b.get("CONFIGURATION")) + " 로 만든다. 이름을 확인한다")
 # Xcode 처럼 $(이름) 을 빌드 설정의 값으로 바꾼다.
 filled = lambda text: re.sub(r"\$[({](\w+)[)}]", lambda found: b.get(found[1], found[0]), text)
 used = lambda path: [node for node in schemes[0][0].findall("./LaunchAction/" + path) if node.get("isEnabled") == "YES"] if schemes else []
@@ -238,10 +247,13 @@ open_app() {
   kind="$(kind_of_device "$wanted")"
   [ -n "$kind" ] || die "쓸 수 있는 시뮬레이터가 없다${wanted:+: $wanted}. xcrun simctl list devices available 로 이름을 본다"
   # -- 뒤에 프로젝트를 적었으면 그것을 쓴다.
-  file="" option=""
+  file="" option="" asked="" before=""
   for given in "$@"; do
-    case "$option" in -project | -workspace) file="$given"; break ;; esac
-    option="$given"
+    case "$before" in
+      -project | -workspace) file="$given" option="$before" ;;
+      -configuration) asked="$given" ;;
+    esac
+    before="$given"
   done
   if [ -z "$file" ]; then
     file="$(project_with "$scheme")"
@@ -253,7 +265,7 @@ open_app() {
   # 끝까지 켜지 못했으면 만든 기기를 남기지 않는다. 만드는 도중에 멈춰 id 를 모르면 이름으로 찾는다.
   device=""
   work="$(mktemp -d)"
-  trap 'rm -rf "$work"; [ -n "$device" ] || device="$(device_named "$name")"; [ -z "$device" ] || remove "$device"' EXIT
+  trap 'clear_away "$work"; [ -n "$device" ] || device="$(device_named "$name")"; [ -z "$device" ] || remove "$device"' EXIT
   trap 'exit 1' HUP INT TERM
   device="$(xcrun simctl create "$name" "${kind% *}" "${kind#* }")"
   set -- "$@" -scheme "$scheme" -destination "id=$device"
@@ -262,7 +274,7 @@ open_app() {
     grep 'error:' "$log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
   }
-  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json")"
+  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json" "$asked")"
   configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
   if ! xcodebuild "$@" build >"$log" 2>&1; then
     grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
@@ -293,7 +305,7 @@ open_app() {
     echo "창 띄우지 못했다. 화면은 찍을 수 있지만 사용자는 직접 눌러 볼 수 없다"
   fi
   trap - EXIT HUP INT TERM
-  rm -rf "$work"
+  clear_away "$work"
 }
 
 shot() {
@@ -336,6 +348,12 @@ for test in json.load(open(os.path.join(raw, "manifest.json"))):
         found = True
         print(os.path.join(out, name))
 sys.exit(0 if found else "show: 테스트가 남긴 화면이 없다. XCTAttachment 의 lifetime 을 .keepAlways 로 둔다")' "$raw" "$2"
+}
+
+# 앱에 읽기만 되는 폴더가 있으면 그대로는 지워지지 않는다. 지우지 못해도 기기는 정리한다.
+clear_away() {
+  chmod -R u+w "$1" 2>/dev/null || true
+  rm -rf "$1" || true
 }
 
 remove() {

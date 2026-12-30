@@ -29,8 +29,9 @@ if args[:2] == ["simctl", "list"]:
     if os.environ.get("BROKEN"):
         sys.exit(9)
 elif args[1] == "create":
-    if os.path.exists(home + "/installed"):
-        os.remove(home + "/installed")
+    for left in ("/installed", "/booted"):
+        if os.path.exists(home + left):
+            os.remove(home + left)
     devices.append({"udid": "NEW", "name": args[2], "deviceTypeIdentifier": args[3]})
     json.dump(devices, open(home + "/devices", "w"))
     if os.environ.get("STOP"):
@@ -38,10 +39,18 @@ elif args[1] == "create":
     if os.environ.get("STOP") == "아이디를 내기 전":
         sys.exit(1)
     print("NEW")
-elif args[1] == "bootstatus" and os.environ.get("OTHER"):
-    # 기기가 켜지는 사이 다른 실행이 같은 자리에 빌드한다.
-    import plistlib
-    plistlib.dump({"CFBundleIdentifier": "org.Other"}, open(home + "/build path/Main/Main.app/Info.plist", "wb"))
+elif args[1] == "boot":
+    open(home + "/booted", "w").write("켜는 중")
+elif args[1] == "bootstatus":
+    if not os.path.exists(home + "/booted"):
+        sys.exit("not booting")
+    open(home + "/booted", "w").write("켜짐")
+    if os.environ.get("OTHER"):
+        # 기기가 켜지는 사이 다른 실행이 같은 자리에 빌드한다.
+        import plistlib
+        plistlib.dump({"CFBundleIdentifier": "org.Other"}, open(home + "/build path/Main/Main.app/Info.plist", "wb"))
+elif args[1] in ("install", "launch") and not (os.path.exists(home + "/booted") and open(home + "/booted").read() == "켜짐"):
+    sys.exit("not booted")
 elif args[1] == "launch":
     # 설치하지 않은 앱은 켜지지 않는다.
     if not os.path.exists(home + "/installed") or open(home + "/installed").read() != args[3]:
@@ -171,7 +180,7 @@ class ShowIos(unittest.TestCase):
     def test_the_app_gets_what_the_scheme_runs_it_with(self):
         """빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다."""
         (self.schemes / "App.xcscheme").write_text(
-            """<Scheme><LaunchAction>
+            """<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable>
             <CommandLineArguments><CommandLineArgument argument="-UseMocks 'YES NO'" isEnabled="YES"/><CommandLineArgument argument="-Off" isEnabled="NO"/></CommandLineArguments>
             <EnvironmentVariables><EnvironmentVariable key="API_ENV" value="sandbox-$(CONFIGURATION)" isEnabled="YES"/><EnvironmentVariable key="OFF" value="1" isEnabled="NO"/></EnvironmentVariables>
             </LaunchAction><TestAction><EnvironmentVariables><EnvironmentVariable key="TEST" value="1" isEnabled="YES"/></EnvironmentVariables></TestAction></Scheme>"""
@@ -184,7 +193,7 @@ class ShowIos(unittest.TestCase):
 
     def test_a_setting_left_in_the_shell_is_not_given_to_the_app(self):
         (self.schemes / "App.xcscheme").write_text(
-            '<Scheme><LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="1" isEnabled="NO"/></EnvironmentVariables></LaunchAction></Scheme>'
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="1" isEnabled="NO"/></EnvironmentVariables></LaunchAction></Scheme>'
         )
         self.assertEqual(0, self.ios("open", str(self.project), "App", SIMCTL_CHILD_API="production").returncode)
         self.assertEqual([[], {}], json.loads((self.home / "launched").read_text()))
@@ -239,14 +248,14 @@ class ShowIos(unittest.TestCase):
         )
         self.assertEqual(0, self.ios("open", str(self.project), "App").returncode)
         (inner / "App.xcscheme").write_text(
-            '<Scheme><LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         )
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual([[], {"SIMCTL_CHILD_API": "sandbox"}], json.loads((self.home / "launched").read_text()))
 
     def test_schemes_with_one_name_that_run_differently_are_not_guessed(self):
-        scheme = '<Scheme>{}<LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        scheme = '<Scheme>{}<LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         mine = self.project / f"App.xcodeproj/xcuserdata/{getpass.getuser()}.xcuserdatad/xcschemes"
         mine.mkdir(parents=True)
         (self.schemes / "App.xcscheme").write_text(scheme.format("", "production"))
@@ -452,6 +461,47 @@ class ShowIos(unittest.TestCase):
         self.assertEqual(["THEIRS"], self.devices())
         self.assertNotIn("install", self.log())
 
+    def test_a_build_setting_that_the_project_does_not_have_is_not_replaced(self):
+        """Xcode 는 없는 이름을 받으면 말없이 기본 설정으로 만든다."""
+        r = self.ios("open", str(self.project), "App", "--", "-configuration", "Stagin")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("빌드 설정 Stagin 이 프로젝트에 없어 Xcode 가 Staging 로", r.stderr)
+        runs = '<Scheme><LaunchAction buildConfiguration="{}"><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        (self.schemes / "App.xcscheme").write_text(runs.format("Debug"))
+        self.assertIn("빌드 설정 Debug 이", self.ios("open", str(self.project), "App").stderr)
+        self.assertNotIn("install", self.log())
+        self.assertEqual(["THEIRS"], self.devices())
+        r = self.ios("open", str(self.project), "App", "--", "-configuration", "Staging", "-project", "App.xcodeproj")
+        self.assertIn("프로젝트 -project App.xcodeproj\n빌드 설정 Staging\n", r.stdout, r.stderr)
+
+    def test_a_scheme_that_runs_nothing_or_a_missing_project_starts_nothing(self):
+        for run, why in (
+            ("<Scheme><BuildAction/></Scheme>", "켤 앱이 없다"),
+            ("<Scheme><LaunchAction><MacroExpansion/></LaunchAction></Scheme>", "켤 앱이 없다"),
+            (
+                '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main" ReferencedContainer="container:Deleted.xcodeproj"/></BuildableProductRunnable></LaunchAction></Scheme>',
+                "프로젝트가 없다: Deleted.xcodeproj",
+            ),
+        ):
+            with self.subTest(why):
+                (self.schemes / "App.xcscheme").write_text(run)
+                r = self.ios("open", str(self.project), "App")
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(why, r.stderr)
+                self.assertNotIn("install", self.log())
+
+    def test_the_device_is_removed_even_when_the_copied_app_is_read_only(self):
+        left = self.home / "tmp"
+        left.mkdir()
+        inside = self.home / "made/Main/Main.app/Sub"
+        inside.mkdir()
+        (inside / "a").write_text("")
+        inside.chmod(0o555)
+        self.addCleanup(lambda: [folder.chmod(0o755) for folder in self.home.rglob("Sub")])
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL="launch", TMPDIR=str(left)).returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+        self.assertEqual([], [one for one in left.iterdir() if one.name != "xcrun_db"])
+
     def test_a_scheme_that_runs_something_else_does_not_start_the_app_it_builds(self):
         folder = self.project / "App.xcodeproj/xcshareddata/xcschemes"
         folder.mkdir(parents=True, exist_ok=True)
@@ -465,7 +515,7 @@ class ShowIos(unittest.TestCase):
                 self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_scheme_without_a_run_differs_from_one_that_has_it(self):
-        runs = '<Scheme><LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        runs = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         for folder, text in (("xcshareddata", "<Scheme><TestAction/></Scheme>"), (f"xcuserdata/{getpass.getuser()}.xcuserdatad", runs)):
             there = self.project / "App.xcodeproj" / folder / "xcschemes"
             there.mkdir(parents=True, exist_ok=True)
