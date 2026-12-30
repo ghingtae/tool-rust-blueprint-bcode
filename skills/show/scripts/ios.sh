@@ -36,21 +36,31 @@ window() {
   return 1
 }
 
-# 만들 기기의 종류와 iOS. 이미 있는 기기 가운데 고른다. 종류를 주지 않으면 아이폰이다.
+# 기기 목록. 목록을 내고도 실패로 끝나면 믿지 않는다. 파이프로 바로 넘기면 앞 명령의 실패를 모른다.
+devices() {
+  listed="$(xcrun simctl list devices "$@" -j)" || die "시뮬레이터의 목록을 읽지 못했다"
+  printf '%s' "$listed"
+}
+
+# 만들 기기의 종류와 iOS. 이미 있는 기기 가운데 가장 새 iOS 의 것을 고른다. 종류를 주지 않으면 아이폰이다.
 kind_of_device() {
-  xcrun simctl list devices available -j | python3 -I -c '
-import json, sys
+  known="$(devices available)" || exit 1
+  printf '%s' "$known" | python3 -I -c '
+import json, re, sys
 wanted = sys.argv[1]
+version = lambda runtime: [int(n) for n in re.findall(r"[0-9]+", runtime.rpartition("iOS")[2])]
 found = [(d, runtime) for runtime, all in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in all]
 found = [(d, r) for d, r in found if (d["name"] == wanted if wanted else d["name"].startswith("iPhone"))]
 if found:
-    print(found[-1][0]["deviceTypeIdentifier"], found[-1][1])' "$1"
+    newest = max(version(r) for _, r in found)
+    device, runtime = [(d, r) for d, r in found if version(r) == newest][-1]
+    print(device["deviceTypeIdentifier"], runtime)' "$1"
 }
 
-# 스킴이 실행하는 앱의 경로. 한 스킴이 앱을 여럿 빌드하면 고른 프로젝트의 스킴 파일에서 실행 대상을 찾는다.
+# 스킴이 실행하는 앱의 빌드 설정 이름과 경로. 한 스킴이 앱을 여럿 빌드하면 고른 프로젝트의 스킴 파일에서 실행 대상을 찾는다.
 app_of() {
   python3 -I -c '
-import getpass, json, pathlib, subprocess, sys
+import getpass, json, os, pathlib, subprocess, sys
 import xml.etree.ElementTree as xml
 scheme, project = sys.argv[1], pathlib.Path(sys.argv[2])
 apps = []
@@ -60,7 +70,8 @@ for target in json.load(sys.stdin):
     if target.get("error") or not b:
         sys.exit("show: 타깃 " + target["target"] + " 의 빌드 설정을 읽지 못했다: " + str(target.get("error")))
     if b.get("WRAPPER_EXTENSION") == "app":
-        apps.append((target["target"], b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"]))
+        made = b.get("CONFIGURATION", "") + "\n" + b["TARGET_BUILD_DIR"] + "/" + b["WRAPPER_NAME"]
+        apps.append(((target["target"], os.path.realpath(b.get("PROJECT_FILE_PATH", ""))), made))
 
 def projects(node, folder):
     """워크스페이스에 든 프로젝트. 폴더에만 있는 예제 프로젝트는 들지 않는다."""
@@ -73,13 +84,14 @@ def projects(node, folder):
             yield path
 
 def target_of(product, near):
-    """Xcode 는 이름이 아니라 식별자로 타깃을 찾는다. 이름은 타깃을 고친 뒤 옛것이 남아 있기도 하다."""
+    """타깃의 이름과 그것이 든 프로젝트. Xcode 는 이름이 아니라 식별자로 타깃을 찾는다. 이름은 타깃을 고친 뒤 옛것이 남아 있기도 하다."""
     where = product.get("ReferencedContainer", "container:").partition(":")[2]
     file = near / where / "project.pbxproj"
+    inside = os.path.realpath(file.parent)
     if not file.exists():
-        return product.get("BlueprintName")
+        return product.get("BlueprintName"), inside
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
-    return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName")
+    return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName"), inside
 
 if len(apps) > 1:
     places = [project]
@@ -92,12 +104,15 @@ if len(apps) > 1:
             if file.exists():
                 for product in xml.parse(file).findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
                     run.add(target_of(product, place.parent))
-    # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다.
-    apps = [app for app in apps if app[0] in run] if len(run) == 1 else apps
+    # 타깃이 다른 앱이 제품 이름은 같을 수 있어 타깃으로 고른다. 다른 프로젝트에 같은 이름의 타깃이 있으면 프로젝트까지 본다.
+    if len(run) == 1:
+        ((name, inside),) = run
+        named = [app for app in apps if app[0][0] == name]
+        apps = named if len(named) == 1 else [app for app in named if app[0][1] == inside] or named or apps
 if not apps:
     sys.exit("show: 스킴 " + scheme + " 이 앱을 만들지 않는다")
 if len(apps) > 1:
-    sys.exit("show: 스킴이 앱을 여럿 만들고 어느 것을 켜는지 알 수 없다: " + ", ".join(sorted(target for target, _ in apps)))
+    sys.exit("show: 스킴이 앱을 여럿 만들고 어느 것을 켜는지 알 수 없다: " + ", ".join(sorted(target for (target, _), _ in apps)))
 print(apps[0][1])' "$@"
 }
 
@@ -176,6 +191,7 @@ open_app() {
   rm -f "$log"
   settings="$(xcodebuild "$@" -showBuildSettings -json 2>/dev/null)" || die "빌드 설정을 읽지 못했다"
   app="$(printf '%s' "$settings" | app_of "$scheme" "$file")"
+  configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
   xcrun simctl boot "$device"
   xcrun simctl bootstatus "$device" >/dev/null
   # 설정에 적힌 번들 id 는 만들어진 앱의 것과 다르기도 하다.
@@ -185,6 +201,7 @@ open_app() {
   echo "기기 $device"
   echo "앱 $bundle"
   echo "프로젝트 $chosen"
+  echo "빌드 설정 $configuration"
   if window "$device"; then
     echo "창 떴다"
   else
@@ -241,13 +258,15 @@ remove() {
 }
 
 device_named() {
-  xcrun simctl list devices -j | python3 -I -c '
+  known="$(devices)" || exit 1
+  printf '%s' "$known" | python3 -I -c '
 import json, sys
 print(next((d["udid"] for found in json.load(sys.stdin)["devices"].values() for d in found if d["name"] == sys.argv[1]), ""))' "$1"
 }
 
 must_be_ours() {
-  xcrun simctl list devices -j | python3 -I -c '
+  known="$(devices)" || exit 1
+  printf '%s' "$known" | python3 -I -c '
 import json, re, sys
 prefix, wanted = sys.argv[1:]
 name = next((d["name"] for found in json.load(sys.stdin)["devices"].values() for d in found if d["udid"] == wanted), None)

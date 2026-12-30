@@ -22,7 +22,10 @@ devices = json.load(open(home + "/devices"))
 if args[1] == os.environ.get("FAIL"):
     sys.exit("fail")
 if args[:2] == ["simctl", "list"]:
-    print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": devices}}))
+    runtimes = os.environ.get("RUNTIMES", "27-2").split()
+    print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-" + r: devices for r in runtimes}}))
+    if os.environ.get("BROKEN"):
+        sys.exit(9)
 elif args[1] == "create":
     devices.append({"udid": "NEW", "name": args[2], "deviceTypeIdentifier": args[3]})
     json.dump(devices, open(home + "/devices", "w"))
@@ -79,6 +82,8 @@ class ShowIos(unittest.TestCase):
             "WRAPPER_EXTENSION": "app",
             "WRAPPER_NAME": f"{app}.app",
             "PRODUCT_BUNDLE_IDENTIFIER": "설정에만 적힌 것",
+            "CONFIGURATION": "Staging",
+            "PROJECT_FILE_PATH": str(self.project / "App.xcodeproj"),
             "TARGET_BUILD_DIR": f"{self.home}/build path/{app}",
         } | ({"WRAPPER_NAME": "Demo.app"} if len(apps) > 1 else {})
         (self.home / "settings").write_text(json.dumps([{"target": app, "buildSettings": settings(app)} for app in apps]))
@@ -96,7 +101,7 @@ class ShowIos(unittest.TestCase):
     def test_the_app_runs_on_a_device_of_its_own(self):
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n창 띄우지 못했다", r.stdout)
+        self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n빌드 설정 Staging\n창 띄우지 못했다", r.stdout)
         self.assertIn(f"simctl install NEW {self.home}/build path/Main/Main.app\n", self.log())
         self.assertIn("simctl launch NEW org.Main\n", self.log())
         self.assertNotIn("THEIRS", self.log())
@@ -111,6 +116,22 @@ class ShowIos(unittest.TestCase):
             self.assertNotEqual(0, self.ios("shot", device, str(self.home / "a.png")).returncode)
         self.assertNotIn("screenshot", self.log())
         self.assertNotIn("shutdown", self.log())
+        self.assertNotIn("delete", self.log())
+
+    def test_the_newest_system_is_used_whatever_the_order(self):
+        for runtimes in ("27-2 18-1 9-3", "18-1 9-3 27-2", "27-2 27-1 27-0"):
+            self.assertEqual(0, self.ios("open", str(self.project), "App", RUNTIMES=runtimes).returncode)
+            made = [line for line in self.log().splitlines() if "simctl create" in line][-1]
+            self.assertTrue(made.endswith("iOS-27-2"), made)
+            (self.home / "devices").write_text(json.dumps([self.theirs]))
+
+    def test_a_list_that_ends_in_failure_is_not_believed(self):
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App", BROKEN="1").returncode)
+        self.assertNotIn("create", self.log())
+        self.assertEqual(0, self.ios("open", str(self.project), "App").returncode)
+        self.assertNotEqual(0, self.ios("shot", "NEW", str(self.home / "a.png"), BROKEN="1").returncode)
+        self.assertNotEqual(0, self.ios("close", "NEW", BROKEN="1").returncode)
+        self.assertNotIn("screenshot", self.log())
         self.assertNotIn("delete", self.log())
 
     def test_nothing_is_left_when_it_cannot_start(self):
@@ -168,6 +189,25 @@ class ShowIos(unittest.TestCase):
         )
         r = self.ios("open", str(self.project), "App")
         self.assertIn("앱 org.Main", r.stdout, r.stderr)
+
+    @unittest.skipUnless(shutil.which("plutil"), "plutil 은 macOS 에만 있다")
+    def test_targets_with_one_name_are_told_apart_by_their_project(self):
+        self.builds("Helper", "Main")
+        made = json.loads((self.home / "settings").read_text())
+        for target, project in zip(made, ("Lib/Other.xcodeproj", "App.xcodeproj")):
+            target["target"] = "Main"
+            target["buildSettings"]["PROJECT_FILE_PATH"] = str(self.project / project)
+        (self.project / "Lib/Other.xcodeproj").mkdir(parents=True)
+        for project, app in (("App.xcodeproj", "Main"), ("Lib/Other.xcodeproj", "Helper")):
+            (self.project / project / "project.pbxproj").write_text("{ objects = { AA = { isa = PBXNativeTarget; name = Main; }; }; }")
+            (self.schemes / "App.xcscheme").write_text(
+                f'<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintIdentifier="AA" BlueprintName="Main" ReferencedContainer="container:{project}"/></BuildableProductRunnable></LaunchAction></Scheme>'
+            )
+            for order in (made, made[::-1]):
+                (self.home / "settings").write_text(json.dumps(order))
+                r = self.ios("open", str(self.project), "App")
+                self.assertIn(f"앱 org.{app}\n", r.stdout, r.stderr)
+                (self.home / "devices").write_text(json.dumps([self.theirs]))
 
     def test_settings_that_were_not_read_are_not_taken_as_no_app(self):
         settings = json.loads((self.home / "settings").read_text())

@@ -16,7 +16,7 @@ description: 하던 일이 지금 어디까지 왔는지, 돌고 있는 작업, 
 - 최근 배포와 도는 워크플로: `gh run list --limit 5`
 - 버전이 있는 레포면 지금 폴더의 버전: `sh scripts/delivery.sh check`. 환경마다 지금 떠 있는 버전은 배포된 곳에 물어보거나, 그 환경의 마지막으로 성공한 배포(`gh run list --workflow deploy-stg.yml --status success --limit 1`)에서 본다. `delivered/` 태그는 쓴 버전의 목록일 뿐이다. 실패한 배포도 남고 순서도 알 수 없다
 - 지금 커밋의 동작 확인과 리뷰 기록: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/evidence.sh" show`
-- 할 일 목록이 있으면(`specs/*/tasks.md`) 몇 개 가운데 몇 개를 만들었고 다음이 무엇인지: `grep -nE '^## |^- \[[x ]\]' specs/*/tasks.md`. `[x]` 는 만들고 확인했다는 뜻이다. 리뷰를 통과했는지는 위의 기록과 열린 PR 로 보고, 통과하지 않은 묶음은 끝났다고 하지 않는다
+- 할 일 목록이 있으면(`specs/*/tasks.md`) 몇 개 가운데 몇 개를 만들었고 다음이 무엇인지: `grep -nE '^## |^- \[[x ]\]' specs/*/tasks.md`. `[x]` 는 만들고 확인했다는 뜻이다. 리뷰를 통과했는지는 위의 기록과 PR 의 본문으로 본다. 지금 커밋의 기록에는 앞 묶음의 것이 나오지 않고 열린 PR 에는 합친 것이 없으므로, 그 파일을 바꾼 커밋이 든 PR 을 합친 것까지 찾아 본문의 리뷰 기록을 본다: `for c in $(git log --format=%H -- <tasks.md>); do gh pr list --state all --search "$c" --json number,title,state,body; done`. 통과했다는 기록이 없는 묶음은 끝났다고 하지 않고, 찾지 못했으면 모른다고 쓴다
 - 이 대화에서 켠 백그라운드 작업과 에이전트
 
 ## 답
