@@ -23,6 +23,8 @@ MOST_DAYS = 92
 # 늦게 끝난 것도 보이게 마지막 예정일 뒤에 더 두는 칸.
 MORE_DAYS, MORE_WEEKS = 14, 4
 NAVY, GRAY, OFF = "1F3A5F", "8A8A8A", "E3E3E3"
+# 엑셀이 받는 줄의 높이.
+TALLEST = 409
 BARS = [
     ("계획", "BCCBE0"),
     ("진행 중 (상태 '진행')", "4A86C8"),
@@ -45,8 +47,19 @@ def read_tasks(path):
     with open(path, encoding="utf-8") as file:
         lines = file.read().splitlines()
     plan = {"title": "", "notes": [], "groups": [], "out": []}
-    section, last, fence, hidden, apart = None, None, "", False, False
+    section, last, fence, hidden, apart = None, None, "", False, True
+    # 지금 읽는 목록의 글이 시작하는 칸. 목록 밖이면 0 이다.
+    inside = 0
     for number, line in enumerate(lines, 1):
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        if not fence and not hidden and line.strip():
+            if apart and indent >= inside + 4:
+                continue  # 들여 쓴 코드다. 체크박스가 있어도 예제다.
+            item = re.match(r"(?:[-*+]|[0-9]+[.)])\s+", line.strip())
+            if item:
+                inside = indent + len(item[0])
+            elif apart and not indent:
+                inside = 0
         # <!-- 주석 --> 은 보이지 않는 글이다. 여러 줄이면 --> 까지다.
         if hidden:
             hidden = "-->" not in line
@@ -56,6 +69,14 @@ def read_tasks(path):
             hidden = line.lstrip().startswith("<!--")
             if hidden:
                 continue
+            # 밑줄을 그은 제목. 목록이나 표의 아래에 그은 것은 가르는 줄이다.
+            under = re.fullmatch(r" {0,3}(-+|=+)\s*", lines[number]) if number < len(lines) else None
+            if under and apart and indent < 4 and re.match(r"[^\s#>|`~*+-]", line.strip()) and not re.match(r"[0-9]+[.)]\s", line.strip()):
+                line = ("# " if "=" in under[1] else "## ") + line.strip()
+            elif re.fullmatch(r" {0,3}(-+|=+|([-*_]\s*){3,})\s*", line):
+                last, apart = None, True
+                continue
+            line = re.sub(r"^( {0,3}##?\s.*?)\s+#+\s*$", r"\1", line)
         text = line.strip()
         fenced, heading = re.match(r"`{3,}(?=[^`]*$)|~{3,}", text), re.match(r" {0,3}(##?)\s+(.+)", line)
         if fence:
@@ -88,7 +109,7 @@ def read_tasks(path):
         else:
             last, words = None, plain(re.sub(r"^[-*+] ", "", text))
             plan["notes"].append(f"{section['name']}: {words}")
-        apart = False
+        apart = bool(heading) and not fence
     if fence or hidden:
         stop(f"{path} 에 닫지 않은 {fence or '<!--'} 가 있다. 그 뒤의 작업을 읽지 못한다")
     plan["groups"] = [group for group in plan["groups"] if group["tasks"]]
@@ -126,6 +147,9 @@ def split_task(task):
         if more or re.sub(r"[TX][0-9]+|작업|그리고|및|[와과:,·/&\s]", "", named[1]):
             stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{named[1]}")
     text = re.sub(before, "", text).strip()
+    missed = re.search(r"(?:\(\s*|(?<!\S))선행(?:(?!끝: )[^.])*?[TX][0-9]+[^.]*", text)
+    if missed:
+        stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: {missed[0]}")
     name, _, until = text.partition("끝: ")
     task["name"] = plain(name).rstrip(" .(") or stop(f"{task['id']} 의 이름이 없다")
     task["until"], task["after"] = plain(until).rstrip(" ."), list(dict.fromkeys(found))
@@ -208,7 +232,12 @@ def read_schedule(path, plan):
         stop("off 의 weekdays 는 월, 화, 수, 목, 금, 토, 일 가운데 쉬는 요일이다")
     dates = {day(text, "off 의 dates") for text in shaped(off, "dates", list)}
     plan["off"] = lambda when: WEEKDAYS[when.weekday()] in weekdays or when in dates
-    plan["milestones"] = {day(when, "milestones"): name for when, name in shaped(given, "milestones", dict).items()}
+    plan["milestones"] = {}
+    for text, name in shaped(given, "milestones", dict).items():
+        when = day(text, "milestones")
+        if when in plan["milestones"]:
+            stop(f"milestones 에 {when} 이 두 번 나온다. 하나로 합친다")
+        plan["milestones"][when] = name
     for key, more in shaped(given, "tasks", dict).items():
         if key not in tasks:
             stop(f"일정의 {key} 가 할 일 목록에 없다")
@@ -249,9 +278,8 @@ def read_schedule(path, plan):
     plan["risks"] = shaped(given, "risks", list)
     named = {str(one.get("item", "")) for one in plan["requirements"]}
     wanted = {name: requirements(task["requirement"], named) for name, task in tasks.items()}
-    if plan["requirements"]:
-        # 작업에만 적은 요구사항도 표에서 빠지지 않는다.
-        plan["requirements"] += [{"item": item} for item in dict.fromkeys(one for some in wanted.values() for one in some) if item not in named]
+    # 작업에만 적은 요구사항도 표에서 빠지지 않는다.
+    plan["requirements"] += [{"item": item} for item in dict.fromkeys(one for some in wanted.values() for one in some) if item not in named]
     for one in plan["requirements"]:
         only(one, ["source", "item", "text", "tasks", "note"], "requirements")
         item = str(one.get("item", ""))
@@ -302,6 +330,10 @@ def days_between(first, last):
 
 
 # ---- 엑셀 쓰기
+
+
+# 그래프가 그리지 않는 칸. 사람이 적은 "#N/A" 라는 글과 다르다.
+NOTHING = object()
 
 
 class F(str):
@@ -423,7 +455,7 @@ class Sheet:
             formula, value = f"<f>{escape(str(value))}</f>", value.value
         if isinstance(value, datetime.date):
             value = serial(value)
-        if formula and value == "#N/A":
+        if value is NOTHING:
             return f'<c {at} t="e">{formula}<v>#N/A</v></c>'
         if isinstance(value, (int, float)):
             return f"<c {at}>{formula}<v>{value!r}</v></c>"
@@ -441,7 +473,7 @@ class Sheet:
             pane = f'<pane{split} topLeftCell="{corner}" activePane="{where}" state="frozen"/><selection pane="{where}" activeCell="{corner}" sqref="{corner}"/>'
         cols = "".join(f'<col min="{n}" max="{n}" width="{width}" customWidth="1"/>' for n, width in enumerate(self.widths, 1))
         rows = "".join(
-            f'<row r="{row}" ht="{self.heights.get(row, 22)}" customHeight="1">' + "".join(self.cell(row, col, *cells[col]) for col in sorted(cells)) + "</row>"
+            f'<row r="{row}" ht="{min(self.heights.get(row, 22), TALLEST)}" customHeight="1">' + "".join(self.cell(row, col, *cells[col]) for col in sorted(cells)) + "</row>"
             for row, cells in sorted(self.rows.items())
         )
         merged = f'<mergeCells count="{len(self.merged)}">' + "".join(f'<mergeCell ref="{area}"/>' for area in self.merged) + "</mergeCells>" if self.merged else ""
@@ -552,6 +584,7 @@ def work_sheet(plan, look):
             row += 1
             rows[row] = task
             task["late"] = late_now(task)
+            whole = f"SUMIF({at['WBS ID']}$2:{at['WBS ID']}${bottom},\"T*\",{at.get('공수(일)')}$2:{at.get('공수(일)')}${bottom})"
             end, done = f"{at.get('완료 예정일')}{row}", f"{at.get('실제 완료일')}{row}"
             late = F(f'IF(NOT(ISNUMBER({end})),"",IF({done}="",IF(TODAY()>{end},TODAY()-{end},""),{done}-{end}))', task["late"])
             cells = {
@@ -568,7 +601,7 @@ def work_sheet(plan, look):
                 "상태": task["status"],
                 "실제 완료일": task["finished"],
                 "공수(일)": None if task["waits"] else task["days"],
-                "비중(%)": task["share"] if task["waits"] or not plan["effort"] else F(f"{at['공수(일)']}{row}*100/SUMIF({at['WBS ID']}$2:{at['WBS ID']}${bottom},\"T*\",{at['공수(일)']}$2:{at['공수(일)']}${bottom})", task["share"]),
+                "비중(%)": task["share"] if task["waits"] or not plan["effort"] else F(f"IF({whole}=0,0,{at['공수(일)']}{row}*100/{whole})", task["share"]),
                 "지연(일)": "" if task["waits"] else late,
             }
             sheet.line(row, [cells[name] for name in names], looks)
@@ -660,11 +693,11 @@ def time_sheet(plan, look, styles, rows, at):
     ]
     verdict = "모든 작업을 끝냈다" if ended else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up((planned - actual) * 100, 1)}%p 늦다"
     shown = steps[-1] + datetime.timedelta(days=step - 1)
-    done, end, names = (f"WBS!${at[name]}$2:${at[name]}${max(rows)}" for name in ("실제 완료일", "완료 예정일", "WBS ID"))
+    done, end, names, effort = (f"WBS!${at[name]}$2:${at[name]}${max(rows)}" for name in ("실제 완료일", "완료 예정일", "WBS ID", "공수(일)"))
     # 진척률이나 비중으로 정하면 작은 작업이나 공수를 지운 작업이 남아도 끝난 것이 된다. 묶음의 제목에는 예정일이 없다.
     task_rows = f'COUNTIFS({names},"T*",{end},">0"'
     all_done = f'{task_rows},{done},"<="&B3)={task_rows})'
-    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))>0,"완료일이 일정표의 날짜를 넘었다. 엑셀을 새로 만든다",' + f'IF({all_done},' + '"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))', verdict), "mid"))
+    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))+COUNTIF({done},"<"&DATE({first.year},{first.month},{first.day}))>0,"완료일이 일정표의 날짜를 벗어났다. 엑셀을 새로 만든다",' + f'IF({all_done},' + '"모든 작업을 끝냈다",' + f'IF({task_rows},{effort},">0")<{task_rows}),"공수가 빈 작업이 있다. WBS 시트의 붉은 칸을 채운다",' + 'IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다"))))', verdict), "mid"))
     for row, (name, value, style) in enumerate(summary, 3):
         sheet.put(row, 1, name, look["label"])
         sheet.put(row, 2, value, look[style])
@@ -762,7 +795,7 @@ def progress_sheet(plan, look, rows, at, steps):
     for row, when in enumerate(steps, 2):
         until = when + datetime.timedelta(days=step - 1)
         begun = f"A{row}-{step - 1}" if step > 1 else f"A{row}"
-        actual = "#N/A" if when > today else share_until(rows, "finished", until)
+        actual = NOTHING if when > today else share_until(rows, "finished", until)
         sheet.line(
             row,
             [
