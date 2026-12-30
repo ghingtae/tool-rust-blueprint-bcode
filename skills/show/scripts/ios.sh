@@ -179,19 +179,26 @@ open_app() {
   name="$prefix $$-$(date +%s)"
   # 끝까지 켜지 못했으면 만든 기기를 남기지 않는다. 만드는 도중에 멈춰 id 를 모르면 이름으로 찾는다.
   device=""
-  trap '[ -n "$device" ] || device="$(device_named "$name")"; [ -z "$device" ] || remove "$device"' EXIT
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"; [ -n "$device" ] || device="$(device_named "$name")"; [ -z "$device" ] || remove "$device"' EXIT
   trap 'exit 1' HUP INT TERM
   device="$(xcrun simctl create "$name" "${kind% *}" "${kind#* }")"
   set -- "$@" -scheme "$scheme" -destination "id=$device"
   log="$(mktemp)"
+  settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$log")" || {
+    grep 'error:' "$log" | head -n 20 >&2
+    die "빌드 설정을 읽지 못했다"
+  }
+  app="$(printf '%s' "$settings" | app_of "$scheme" "$file")"
+  configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
   if ! xcodebuild "$@" build >"$log" 2>&1; then
     grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
     die "빌드가 실패했다. 모든 글은 $log 에 있다"
   fi
   rm -f "$log"
-  settings="$(xcodebuild "$@" -showBuildSettings -json 2>/dev/null)" || die "빌드 설정을 읽지 못했다"
-  app="$(printf '%s' "$settings" | app_of "$scheme" "$file")"
-  configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
+  # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
+  cp -RP "$app" "$work/" || die "만든 앱을 읽지 못했다: $app"
+  app="$work/$(basename "$app")"
   xcrun simctl boot "$device"
   xcrun simctl bootstatus "$device" >/dev/null
   # 설정에 적힌 번들 id 는 만들어진 앱의 것과 다르기도 하다.
@@ -208,6 +215,7 @@ open_app() {
     echo "창 띄우지 못했다. 화면은 찍을 수 있지만 사용자는 직접 눌러 볼 수 없다"
   fi
   trap - EXIT HUP INT TERM
+  rm -rf "$work"
 }
 
 shot() {

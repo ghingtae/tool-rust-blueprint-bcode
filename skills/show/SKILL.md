@@ -42,7 +42,7 @@ sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
    xcodebuild test <open 이 낸 프로젝트> -scheme <스킴> -configuration <open 이 낸 빌드 설정> -destination 'id=<기기 id>' -only-testing:<타깃/클래스/메서드> -resultBundlePath <새 폴더>/ui.xcresult
    sh "<bcode>/skills/show/scripts/ios.sh" shots <새 폴더>/ui.xcresult <아직 없는 그림 폴더>
    ```
-   스킴의 Test 가 Run 과 다른 빌드 설정을 쓰면 `-configuration` 없이는 다른 서버에 붙은 다른 앱을 보게 된다. `--` 뒤에 이미 적었으면 한 번만 준다. 그 설정으로 테스트를 빌드할 수 없으면(`@testable` 은 Debug 에서만 된다) 빼고 돌리되, 어느 설정의 앱을 봤는지 답에 적는다.
+   스킴의 Test 가 Run 과 다른 빌드 설정을 쓰면 `-configuration` 없이는 다른 서버에 붙은 다른 앱을 보게 된다. `-project`, `-workspace`, `-configuration` 은 두 번 주면 실패한다. `--` 뒤에 이미 적은 것은 한 번만 쓴다. 그 설정으로 테스트를 빌드할 수 없으면(`@testable` 은 Debug 에서만 된다) 빼고 돌리되, 어느 설정의 앱을 봤는지 답에 적는다.
 2. **바로 여는 주소.** 앱이 딥링크를 받으면 `xcrun simctl openurl <기기 id> <주소>` 로 그 화면을 연다.
 3. **화면 조작 도구.** Mac 화면을 누를 수 있는 도구가 있으면 시뮬레이터 창을 누른다.
 
@@ -59,7 +59,7 @@ sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
 
 ## Android 앱 (에뮬레이터)
 
-연결된 진짜 휴대폰을 건드리지 않게 에뮬레이터 하나를 정해 두고 한다. `emulator -list-avds` 의 하나를 켜고, `adb devices` 에서 새로 생긴 `emulator-<번호>` 를 `export ANDROID_SERIAL=emulator-<번호>` 로 정한다. 셸을 새로 열 때마다 다시 정한다. 에뮬레이터를 켤 수 없으면 휴대폰으로 대신하지 않고 못 했다고 말한다.
+연결된 진짜 휴대폰을 건드리지 않게 에뮬레이터 하나를 정해 두고 한다. `emulator -list-avds` 의 하나를 `emulator -avd <이름> -read-only -no-snapshot` 으로 켠다. 사용자가 쓰던 에뮬레이터여도 바꾼 것이 저장되지 않고 끄면 사라진다. 이 옵션 없이 켜지 않고, 이미 켜져 있던 에뮬레이터는 쓰지 않는다. 이어서 `adb devices` 에서 새로 생긴 `emulator-<번호>` 를 `export ANDROID_SERIAL=emulator-<번호>` 로 정한다. 셸을 새로 열 때마다 다시 정한다. 에뮬레이터를 켤 수 없으면 휴대폰으로 대신하지 않고 못 했다고 말한다.
 
 `./gradlew installDebug` 로 설치하고 `adb shell am start -n <앱/화면>` 으로 켠다. 누르기는 Compose UI 테스트나 `adb shell input tap`, 찍기는 `adb exec-out screencap -p > <파일.png>` 다.
 

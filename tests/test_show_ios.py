@@ -32,6 +32,15 @@ elif args[1] == "create":
     if os.environ.get("STOP"):
         os.kill(os.getppid(), 15)
     print("NEW")
+elif args[1] == "bootstatus" and os.environ.get("OTHER"):
+    # 기기가 켜지는 사이 다른 실행이 같은 자리에 빌드한다.
+    import plistlib
+    plistlib.dump({"CFBundleIdentifier": "org.Other"}, open(home + "/build path/Main/Main.app/Info.plist", "wb"))
+elif args[1:2] == ["io"]:
+    open(args[-1], "w").write("그림")
+elif args[1] == "install":
+    import plistlib
+    open(home + "/installed", "w").write(plistlib.load(open(args[3] + "/Info.plist", "rb"))["CFBundleIdentifier"])
 elif args[1] == "delete":
     devices = [d for d in devices if d["udid"] != args[2]]
 elif args[:2] == ["xcresulttool", "export"]:
@@ -40,6 +49,8 @@ elif args[:2] == ["xcresulttool", "export"]:
     for n, name in enumerate(names):
         open(f"{out}/{n}.png", "w").write(str(n))
     shots = [{"exportedFileName": f"{n}.png", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
+    if os.environ.get("EMPTY"):
+        shots = []
     if os.environ.get("CASE"):
         shots[1]["suggestedHumanReadableName"] = names[1].replace("Home", "home")
     json.dump([{"attachments": [shot]} for shot in shots], open(out + "/manifest.json", "w"))
@@ -52,6 +63,10 @@ case "$*" in
   *"Tools.xcworkspace -list"*) echo '{"workspace": {"schemes": ["Tools"]}}' ;;
   *"Other.xcodeproj -list"*) echo '{"project": {"schemes": ["Other"]}}' ;;
   *-list*) echo '{"project": {"schemes": ["App", "Both"]}}' ;;
+  # 빌드해야 앱이 생긴다.
+  *" build")
+    [ -z "$BROKEN_BUILD" ] || { echo "a.swift:1: error: 틀렸다"; exit 65; }
+    cp -R "$FAKE/made/." "$FAKE/build path" ;;
 esac
 """
 
@@ -65,6 +80,7 @@ class ShowIos(unittest.TestCase):
         self.schemes = self.project / "App.xcodeproj/xcshareddata/xcschemes"
         self.schemes.mkdir(parents=True)
         (self.home / "bin").mkdir()
+        (self.home / "build path").mkdir()
         for name, text in {"xcrun": XCRUN, "xcodebuild": XCODEBUILD, "xcode-select": '#!/bin/sh\necho "$FAKE/no/Developer"\n'}.items():
             (self.home / "bin" / name).write_text(text)
             (self.home / "bin" / name).chmod(0o755)
@@ -75,7 +91,7 @@ class ShowIos(unittest.TestCase):
     def builds(self, *apps):
         for app in apps:
             name = "Demo" if len(apps) > 1 else app
-            plist = self.home / f"build path/{app}/{name}.app/Info.plist"
+            plist = self.home / f"made/{app}/{name}.app/Info.plist"
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_bytes(plistlib.dumps({"CFBundleIdentifier": f"org.{app}"}))
         settings = lambda app: {
@@ -102,11 +118,30 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기기 NEW\n앱 org.Main\n프로젝트 -project App.xcodeproj\n빌드 설정 Staging\n창 띄우지 못했다", r.stdout)
-        self.assertIn(f"simctl install NEW {self.home}/build path/Main/Main.app\n", self.log())
+        self.assertEqual("org.Main", (self.home / "installed").read_text())
+        built = (self.home / "builds").read_text().splitlines()
+        self.assertEqual("-project App.xcodeproj -scheme App -destination id=NEW build", built[-1])
         self.assertIn("simctl launch NEW org.Main\n", self.log())
         self.assertNotIn("THEIRS", self.log())
         self.assertNotIn("-configuration", (self.home / "builds").read_text(), "빌드 설정은 스킴이 정한다")
+        shown = self.home / "화면.png"
+        self.assertEqual(0, self.ios("shot", "NEW", str(shown)).returncode)
+        self.assertEqual("그림", shown.read_text())
+        self.assertIn("simctl io NEW screenshot", self.log())
+        self.assertNotEqual(0, self.ios("shot", "NEW", str(shown), FAIL="io").returncode)
         self.assertEqual(0, self.ios("close", "NEW").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
+
+    def test_an_app_built_by_another_run_meanwhile_is_not_installed(self):
+        r = self.ios("open", str(self.project), "App", OTHER="1")
+        self.assertIn("앱 org.Main\n", r.stdout, r.stderr)
+        self.assertEqual("org.Main", (self.home / "installed").read_text())
+
+    def test_a_build_that_fails_says_why_and_leaves_nothing(self):
+        r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("error: 틀렸다", r.stderr)
+        self.assertNotIn("install", self.log())
         self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_device_it_did_not_make_is_left_alone(self):
@@ -263,6 +298,9 @@ class ShowIos(unittest.TestCase):
         other.mkdir()
         self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(other)).returncode, "있던 폴더에 섞지 않는다")
         other.rmdir()
+        r = self.ios("shots", "ui.xcresult", str(self.home / "none"), EMPTY="1")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("남긴 화면이 없다", r.stderr)
         self.assertEqual(0, self.ios("shots", "ui.xcresult", str(other), CASE="1").returncode)
         self.assertEqual(["0", "1"], sorted(p.read_text() for p in other.iterdir()))
 
