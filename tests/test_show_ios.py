@@ -74,7 +74,9 @@ elif args[:3] == ["xcresulttool", "export", "attachments"]:
         shots = []
     if os.environ.get("CASE"):
         shots[1]["suggestedHumanReadableName"] = names[1].replace("Home", "home")
-    json.dump([{"attachments": [shot]} for shot in shots], open(out + "/manifest.json", "w"))
+    # 한 테스트가 여러 장을 남기기도 한다.
+    tests = [{"attachments": shots}] if os.environ.get("ONE_TEST") else [{"attachments": [shot]} for shot in shots]
+    json.dump(tests, open(out + "/manifest.json", "w"))
     if os.environ.get("BROKEN_EXPORT"):
         sys.exit(9)
 elif args[1] != "shutdown":
@@ -111,6 +113,7 @@ class ShowIos(unittest.TestCase):
         self.project = self.home / "내 앱"
         self.schemes = self.project / "App.xcodeproj/xcshareddata/xcschemes"
         self.schemes.mkdir(parents=True)
+        self.add_project("App.xcodeproj")
         (self.home / "bin").mkdir()
         (self.home / "build path").mkdir()
         for name, text in {"xcrun": XCRUN, "xcodebuild": XCODEBUILD, "xcode-select": '#!/bin/sh\necho "$FAKE/no/Developer"\n'}.items():
@@ -119,6 +122,11 @@ class ShowIos(unittest.TestCase):
         self.theirs = {"udid": "THEIRS", "name": "iPhone 17", "state": "Booted", "deviceTypeIdentifier": "type.iPhone-17"}
         (self.home / "devices").write_text(json.dumps([self.theirs]))
         self.builds("Main")
+
+    def add_project(self, name):
+        inside = "contents.xcworkspacedata" if name.endswith(".xcworkspace") else "project.pbxproj"
+        (self.project / name).mkdir(exist_ok=True)
+        (self.project / name / inside).write_text("<Workspace/>" if name.endswith(".xcworkspace") else "{ objects = {}; }")
 
     def builds(self, *apps):
         for app in apps:
@@ -194,6 +202,14 @@ class ShowIos(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertNotIn("띄우지 못했다", r.stdout)
         self.assertEqual(["-a", str(app.resolve()), "devices://device/open?id=NEW"], (self.home / "opened").read_text().splitlines())
+
+    def test_a_folder_that_a_project_left_is_not_a_choice(self):
+        for left in ("Old.xcodeproj", "Old.xcworkspace"):
+            (self.project / left / "xcuserdata").mkdir(parents=True)
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("프로젝트 -project App.xcodeproj\n", r.stdout)
+        self.assertNotIn("-list", (self.home / "builds").read_text(), "하나뿐이면 목록을 읽지 않는다")
 
     def test_a_project_that_only_left_its_folder_is_told(self):
         (self.project / "Old.xcodeproj/xcuserdata").mkdir(parents=True)
@@ -413,37 +429,37 @@ class ShowIos(unittest.TestCase):
         self.assertEqual(["THEIRS"], self.devices())
 
     def test_the_project_that_has_the_scheme_is_chosen(self):
-        (self.project / "Other.xcodeproj").mkdir()
+        self.add_project("Other.xcodeproj")
         chosen = lambda *args: self.ios("open", str(self.project), *args)
         self.assertIn("프로젝트 -project App.xcodeproj\n", chosen("App").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("App", "--", "-project", "Other.xcodeproj").stdout)
         for line in (self.home / "builds").read_text().splitlines()[-3:]:
             self.assertTrue(line.startswith("-project Other.xcodeproj -scheme App "), line)
-        (self.project / "Tools.xcworkspace").mkdir()
+        self.add_project("Tools.xcworkspace")
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout, "스킴이 없는 워크스페이스")
-        (self.project / "Third.xcodeproj").mkdir()
+        self.add_project("Third.xcodeproj")
         for scheme, why in (("Both", "모두 있다"), ("None", "없다")):
             r = chosen(scheme)
             self.assertNotEqual(0, r.returncode)
             self.assertIn(why, r.stderr)
 
     def test_a_list_that_cannot_be_read_is_not_taken_as_no_scheme(self):
-        (self.project / "Other.xcodeproj").mkdir()
+        self.add_project("Other.xcodeproj")
         xcodebuild = self.home / "bin/xcodebuild"
         xcodebuild.write_text(XCODEBUILD.replace("""echo '{"project": {"schemes": ["Other"]}}'""", "echo broken"))
         self.assertNotEqual(0, self.ios("open", str(self.project), "App").returncode)
         self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_korean_scheme_is_found_however_it_is_written(self):
-        (self.project / "Other.xcodeproj").mkdir()
+        self.add_project("Other.xcodeproj")
         listed = json.dumps({"project": {"schemes": [unicodedata.normalize("NFD", "개발")]}})
         (self.home / "bin/xcodebuild").write_text(XCODEBUILD.replace("""'{"project": {"schemes": ["Other"]}}'""", f"'{listed}'".replace("\\", "\\\\")))
         r = self.ios("open", str(self.project), unicodedata.normalize("NFC", "개발"))
         self.assertIn("프로젝트 -project Other.xcodeproj\n", r.stdout, r.stderr)
 
     def test_a_list_of_schemes_that_ends_in_failure_is_not_believed(self):
-        (self.project / "Other.xcodeproj").mkdir()
+        self.add_project("Other.xcodeproj")
         xcodebuild = self.home / "bin/xcodebuild"
         xcodebuild.write_text(XCODEBUILD.replace("""echo '{"project": {"schemes": ["Other"]}}'""", """echo '{"project": {"schemes": ["Other"]}}'; exit 65"""))
         r = self.ios("open", str(self.project), "App")
@@ -656,6 +672,8 @@ class ShowIos(unittest.TestCase):
         self.assertEqual({"Home.png": "0", "Home (2).png": "1"}, kept)
         self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode, "지난번의 그림을 덮어쓰지 않는다")
         self.assertEqual(kept, {p.name: p.read_text() for p in out.iterdir()})
+        self.assertEqual(0, self.ios("shots", "ui.xcresult", str(self.home / "one"), ONE_TEST="1").returncode)
+        self.assertEqual(kept, {p.name: p.read_text() for p in (self.home / "one").iterdir()}, "한 테스트가 남긴 화면도 모두 꺼낸다")
         other = self.home / "other"
         other.mkdir()
         self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(other)).returncode, "있던 폴더에 섞지 않는다")

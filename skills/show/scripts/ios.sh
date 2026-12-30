@@ -228,11 +228,20 @@ if run["arguments"] or run["environment"]:
     print("실행 설정 인자 " + str(len(run["arguments"])) + "개, 환경 변수 " + (", ".join(run["environment"]) or "없음"))' "$@"
 }
 
+# 이 폴더의 $1(xcworkspace 나 xcodeproj). 브랜치를 옮기면 git 이 모르는 xcuserdata 때문에 빈 폴더가 남는데, 그것은 프로젝트가 아니다.
+projects_here() {
+  inside=project.pbxproj
+  [ "$1" = xcodeproj ] || inside=contents.xcworkspacedata
+  for file in *."$1"; do
+    [ ! -e "$file/$inside" ] || echo "$file"
+  done
+}
+
 # 스킴 $1 이 든 프로젝트. 워크스페이스가 있으면 그것이 먼저다. 여럿이면 스킴이 든 것을 고르고, 그래도 여럿이면 짐작하지 않는다.
 project_with() {
   scheme="$1"
   # 하나뿐이면 묻지 않는다. 목록을 읽는 데 오래 걸리기도 한다.
-  only="$(for file in *.xcworkspace *.xcodeproj; do [ ! -e "$file" ] || echo "$file"; done)"
+  only="$(projects_here xcworkspace; projects_here xcodeproj)"
   case "$only" in
     "") die "Xcode 프로젝트가 없다: $PWD" ;;
     *"
@@ -240,12 +249,13 @@ project_with() {
     *) echo "$only"; return ;;
   esac
   for kind in xcworkspace xcodeproj; do
-    set -- *."$kind"
-    [ -e "$1" ] || continue
+    listing="$(projects_here "$kind")"
     option=-project
     [ "$kind" = xcodeproj ] || option=-workspace
     has=""
-    for file in "$@"; do
+    # 이름에 빈칸이 있을 수 있어 한 줄씩 읽는다.
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
       listed="$(xcodebuild "$option" "$file" -list -json 2>/dev/null)" || die "스킴의 목록을 읽지 못했다: $file"
       found="$(printf '%s' "$listed" | python3 -I -c '
 import json, sys, unicodedata
@@ -257,7 +267,9 @@ print("yes" if any(same(sys.argv[1]) == same(name) for part in json.load(sys.std
         [ -z "$has" ] || die "스킴 $scheme 이 $has 와 $file 에 모두 있다. -- $option <파일> 로 고른다"
         has="$file"
       fi
-    done
+    done <<EOF
+$listing
+EOF
     [ -z "$has" ] || { echo "$has"; return; }
   done
   die "스킴 $scheme 이 든 Xcode 프로젝트가 없다: $PWD"
