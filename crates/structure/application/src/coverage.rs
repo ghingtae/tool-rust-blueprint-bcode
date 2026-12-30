@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-use core_platform::{DiskFile, FsError, LinkEnd, Presence, RawPath, nfc, read_text};
+use core_platform::{DiskFile, FsError, LinkEnd, Presence, RawPath, nfc, nfd, read_text};
 use core_types::{Lang, Segments};
 use structure_domain::{ConfigError, CoverageRule, Group, Hits, MeasuredFile, classify, counts, locate_file};
 
@@ -247,8 +247,8 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             let lang = kind.lang(&decl.lang);
             let is_test = !counts(kind, lang, &segments.joined());
             let counted = !is_test
-                // macOS 의 디스크에는 한글이 풀려 있고, 설정에는 모아 적는다.
-                && ![path.as_str(), &nfc(&path)].into_iter().any(|path| {
+                // macOS 는 한글을 풀어 적기도 하고 모아 적기도 한다. 디스크와 설정이 서로 달라도 같은 파일이다.
+                && ![path.as_str(), &nfc(&path), &nfd(&path)].into_iter().any(|path| {
                     declared.generated.iter().any(|pattern| pattern.matches(path)) || rule.is_some_and(|rule| rule.excludes(path))
                 });
             let group = group_of(&segments, workspace, index);

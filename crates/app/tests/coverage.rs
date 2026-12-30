@@ -292,6 +292,23 @@ fn reports_of_one_file_add_up_line_by_line() -> Check {
     Ok(())
 }
 
+/// 한글을 모아 적든 풀어 적든 같은 파일이다. 디스크와 설정이 서로 달라도 뺀다.
+#[test]
+fn a_file_is_left_out_however_its_name_is_spelled() -> Check {
+    let (whole, apart) = ("결제.py", "\u{1100}\u{1167}\u{11af}\u{110c}\u{1166}.py");
+    for (on_disk, written) in [(whole, apart), (apart, whole)] {
+        let service = Service::new(&[("src", "python")])?;
+        service.write(&format!("src/ordering/domain/{on_disk}"), "a = 1\n")?;
+        service.write(
+            ".githooks/coverage.toml",
+            &format!("minimum = 80\nexclude = [\"src/ordering/domain/{written}\"]\n"),
+        )?;
+        let (code, out, shown) = service.run(&["check"])?;
+        assert!(code == Some(0), "{on_disk:?} {written:?} {out} {shown}");
+    }
+    Ok(())
+}
+
 /// 두 단계 위의 이름이 같은 파일은 다른 레포의 것이다. 설정 폴더 밖이라도 소스 폴더로 적었으면 안다.
 #[test]
 fn a_file_above_the_repo_is_known_only_when_it_is_a_source() -> Check {
