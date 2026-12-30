@@ -199,19 +199,23 @@ makes_report() {
     [ "$end" -lt "$lines" ] || return 1
     end=$((end + 1))
   done
-  without_comments "$(sed -n "$first,${end}p" "$1")" | grep -q BCODE_COVERAGE
+  sed -n "$first,${end}p" "$1" | without_comments | grep -q BCODE_COVERAGE
 }
 
-# 셸 함수의 글 $1 에서 설명을 뺀다. bash 는 함수를 다시 적을 때 설명을 빼지만, $(...) 안의 것은 남긴다. 다른 함수의 안에 넣어 적기만 하고, 부르지 않는다.
+# 셸의 설명을 뺀다. 따옴표 안의 # 은 글자다. 여러 줄에 걸친 글 안의 따옴표에 속지 않게 줄마다 새로 본다.
 without_comments() {
-  if command -v bash >/dev/null; then
-    BASH_ENV='' bash -c "whole() {
-$1
-}
-declare -f whole" | sed 's/^[[:space:]]*#.*//'
-  else
-    printf '%s\n' "$1" | sed -e 's/^#.*//' -e 's/[[:space:]]#.*//'
-  fi
+  awk '{
+    kept = quote = ""; before = " "
+    for (at = 1; at <= length($0); at++) {
+      c = substr($0, at, 1)
+      if (quote == "" && c == "#" && before ~ /[[:space:];&|()]/) break
+      if (c == "\\" && quote != "\047") { kept = kept substr($0, at, 2); at++; before = "x"; continue }
+      if (quote == "" && (c == "\"" || c == "\047")) quote = c
+      else if (c == quote) quote = ""
+      kept = kept c; before = c
+    }
+    print kept
+  }'
 }
 
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.

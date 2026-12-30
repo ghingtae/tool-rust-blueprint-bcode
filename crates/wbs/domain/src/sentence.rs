@@ -9,6 +9,9 @@ const UNTIL: &str = "끝:";
 /// 선행의 번호 사이에 올 수 있는 말. 긴 것부터 견준다.
 const JOINING: [&str; 5] = ["그리고", "작업", "및", "와", "과"];
 
+/// '선행 작업:' 처럼 기다리는 것을 적기 시작하는 말. '선행 연구:' 는 여느 말이다.
+const WAITS_FOR_WHAT: [&str; 8] = ["", "작업", "조건", "업무", "과제", "태스크", "항목", "할 일"];
+
 /// 작업의 번호. `T1` 은 할 일이고 `X1` 은 사람이나 밖을 기다리는 일이다.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id {
@@ -99,28 +102,24 @@ impl Words {
         starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
     }
 
-    /// '선행:', '선행 작업:' 으로 끝나 다음 줄의 `next` 를 기다린다고 적은 글인가.
-    pub fn waits_for(&self, next: &Self) -> bool {
-        let Some(at) = starts(&self.0, WAITS_FOR).last() else {
-            return false;
-        };
-        let told = shown(skip(&self.0, at + WAITS_FOR.chars().count()));
-        let (name, rest) = told.split_once(':').unwrap_or((&told, ""));
-        if !rest.trim().is_empty() || name.split_whitespace().count() > 1 {
-            return false;
-        }
-        if ["", "작업", "조건"].contains(&name.trim()) {
-            let mut both = self.clone();
-            both.join(next);
-            return both.tells_a_wait();
-        }
-        // '선행 연구:' 는 여느 말이다. 바로 다음이 번호일 때만 기다린다는 말이다.
-        told.contains(':') && next.leading_id().is_some()
+    /// '선행:' 이나 '. 선행' 으로 끝나, 무엇을 기다리는지가 비어 있는가.
+    pub fn leaves_a_wait(&self) -> bool {
+        starts(&self.0, WAITS_FOR).last().is_some_and(|at| {
+            let told = shown(skip(&self.0, at + WAITS_FOR.chars().count()));
+            let told = told.trim_end();
+            let new_sentence = take(&self.0, at).iter().rfind(|one| !is_space(one)).and_then(plain) == Some('.');
+            let name = told.strip_suffix(':').or(new_sentence.then_some(told));
+            name.is_some_and(|name| WAITS_FOR_WHAT.contains(&name.trim()))
+        })
     }
 
-    /// ':' 으로 끝나, 다음 줄에 이어 적으려는 글인가.
-    pub fn goes_on(&self) -> bool {
-        trimmed(&self.0).last().and_then(plain) == Some(':')
+    /// '선행 작업' 만 따로 적은 글이면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다.
+    #[must_use]
+    pub fn introduced(&self) -> Self {
+        let mut words = self.clone();
+        words.push(":");
+        let alone = begins(trimmed(&self.0), WAITS_FOR);
+        if alone && words.leaves_a_wait() { words } else { self.clone() }
     }
 
     /// 맨 앞의 `<b>` 를 뺀 글. 코드로 적은 것은 태그가 아니라 글이다.

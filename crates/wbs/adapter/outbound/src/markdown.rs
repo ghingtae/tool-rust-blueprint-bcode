@@ -33,8 +33,10 @@ struct Title {
     used: bool,
     /// 몇 겹의 인용 안에 적었는가. 인용 안의 제목은 그 인용까지다.
     depth: usize,
-    /// 바로 앞의 글. '선행:' 다음 줄에 번호를 적기도 한다.
+    /// '선행:' 으로 끝난 제목이나 바로 앞의 글. 번호를 다음 줄에 적기도 한다.
     before: Words,
+    /// 제목이나 `before` 의 줄.
+    line: usize,
 }
 
 /// 목록의 한 항목.
@@ -144,8 +146,16 @@ impl Reader<'_> {
             }
             Event::End(TagEnd::Item) => {
                 self.flush()?;
-                self.end_title();
+                self.end_title()?;
                 let entry = self.entries.pop().unwrap_or_default();
+                // 다음에 오는 것이 무엇이든, 비어 있는 선행은 말없이 빠진다.
+                let task = entry.task.and_then(|at| self.list.groups.last()?.tasks.get(at));
+                if let Some(task) = task.filter(|task| task.words.leaves_a_wait()) {
+                    return Err(format!(
+                        "의 {}번째 줄의 {} 에 적은 선행이 비어 있다. '선행 T1, X1' 처럼 번호를 그 자리에 적고, 기다리는 것이 없으면 뺀다",
+                        entry.line, task.id
+                    ));
+                }
                 if entry.ticked.is_some() && entry.task.is_none() && !self.outside {
                     return Err(self.unread(entry.line));
                 }
@@ -174,7 +184,7 @@ impl Reader<'_> {
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 self.flush()?;
-                self.end_title();
+                self.end_title()?;
                 let depth = self.quotes.len();
                 let (unsure, hidden) = self.quotes.pop().unwrap_or_default();
                 self.unsure = unsure;
@@ -198,9 +208,11 @@ impl Reader<'_> {
                     .map(|(label, _)| label)
                     .filter(|label| label.matches('[').count() == 1);
                 let named = matches!(link_type, LinkType::Reference).then(|| link.rfind('[')).flatten();
-                let hidden = label.map(|label| range.start..range.start + label.len() + 1);
+                // 번호를 이은 `[T2](주소)` 일 수 있어 글은 둔다.
+                let hidden = label.map(|label| [range.start, range.start + label.len()].map(|at| at..at + 1));
                 let named = named.map(|at| range.start + at..range.end);
-                self.known.extend(hidden.into_iter().chain(named).map(|range| (range, QUOTED)));
+                self.known
+                    .extend(hidden.into_iter().flatten().chain(named).map(|range| (range, QUOTED)));
             }
             // 주소를 버리면 표에서 어디를 보라는 것인지 알 수 없다.
             Event::End(TagEnd::Link | TagEnd::Image) => {
@@ -253,12 +265,6 @@ impl Reader<'_> {
             let Some(task) = Item::read(ticked, &words) else {
                 return Err(self.unread(line));
             };
-            if self.is_waited_for(&task.id) {
-                return Err(format!(
-                    "의 {line}번째 줄에 선행을 체크박스로 적었다. 선행은 작업의 첫 줄에 '선행 {}' 처럼 번호만 적는다",
-                    task.id
-                ));
-            }
             let Some(group) = self.list.groups.last_mut() else {
                 return Err(format!(
                     "의 {line}번째 줄이 어느 묶음의 작업인지 알 수 없다. 앞에 '## 1. 묶음의 이름' 을 적는다"
@@ -280,47 +286,28 @@ impl Reader<'_> {
         self.place(&words, false)
     }
 
-    /// 안쪽 항목부터 작업까지. 거기서 가장 가까운 제목이 지금 글의 제목이다.
-    fn within(&self) -> usize {
-        self.entries.iter().rposition(|entry| entry.task.is_some()).unwrap_or(0)
-    }
-
-    /// 바로 앞의 글이나 제목이 '선행:' 으로 끝나 이 번호를 기다린다고 적었는가.
-    fn is_waited_for(&self, id: &Id) -> bool {
-        let mut next = Words::default();
-        next.push(&id.to_string());
-        let around = self.entries.get(self.within()..).unwrap_or_default();
-        if let Some(title) = around.iter().rev().find_map(|entry| entry.heading.as_ref()) {
-            let mut name = Words::default();
-            name.push(&title.name);
-            return title.before.waits_for(&next) || name.waits_for(&next);
-        }
-        let whose = around.first().and_then(|entry| entry.task);
-        let task = whose.and_then(|at| self.list.groups.last()?.tasks.get(at));
-        // '- [ ] T1 선행 작업' 은 작업의 이름이다.
-        task.is_some_and(|task| task.words.goes_on() && task.words.waits_for(&next))
-    }
-
     /// 작업 안의 글과 코드를 그 작업에 잇거나, 작은 제목 아래의 것이면 메모로 둔다.
     fn place(&mut self, words: &Words, code: bool) -> Result<(), String> {
         let whose = self.entries.iter().rev().find_map(|entry| entry.task);
-        let within = self.within();
+        let words = &if whose.is_some() { words.introduced() } else { words.clone() };
+        // 안쪽 항목부터 작업까지에서 가장 가까운 제목.
+        let within = self.entries.iter().rposition(|entry| entry.task.is_some()).unwrap_or(0);
         let mut title = self.entries.iter_mut().skip(within).rev().find_map(|entry| entry.heading.as_mut());
         let task = whose.and_then(|at| self.list.groups.last_mut()?.tasks.get_mut(at));
         let mut told = Words::default();
-        let mut waited = false;
         if let Some(title) = &mut title {
             title.used = true;
             told.push(&title.name);
             told.push(": ");
-            waited = title.before.waits_for(words);
-            title.before = words.clone();
+            told.join(&title.before);
+            title.before = unfinished(words);
+            title.line = self.from;
         }
         told.join(words);
         let heading = title.map(|title| title.name.as_str());
         match (task, heading) {
             // 작은 제목 아래의 글은 표에 나오지 않는다. 거기 적은 선행이 말없이 빠지면 순서가 틀린 일정을 받는다.
-            (Some(_), Some(_)) if waited || told.tells_a_wait() => Err(wait_under_title(self.from)),
+            (Some(_), Some(_)) if told.tells_a_wait() => Err(wait_under_title(self.from)),
             (Some(task), None) if !code => {
                 task.words.join(words);
                 Ok(())
@@ -347,20 +334,26 @@ impl Reader<'_> {
         }
     }
 
-    /// 아래에 글이 없는 작은 제목은 그것이 메모다.
-    fn end_title(&mut self) {
+    /// 아래에 글이 없는 작은 제목은 그것이 메모다. 선행을 비워 두고 끝나면 멈춘다.
+    fn end_title(&mut self) -> Result<(), String> {
         let depth = self.quotes.len();
-        let title = self.entries.last_mut().and_then(|entry| entry.heading.as_mut());
-        let Some(title) = title.filter(|title| !title.used && title.depth == depth) else {
-            return;
-        };
-        title.used = true;
-        let name = title.name.clone();
         let whose = self.entries.iter().rev().find_map(|entry| entry.task);
+        let title = self.entries.last_mut().and_then(|entry| entry.heading.as_mut());
+        let Some(title) = title.filter(|title| title.depth == depth) else {
+            return Ok(());
+        };
+        if whose.is_some() && !title.before.is_blank() {
+            return Err(wait_under_title(title.line));
+        }
+        if std::mem::replace(&mut title.used, true) {
+            return Ok(());
+        }
+        let name = title.name.clone();
         match whose.and_then(|at| self.list.groups.last()?.tasks.get(at)) {
             Some(task) => self.list.notes.push(format!("{}: {name}", task.id)),
             None => self.note(&name),
         }
+        Ok(())
     }
 
     fn note(&mut self, words: &str) {
@@ -385,7 +378,7 @@ impl Reader<'_> {
         if self.entries.iter().any(|entry| entry.task.is_some()) && words.tells_a_wait() {
             return Err(wait_under_title(line));
         }
-        self.end_title();
+        self.end_title()?;
         if let Some(entry) = self.entries.last_mut() {
             self.unsure = unsure_under(self.unsure, level, &name);
             let depth = self.quotes.len();
@@ -400,7 +393,8 @@ impl Reader<'_> {
                 name,
                 used: self.outside,
                 depth,
-                before: Words::default(),
+                before: unfinished(&words.introduced()),
+                line,
             });
         } else if !self.quotes.is_empty() || !top {
             self.unsure = unsure_under(self.unsure, level, &name);
@@ -540,6 +534,11 @@ impl Reader<'_> {
         }
         Ok(self.list)
     }
+}
+
+/// '선행:' 만 적고 비워 두었으면 그 글. 다음 글이 이어진다.
+fn unfinished(words: &Words) -> Words {
+    if words.leaves_a_wait() { words.clone() } else { Words::default() }
 }
 
 fn wait_under_title(line: usize) -> String {
@@ -857,6 +856,7 @@ mod tests {
             (3, "## 가\n- [ ] T1 나\n- [BE][-] T2 다"),
             (3, "## 가\n- [ ] T1 나\n- [BE] [/] **T2** 다"),
             (3, "## 가\n- [ ] T1 나\n- [BE] [/] <b>T2</b> 다"),
+            (3, "## 가\n- [ ] T1 나\n- [BE] [/] [T2](a.md) 다"),
             (3, "## 가\n- [ ] T1 나\n- <b>[>]</b> T2 다"),
             (3, "## 가\n- [ ] T1 나\n- 라<br>[/] 다"),
             (3, "## 가\n- [ ] T1 나\n- [BE] [/] `T2` 다"),
@@ -905,6 +905,7 @@ mod tests {
             (5, "  ### 참고\n  선행 작업:\n  - T3"),
             (5, "  ### 참고\n  선행 작업\n  - T3"),
             (5, "  ### 참고\n  선행 업무:\n  - T3"),
+            (5, "  ### 참고\n  선행 업무:\n  - <b>T3</b>"),
             (5, "  ### 참고\n  글. 선행 조건 :\n  - T3"),
             (7, "  ### 참고\n  다\n\n  선행\n  - T3"),
         ] {
@@ -918,27 +919,87 @@ mod tests {
         assert_eq!(["T1 전제: 선행 연구를 본다. 선행 T3", "가: 선행 T1"], list.notes[..]);
     }
 
+    /// 선행을 어떤 모양으로 나눠 적어도, 멈추거나 선행으로 읽는다. 말없이 빠지지 않는다.
     #[test]
-    fn a_wait_told_on_the_next_box_is_told() {
+    fn a_wait_in_any_shape_is_never_dropped() {
+        let labels = [
+            "선행:",
+            "선행",
+            "선행 작업:",
+            "선행 작업",
+            "선행 업무:",
+            "**선행:**",
+            "선행: <!-- 라 -->",
+        ];
+        let places = [
+            "- [ ] T1 나. ",
+            "- [ ] T1 나\n  - ",
+            "- [ ] T1 나\n\n  ",
+            "- [ ] T1 나\n  ### 참고\n  ",
+            "- [ ] T1 나\n  ### 참고\n  - ",
+            "- [ ] T1 나\n  ### ",
+            "- [ ] T1 나\n  > ",
+        ];
+        let next = ["  - ", "    - ", "\n  ", "  ", "  - [ ] ", "    - [ ] ", "- [ ] ", "  - [BE] [/] "];
+        for label in labels {
+            for place in places {
+                for next in next {
+                    for id in ["T2", "**T2**", "`T2`", "<b>T2</b>", "[T2](a.md)"] {
+                        let text = format!("## 가\n{place}{label}\n{next}{id} 다\n");
+                        let said = read(&text).map(|list| list.groups[0].tasks[0].words.tells_a_wait());
+                        assert!(said != Ok(false), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wait_left_empty_is_told() {
         for (line, text) in [
-            (5, "- [ ] T1 나\n  ### 참고\n  선행 작업:\n  - [ ] T2 다"),
-            (5, "- [ ] T1 나\n  ### 참고\n  선행 업무:\n  - [ ] T2 다"),
-            (4, "- [ ] T1 나\n  ### 선행 작업\n  - [x] T2 다"),
-            (3, "- [ ] T1 나. 선행:\n  - [ ] T2 다"),
-            (4, "- [ ] T1 나\n  - 선행 작업:\n    - [ ] X2 다"),
+            (4, "- [ ] T1 나\n  ### 참고\n  선행 작업:\n  - [ ] T2 다"),
+            (4, "- [ ] T1 나\n  ### 참고\n  선행 업무:\n- [ ] T2 다"),
+            (4, "- [ ] T1 나\n  ### 참고\n  선행 작업\n\n  ### 라\n  - [ ] T2 다"),
+            (4, "- [ ] T1 나\n  > ### 참고\n  > 선행:\n\n  - [ ] T2 다"),
+            (3, "- [ ] T1 나\n  ### 선행 작업\n  - [x] T2 다"),
+            (3, "- [ ] T1 나\n  ### 선행\n- [ ] T2 다"),
+            (2, "- [ ] T1 나. 선행:\n  - [ ] T2 다"),
+            (2, "- [ ] T1 나. 선행:\n- [ ] T2 다"),
+            (2, "- [ ] T1 나. 선행\n- [ ] T2 다"),
+            (2, "- [ ] T1 나. 끝: 라. 선행 작업\n- [ ] T2 다"),
+            (2, "- [ ] T1 나. 선행 : <!-- 라 -->\n\n- [ ] T2 다"),
+            (2, "- [ ] T1 나. 선행:\n\n다\n- [ ] T2 다"),
+            (2, "- [ ] T1 나. 선행:\n## 다\n- [ ] T2 다"),
+            (2, "- [ ] T1 나\n  - 선행 작업:\n    - [ ] X2 다"),
+            (2, "- [ ] T1 나\n  - 선행 작업\n    - [ ] T2 다"),
+            (2, "- [ ] T1 나\n\n  선행 할 일\n\n  - [ ] T2 다"),
         ] {
             let said = read(&format!("## 가\n{text}")).map(|list| tasks(&list)).unwrap_err();
-            assert!(said.contains(&format!("의 {line}번째 줄에 선행을 체크박스로")), "{text}: {said}");
+            assert!(
+                said.contains(&format!("의 {line}번째 줄")) && said.contains("선행"),
+                "{text}: {said}"
+            );
         }
         for text in [
             "- [ ] T1 선행 작업\n  - [ ] T2 다",
+            "- [ ] T1 나. 라의 선행 작업\n  - [ ] T2 다",
+            "- [ ] T1 나\n  - 라의 선행 작업\n  - [ ] T2 다",
             "- [ ] T1 나\n  ### 라\n  선행: 없음\n  - [ ] T2 다",
+            "- [ ] T1 나\n  ### 라\n  선행:\n  - 없음\n  - [ ] T2 다",
             "- [ ] T1 나\n  ### 선행 연구\n  - [ ] T2 다",
+            "- [ ] T1 나\n  선행 연구:\n  - [ ] T2 다",
             "- [ ] T1 나\n  ### 참고\n  - [ ] T2 다. 선행 T3\n- [ ] T3 라",
             "- [ ] T1 나. 선행: T3\n  - [ ] T2 다\n- [ ] T3 라",
+            "- [ ] T1 나. 선행:\n  - T3\n- [ ] T3 라",
+            "- [ ] T1 나\n  - 선행 작업\n    - T3\n- [ ] T3 라",
             "- [ ] T1 나. `선행:`\n  - [ ] T2 다",
+            "- [ ] T1 나\n  ### `선행:`\n  - [ ] T2 다",
+            "- [ ] T1 나\n  ### 선행\n  - 없음\n  - [ ] T2 다",
+            "- 준비\n  ### 선행 작업\n  - [ ] T1 나",
+            "- 준비\n  ### 라\n  선행:\n  - [ ] T1 나",
         ] {
-            assert!(read(&format!("## 가\n{text}")).is_ok(), "{text}");
+            let list = read(&format!("## 가\n{text}"));
+            assert!(list.is_ok(), "{text}: {:?}", list.err());
         }
         for text in ["a[x] T1 과 비교", "a[0][x] T1 과 비교", "a[/] T1", "x < 1 [가] > 2"] {
             assert_eq!(
