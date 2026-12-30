@@ -192,13 +192,15 @@ asked = sys.argv[4] or next((run.get("buildConfiguration") for file, _ in scheme
 if asked and asked != b.get("CONFIGURATION"):
     sys.exit("show: 빌드 설정 " + asked + " 이 프로젝트에 없어 Xcode 가 " + str(b.get("CONFIGURATION")) + " 로 만든다. 이름을 확인한다")
 # Xcode 처럼 $(이름) 을 빌드 설정의 값으로 바꾼다. 진짜 Xcode 가 만든 xctestrun 과 견준 규칙이다.
+# Xcode 는 한글을 자모로, 그림 글자를 둘로 풀어 센다.
+units = lambda text: "".join(c if ord(c) < 0x10000 else "??" for c in unicodedata.normalize("NFD", text))
 CHANGES = {
     "": str,
     "lower": str.lower,
     "upper": str.upper,
-    "identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9_]", "_", text),
+    "identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9_]", "_", units(text)),
     "c99extidentifier": lambda text: re.sub(r"^[0-9]|\W", "_", text),
-    "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", text),
+    "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", units(text)),
 }
 
 def parted(text):
@@ -212,9 +214,22 @@ def parted(text):
             parts[-1] += c
     return parts
 
+looking = []
+def named(name):
+    """프로젝트가 정한 값. 없으면 셸의 환경 변수다(CI 와 xcodebuild 를 부른 셸이 서버를 고르기도 한다). 어디에도 없으면 None 이다."""
+    if name in b:
+        return str(b[name])
+    if name not in os.environ or name in looking:
+        return None
+    # 환경 변수의 글에 든 $(이름) 도 바꾼다.
+    looking.append(name)
+    value = filled(os.environ[name])
+    looking.pop()
+    return value
+
 def value_of(inside):
     name, *changes = parted(inside)
-    value = str(b.get(filled(name), ""))
+    value = named(filled(name)) or ""
     for change in changes:
         if change.startswith("default="):
             # 기본값을 쓰면 뒤의 변환은 하지 않는다.
@@ -246,7 +261,8 @@ def filled(text):
         else:
             # 괄호가 없으면 정한 이름만 바꾼다. 점도 이름의 글자로 본다.
             name = re.match(r"(?:[A-Za-z_][A-Za-z0-9_.]*)?", text)[0]
-            done, text = done + (str(b[name]) if name in b else "$" + name), text[len(name):]
+            value = named(name)
+            done, text = done + ("$" + name if value is None else value), text[len(name):]
     return done + text
 used = lambda path: [node for node in schemes[0][0].findall("./LaunchAction/" + path) if node.get("isEnabled") == "YES"] if schemes else []
 try:

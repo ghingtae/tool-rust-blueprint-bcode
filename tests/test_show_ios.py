@@ -243,7 +243,7 @@ class ShowIos(unittest.TestCase):
 
     def test_the_values_of_the_scheme_are_filled_as_xcode_fills_them(self):
         made = json.loads((self.home / "settings").read_text())
-        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "POINTER": "NAME"}
+        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "FACE": "😀xé", "SERVER": "", "POINTER": "NAME"}
         (self.home / "settings").write_text(json.dumps(made))
         run = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         for value, filled in {
@@ -267,18 +267,28 @@ class ShowIos(unittest.TestCase):
             "$($(POINTER)) $(API_$CONFIGURATION)": "a b.c https://a",
             "$[CONFIGURATION] $(CONFIGURATION:)": "Staging Staging",
             "$(CONFIGURATION": "Staging",
+            # 셸의 환경 변수도 값이다. 프로젝트가 정한 이름이 먼저다.
+            "$(SHELL_ENV:default=prod) $SHELL_ENV": "sandbox sandbox",
+            "$(SHELL_REF)|$(SHELL_ITSELF)": "Staging|",
+            "$(SERVER:default=prod)": "prod",
             "$(NAME:rfc1034identifier) $(NAME:identifier:upper)": "a-b-c A_B_C",
-            "$(DIGIT:rfc1034identifier) $(DIGIT:identifier) $(DIGIT:c99extidentifier)": "-a-- _a__ _a_앱",
+            # 한글은 자모로 풀어 센다.
+            "$(DIGIT:rfc1034identifier) $(DIGIT:identifier) $(DIGIT:c99extidentifier)": "-a---- _a____ _a_앱",
+            "$(FACE:identifier) $(FACE:rfc1034identifier) $(FACE:c99extidentifier)": "__xe_ --xe- _xé",
             "$5 (a)": "$5 (a)",
         }.items():
             with self.subTest(value):
                 (self.schemes / "App.xcscheme").write_text(run.format(value))
-                r = self.ios("open", str(self.project), "App")
+                r = self.ios("open", str(self.project), "App", SHELL_ENV="sandbox", SHELL_REF="$(CONFIGURATION)", SHELL_ITSELF="$(SHELL_ITSELF)", SERVER="shell")
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual({"SIMCTL_CHILD_A": filled}, json.loads((self.home / "launched").read_text())[1])
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
         (self.schemes / "App.xcscheme").write_text(run.format("$(NAME:dir)"))
-        self.assertIn("바꿀 줄 모른다", self.ios("open", str(self.project), "App").stderr)
+        (self.home / "log").write_text("")
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("바꿀 줄 모른다", r.stderr)
+        self.assertNotIn("simctl launch", self.log())
 
     def test_the_app_gets_the_values_it_was_built_with(self):
         """스킴의 Pre-action 이 빌드하면서 서버를 바꾼다."""
@@ -363,6 +373,11 @@ class ShowIos(unittest.TestCase):
                 self.assertIn("창 떴다", r.stdout, r.stderr)
                 self.assertIn(shown, (self.home / "opened").read_text())
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
+                # 앱은 이미 떠 있는데 새 기기를 열지 못했다.
+                if "DeviceHub" in app:
+                    (self.home / "bin/open").write_text("#!/bin/sh\nexit 1\n")
+                    self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
+                    (self.home / "devices").write_text(json.dumps([self.theirs]))
                 # 창이 떴다가 바로 죽는다.
                 (self.home / "bin/pgrep").write_text("#!/bin/sh\nexit 1\n")
                 self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
