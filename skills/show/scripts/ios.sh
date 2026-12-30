@@ -26,7 +26,9 @@ window() {
     case "$app" in
       # Xcode 27 부터는 이 앱이 기기의 창을 띄운다. 그냥 열면 마지막에 본 다른 기기가 나온다.
       */DeviceHub.app) open -a "$app" "devices://device/open?id=$1" || return 1 ;;
-      *) open "$app" --args -CurrentDeviceUDID "$1" || return 1 ;;
+      # 이미 떠 있으면 기기를 고르는 인자가 가지 않아 사용자가 보던 기기의 창이 남는다. 그것을 새 기기의 창이라고 하지 않는다.
+      *) ! pgrep -f "$app/" >/dev/null || return 1
+        open "$app" --args -CurrentDeviceUDID "$1" || return 1 ;;
     esac
     sleep 4
     # 떴다가 죽은 것을 떴다고 하지 않는다.
@@ -91,7 +93,10 @@ def target_of(product, near):
     if not file.exists():
         return product.get("BlueprintName"), None
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
-    return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName"), inside
+    identifier = product.get("BlueprintIdentifier")
+    if identifier and identifier not in objects:
+        sys.exit("show: 스킴의 Run 이 켜는 타깃 " + str(product.get("BlueprintName")) + " 이 프로젝트에 없다. 지우고 새로 만든 타깃이면 스킴에서 다시 고른다")
+    return objects.get(identifier, {}).get("name") or product.get("BlueprintName"), inside
 
 def schemes_in(place):
     for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):

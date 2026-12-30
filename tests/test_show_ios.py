@@ -65,7 +65,13 @@ elif args[:2] == ["xcresulttool", "export"]:
 json.dump(devices, open(home + "/devices", "w"))
 """
 XCODEBUILD = """#!/bin/sh
-echo "$*" >> "$FAKE/builds"
+# 빈칸이 든 인자 하나와 인자 둘을 나눠 적는다.
+line=""
+for given in "$@"; do
+  case "$given" in *" "*) given="'$given'" ;; esac
+  line="$line${line:+ }$given"
+done
+echo "$line" >> "$FAKE/builds"
 case "$*" in
   *-showBuildSettings*) cat "$FAKE/settings"; [ -z "$BROKEN_SETTINGS" ] || exit 65 ;;
   *"Tools.xcworkspace -list"*) echo '{"workspace": {"schemes": ["Tools"]}}' ;;
@@ -119,6 +125,10 @@ class ShowIos(unittest.TestCase):
         for line in self.log().splitlines() if (self.home / "log").exists() else []:
             if line.startswith("simctl") and line.split()[1] not in ("list", "create"):
                 self.assertEqual("NEW", line.split()[2], line)
+            if line.startswith("simctl launch") and r.returncode == 0 and args[0] == "open":
+                ran = line.split()[3]
+        if args[0] == "open" and r.returncode == 0:
+            self.assertEqual((self.home / "installed").read_text(), ran, "설치한 앱을 켠다")
         return r
 
     def log(self):
@@ -177,7 +187,7 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App", "--", "CODE_SIGNING_ALLOWED=NO", "A=b c")
         self.assertEqual(0, r.returncode, r.stderr)
         asked, built = (self.home / "builds").read_text().splitlines()[-2:]
-        self.assertEqual("CODE_SIGNING_ALLOWED=NO A=b c -project App.xcodeproj -scheme App -destination id=NEW build", built)
+        self.assertEqual("CODE_SIGNING_ALLOWED=NO 'A=b c' -project App.xcodeproj -scheme App -destination id=NEW build", built)
         self.assertEqual(built.removesuffix("build") + "-showBuildSettings -json", asked)
 
     def test_the_window_shows_the_device_it_made(self):
@@ -186,13 +196,19 @@ class ShowIos(unittest.TestCase):
                 shutil.rmtree(self.home / "no", ignore_errors=True)
                 (self.home / "no/Developer").mkdir(parents=True)
                 (self.home / "no" / app).mkdir(parents=True)
-                for name, text in {"open": 'echo "$*" > "$FAKE/opened"', "sleep": "", "pgrep": ""}.items():
+                for name, text in {"open": 'echo "$*" > "$FAKE/opened"', "sleep": "", "pgrep": '[ -e "$FAKE/opened" ]'}.items():
                     (self.home / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
                     (self.home / "bin" / name).chmod(0o755)
                 r = self.ios("open", str(self.project), "App")
                 self.assertIn("창 떴다", r.stdout, r.stderr)
                 self.assertIn(shown, (self.home / "opened").read_text())
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
+                if "Simulator" in app:
+                    (self.home / "opened").write_text("사용자가 띄운 것")
+                    self.assertIn("창 띄우지 못했다", self.ios("open", str(self.project), "App").stdout)
+                    self.assertEqual("사용자가 띄운 것", (self.home / "opened").read_text())
+                    (self.home / "devices").write_text(json.dumps([self.theirs]))
+                (self.home / "opened").unlink()
 
     @unittest.skipUnless(shutil.which("plutil"), "plutil 은 macOS 에만 있다")
     def test_a_scheme_of_a_project_inside_the_project_is_read(self):
@@ -334,6 +350,12 @@ class ShowIos(unittest.TestCase):
         )
         r = self.ios("open", str(self.project), "App")
         self.assertIn("앱 org.Main", r.stdout, r.stderr)
+        # 지우고 같은 이름으로 새로 만든 타깃은 스킴이 가리키던 것이 아니다.
+        scheme = self.schemes / "App.xcscheme"
+        scheme.write_text(scheme.read_text().replace('"AA"', '"DEAD"'))
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("프로젝트에 없다", r.stderr)
 
     @unittest.skipUnless(shutil.which("plutil"), "plutil 은 macOS 에만 있다")
     def test_targets_with_one_name_are_told_apart_by_their_project(self):
