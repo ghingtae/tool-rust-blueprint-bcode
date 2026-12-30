@@ -45,7 +45,7 @@ def read_tasks(path):
     with open(path, encoding="utf-8") as file:
         lines = file.read().splitlines()
     plan = {"title": "", "notes": [], "groups": [], "out": []}
-    section, last, fence, hidden = None, None, "", False
+    section, last, fence, hidden, apart = None, None, "", False, False
     for number, line in enumerate(lines, 1):
         # <!-- 주석 --> 은 보이지 않는 글이다. 여러 줄이면 --> 까지다.
         if hidden:
@@ -62,13 +62,13 @@ def read_tasks(path):
             # 연 것과 같은 글자로, 그만큼 길게 적어야 닫힌다.
             fence = "" if text.startswith(fence) and not text.strip(fence[0]) else fence
         elif fenced:
-            fence = fenced[0]
+            fence, last = fenced[0], last if line[:1].isspace() else None
         elif heading and heading[1] == "#":
             plan["title"] = plan["title"] or plain(heading[2])
         elif heading:
             section, last = {"name": plain(heading[2]), "tasks": []}, None
             plan["groups"].append(section)
-        elif section and section["name"].startswith("범위 밖") and text:
+        elif section and re.fullmatch(r"([0-9]+[.)] *)?범위 밖 *([(:].*)?", section["name"]) and text:
             # 하지 않기로 하고 옮긴 작업(`- [ ] T2 화면`)도 여기서는 작업이 아니다.
             plan["out"].append(plain(re.sub(r"^[-*+]\s+(\[[ xX]\]\s+)?", "", text)))
         elif re.match(r"([-*+]|[0-9]+[.)])\s+\[\s*[xX]?\s*\](?!\()", text):
@@ -78,14 +78,17 @@ def read_tasks(path):
             last = {"id": found[2], "done": found[1] != " ", "text": found[3]}
             section["tasks"].append(last)
         elif not text:
-            last = None
-        elif last is not None and line[:1].isspace():
+            apart = True
+            continue
+        elif last is not None and (line[:1].isspace() or not (apart or re.match(r"[-*+>|]|[0-9]+[.)]\s", text))):
+            # Markdown 처럼, 들여 쓴 줄과 바로 이어진 줄은 그 작업의 글이다.
             last["text"] += " " + re.sub(r"^[-*+] ", "", text)
         elif section is None:
             plan["notes"].append(plain(text))
         else:
-            words = plain(re.sub(r"^[-*+] ", "", text))
+            last, words = None, plain(re.sub(r"^[-*+] ", "", text))
             plan["notes"].append(f"{section['name']}: {words}")
+        apart = False
     if fence or hidden:
         stop(f"{path} 에 닫지 않은 {fence or '<!--'} 가 있다. 그 뒤의 작업을 읽지 못한다")
     plan["groups"] = [group for group in plan["groups"] if group["tasks"]]
@@ -167,11 +170,24 @@ def items(text):
     return [one for one in re.split(r"[,\s]+", text) if one]
 
 
+def requirements(text, named):
+    """'PAY-01, 로그인 정책' 을 나눈다. 빈칸은 이름의 것일 수 있어, 아는 이름이 들었을 때만 나눈다."""
+    if text in named:
+        return [text]
+    found = []
+    for part in filter(None, (one.strip() for one in text.split(","))):
+        found += part.split() if part not in named and named & set(part.split()) else [part]
+    return found
+
+
 def day(text, where):
     try:
-        return datetime.datetime.strptime(text, "%Y-%m-%d").date()
+        when = datetime.datetime.strptime(text, "%Y-%m-%d").date()
+        if not 2000 <= when.year <= 2100:
+            raise ValueError
+        return when
     except (TypeError, ValueError):
-        stop(f"{where} 를 날짜로 읽지 못했다. 2026-01-31 처럼 적는다: {text}")
+        stop(f"{where} 를 날짜로 읽지 못했다. 2000년부터 2100년까지의 날을 2026-01-31 처럼 적는다: {text}")
 
 
 def read_schedule(path, plan):
@@ -231,6 +247,11 @@ def read_schedule(path, plan):
     plan["info"] = [(str(name), str(text)) for name, text in shaped(given, "info", dict).items()]
     plan["requirements"] = shaped(given, "requirements", list)
     plan["risks"] = shaped(given, "risks", list)
+    named = {str(one.get("item", "")) for one in plan["requirements"]}
+    wanted = {name: requirements(task["requirement"], named) for name, task in tasks.items()}
+    if plan["requirements"]:
+        # 작업에만 적은 요구사항도 표에서 빠지지 않는다.
+        plan["requirements"] += [{"item": item} for item in dict.fromkeys(one for some in wanted.values() for one in some) if item not in named]
     for one in plan["requirements"]:
         only(one, ["source", "item", "text", "tasks", "note"], "requirements")
         item = str(one.get("item", ""))
@@ -239,7 +260,7 @@ def read_schedule(path, plan):
                 stop(f"요구사항 '{item}' 에 대응하는 {name} 가 할 일 목록에 없다")
         # 작업과 요구사항 어느 쪽에 적었든 두 시트가 같게 보인다.
         for name, task in tasks.items():
-            known = item and (item == task["requirement"] or item in items(task["requirement"]))
+            known = item in wanted[name]
             if item and name in one.get("tasks", []) and not known:
                 task["requirement"] = ", ".join(filter(None, (task["requirement"], item)))
             elif known and name not in one.get("tasks", []):
@@ -402,7 +423,7 @@ class Sheet:
             formula, value = f"<f>{escape(str(value))}</f>", value.value
         if isinstance(value, datetime.date):
             value = serial(value)
-        if value == "#N/A":
+        if formula and value == "#N/A":
             return f'<c {at} t="e">{formula}<v>#N/A</v></c>'
         if isinstance(value, (int, float)):
             return f"<c {at}>{formula}<v>{value!r}</v></c>"
@@ -547,7 +568,7 @@ def work_sheet(plan, look):
                 "상태": task["status"],
                 "실제 완료일": task["finished"],
                 "공수(일)": None if task["waits"] else task["days"],
-                "비중(%)": task["share"] if task["waits"] or not plan["effort"] else F(f"{at['공수(일)']}{row}*100/SUM({at['공수(일)']}$2:{at['공수(일)']}${bottom})", task["share"]),
+                "비중(%)": task["share"] if task["waits"] or not plan["effort"] else F(f"{at['공수(일)']}{row}*100/SUMIF({at['WBS ID']}$2:{at['WBS ID']}${bottom},\"T*\",{at['공수(일)']}$2:{at['공수(일)']}${bottom})", task["share"]),
                 "지연(일)": "" if task["waits"] else late,
             }
             sheet.line(row, [cells[name] for name in names], looks)
@@ -556,6 +577,12 @@ def work_sheet(plan, look):
     state = at["상태"]
     choices = escape('"' + ",".join(STATES) + '"')
     sheet.lists.append(f'<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{state}2:{state}{row}"><formula1>{choices}</formula1></dataValidation>')
+    if plan["effort"]:
+        effort = at["공수(일)"]
+        sheet.when(f"{effort}2:{effort}{row}", f'AND(LEFT($A2,1)="T",$B2<>"",N({effort}2)<=0)', look["empty"])
+        sheet.lists.append(
+            f'<dataValidation type="decimal" operator="greaterThan" allowBlank="1" showErrorMessage="1" errorTitle="공수(일)" error="0보다 큰 수로 적는다" sqref="{effort}2:{effort}{row}"><formula1>0</formula1></dataValidation>'
+        )
     if plan["dated"]:
         late, done = at["지연(일)"], at["실제 완료일"]
         sheet.when(f"{state}2:{state}{row}", f'AND({done}2<>"",{state}2<>"완료")', look["bad"])
@@ -563,7 +590,7 @@ def work_sheet(plan, look):
         sheet.when(f"{late}2:{late}{row}", f"AND(ISNUMBER({late}2),{late}2>0)", look["bad"])
         sheet.when(f"{late}2:{late}{row}", f"AND(ISNUMBER({late}2),{late}2<=0)", look["good"])
         sheet.lists.append(
-            f'<dataValidation type="date" operator="greaterThan" allowBlank="1" showErrorMessage="1" errorTitle="실제 완료일" error="2026-01-31 처럼 날짜로 적는다" sqref="{done}2:{done}{row}"><formula1>36526</formula1></dataValidation>'
+            f'<dataValidation type="date" operator="between" allowBlank="1" showErrorMessage="1" errorTitle="실제 완료일" error="오늘까지의 날짜를 2026-01-31 처럼 적는다" sqref="{done}2:{done}{row}"><formula1>36526</formula1><formula2>TODAY()</formula2></dataValidation>'
         )
     return sheet, rows, at
 
@@ -633,9 +660,10 @@ def time_sheet(plan, look, styles, rows, at):
     ]
     verdict = "모든 작업을 끝냈다" if ended else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up((planned - actual) * 100, 1)}%p 늦다"
     shown = steps[-1] + datetime.timedelta(days=step - 1)
-    done, share = (f"WBS!${at[name]}$2:${at[name]}${max(rows)}" for name in ("실제 완료일", "비중(%)"))
-    # 반올림한 진척률로 정하면 작은 작업이 남아도 끝난 것이 된다.
-    all_done = f'COUNTIFS({share},">0",{done},"<="&B3)=COUNTIF({share},">0")'
+    done, end, names = (f"WBS!${at[name]}$2:${at[name]}${max(rows)}" for name in ("실제 완료일", "완료 예정일", "WBS ID"))
+    # 진척률이나 비중으로 정하면 작은 작업이나 공수를 지운 작업이 남아도 끝난 것이 된다. 묶음의 제목에는 예정일이 없다.
+    task_rows = f'COUNTIFS({names},"T*",{end},">0"'
+    all_done = f'{task_rows},{done},"<="&B3)={task_rows})'
     summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))>0,"완료일이 일정표의 날짜를 넘었다. 엑셀을 새로 만든다",' + f'IF({all_done},' + '"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))', verdict), "mid"))
     for row, (name, value, style) in enumerate(summary, 3):
         sheet.put(row, 1, name, look["label"])
@@ -664,7 +692,8 @@ def time_sheet(plan, look, styles, rows, at):
         named = [name for there, name in sorted(plan["milestones"].items()) if 0 <= (there - when).days < step]
         sheet.put(top - 1, col, "\n".join(map(str, named)), small)
     sheet.put(top - 1, 1, "", look["head"])
-    longest = max((Sheet.lines(str(name), 4.2) for name in plan["milestones"].values()), default=1)
+    together = [[str(name) for there, name in plan["milestones"].items() if 0 <= (there - when).days < step] for when in steps]
+    longest = max(sum(Sheet.lines(name, 4.2) for name in some) for some in together) or 1
     sheet.heights.update({top - 3: 22, top - 2: 18, top - 1: max(20, longest * 12 + 6)})
     for source, task in rows.items():
         row = top + source - 2
