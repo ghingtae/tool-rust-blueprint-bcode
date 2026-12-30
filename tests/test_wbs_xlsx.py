@@ -162,7 +162,7 @@ class WbsXlsx(unittest.TestCase):
     def test_bars_are_not_drawn_on_days_off(self):
         book = self.make(plan=schedule(off={"weekdays": [], "dates": [on(-4)]}))
         areas = {one.get("sqref") for one in book.trees["일정표"].iter(MAIN + "conditionalFormatting") if one.get("sqref").startswith("H15")}
-        self.assertEqual({"H15:I19 K15:M19"}, areas)
+        self.assertEqual({"H15:I19 K15:AB19"}, areas)
 
     def test_the_share_is_split_by_working_days_when_no_effort_is_given(self):
         plan = schedule(off={"weekdays": [], "dates": [on(-4)]})
@@ -175,9 +175,12 @@ class WbsXlsx(unittest.TestCase):
         plan["tasks"]["T2"]["end"] = on(200)
         book = self.make(plan=plan)
         weeks = [text for at, text in book.sheets["일정표"].items() if re.fullmatch("[A-Z]+13", at) and text]
-        self.assertTrue(25 < len(weeks) < 35 and set(weeks) == {"주"}, weeks)
+        self.assertTrue(30 < len(weeks) < 38 and set(weeks) == {"주"}, weeks)
         progress = book.sheets["진척계산"]
         self.assertEqual("1.0", progress[f"C{len(weeks) + 1}"])
+        # 한 칸은 월요일에 시작하고, 그 주의 일요일까지 끝난 것을 더한다. 1899-12-30 은 토요일이다.
+        self.assertEqual({1}, {int(progress[f"A{row}"]) % 7 for row in range(2, len(weeks) + 2)})
+        self.assertIn("IF(A2-6>TODAY(),NA(),", book.formulas["진척계산"]["D2"])
 
     def test_requirements_without_a_task_stand_out(self):
         book = self.make(plan={"requirements": [{"item": "A", "tasks": ["T1"]}, {"item": "B"}], "risks": [{"id": "R1", "text": "늦어진다"}]})
@@ -190,14 +193,85 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual('=1+1 <b> & "따옴표"', book.rows("WBS")["T1"]["작업 패키지"].strip())
         self.assertEqual({}, book.formulas["WBS"])
 
-    def test_the_example_in_the_guide_works(self):
-        text = (SKILL / "references/xlsx.md").read_text(encoding="utf-8")
-        example = json.loads(re.search("```json\n(.*?)```", text, re.S)[1])
-        shift = datetime.date.today() - datetime.date(2027, 1, 31)
-        moved = re.sub(r"\d{4}-\d\d-\d\d", lambda day: (datetime.date.fromisoformat(day[0]) + shift).isoformat(), json.dumps(example))
-        plan = {**json.loads(moved), "off": {"weekdays": []}}
-        plan["tasks"]["T2"]["start"] = plan["tasks"]["X1"]["end"]
-        self.assertIn("요구사항_대응", self.make(plan=plan).sheets)
+    def test_the_examples_in_the_skill_work_together(self):
+        block = lambda path, lang: re.search(f"^( *)```{lang}\n(.*?)^ *```", (SKILL / path).read_text(encoding="utf-8"), re.S | re.M)
+        tasks = block("SKILL.md", "markdown")
+        tasks = re.sub(f"^{tasks[1]}", "", tasks[2], flags=re.M)
+        book = self.make(tasks, block("references/xlsx.md", "json")[2])
+        self.assertEqual(["안내", "WBS", "일정표", "진척계산", "요구사항_대응", "외부대기_위험"], list(book.sheets))
+        self.assertEqual({"T1", "T2", "T3", "X1"}, {name for name in book.rows("WBS") if re.fullmatch("[TX][0-9]+", name)})
+
+    def test_a_task_that_was_dropped_is_not_counted(self):
+        dropped = TASKS.replace("- 쿠폰 발급", "- 쿠폰 발급\n- [ ] T3 쿠폰 선물. 하지 않기로 했다")
+        book = self.make(dropped)
+        self.assertNotIn("T3", book.rows("WBS"))
+        self.assertIn("T3 쿠폰 선물", book.sheets["안내"]["B" + next(at[1:] for at, text in book.sheets["안내"].items() if text == "범위 밖")])
+
+    def test_a_box_is_read_however_it_is_spaced(self):
+        for written in ("-  [ ] T2", "* [ ]  T2", "1. [ ] T2", "- [ ] **T2**"):
+            with self.subTest(written):
+                self.out.unlink(missing_ok=True)
+                self.assertIn("T2", self.make(TASKS.replace("- [ ] T2", written)).rows("WBS"))
+        self.out.unlink()
+        self.make(TASKS.replace("- 새 문구는", "- [문구](a.md) 새 문구는"))
+        self.out.unlink()
+        self.assertEqual("T1, X1", self.make(TASKS.replace("선행 T1, X1", "선행 `T1`, `X1`")).rows("WBS")["T2"]["선행 작업"])
+
+    def test_a_finished_task_may_keep_the_state_it_had(self):
+        plan = schedule()
+        plan["tasks"]["T1"]["status"] = "진행"
+        self.assertEqual("완료", self.make(plan=plan).rows("WBS")["T1"]["상태"])
+
+    def test_a_late_finish_still_has_a_place(self):
+        """마지막 예정일보다 늦게 끝낸 날을 엑셀에 적어도 막대와 그래프에 나온다."""
+        dates = [int(text) for at, text in self.make(plan=schedule()).sheets["일정표"].items() if re.fullmatch("[A-Z]+12", at) and text.isdigit()]
+        self.assertEqual(serial(14), max(dates))
+        done = schedule()
+        done["tasks"]["T2"]["done"] = on(-1)
+        done["tasks"]["X1"]["done"] = on(-1)
+        self.out.unlink()
+        everything = self.make(TASKS.replace("[ ] T2", "[x] T2").replace("[ ] X1", "[x] X1"), done)
+        self.assertEqual(serial(-1), max(int(text) for at, text in everything.sheets["일정표"].items() if re.fullmatch("[A-Z]+12", at) and text.isdigit()))
+        self.assertEqual("모든 작업을 끝냈다", everything.sheets["일정표"]["B8"])
+
+    def test_the_formulas_read_the_right_cells(self):
+        """엑셀이 다시 계산할 때 보는 칸. 수식이 적힌 것만 보면 틀린 칸을 읽어도 모른다."""
+        book = self.make(plan=schedule())
+        at = {text: re.sub("[0-9]", "", cell) for cell, text in book.sheets["WBS"].items() if re.fullmatch("[A-Z]+1", cell)}
+        area = lambda name: f"WBS!${at[name]}$2:${at[name]}$6"
+        total = lambda which, until: f'ROUND(SUMIFS({area("비중(%)")},{area(which)},"<="&{until})/100,4)'
+        times, progress = book.formulas["일정표"], book.formulas["진척계산"]
+        self.assertEqual((total("완료 예정일", "B3"), total("실제 완료일", "TODAY()"), "B5-B4", f'COUNTIF({area("지연(일)")},">0")'), tuple(times[f"B{n}"] for n in range(4, 8)))
+        self.assertIn(f'COUNTIF({area("실제 완료일")},">"&DATE(', times["B8"])
+        self.assertEqual((total("완료 예정일", "A2"), f'IF(A2>TODAY(),NA(),{total("실제 완료일", "A2")})'), (progress["C2"], progress["D2"]))
+        for col, name in zip("ABCDEFG", ("WBS ID", "작업 패키지", "상태", "지연(일)", "시작", "완료 예정일", "실제 완료일")):
+            self.assertEqual(f'IF(WBS!{at[name]}3="","",WBS!{at[name]}3)', times[f"{col}16"])
+        end, done = f"{at['완료 예정일']}3", f"{at['실제 완료일']}3"
+        self.assertEqual(f'IF(NOT(ISNUMBER({end})),"",IF({done}="",IF(TODAY()>{end},TODAY()-{end},""),{done}-{end}))', book.formulas["WBS"][f"{at['지연(일)']}3"])
+        waits = next(row for row in range(2, 9) if book.sheets["WBS"].get(f"A{row}") == "X1")
+        self.assertEqual({f"{col}2": f'IF(WBS!{at[name]}{waits}="","",WBS!{at[name]}{waits})' for col, name in (("E", "실제 완료일"), ("F", "상태"))}, book.formulas["외부대기_위험"])
+        chart = re.findall("<c:f>(.*?)</c:f>", book.parts["xl/charts/chart1.xml"])
+        last = max(int(at[1:]) for at in book.sheets["진척계산"])
+        self.assertEqual([f"'진척계산'!{one}" for one in ("$C$1", f"$B$2:$B${last}", f"$C$2:$C${last}", "$D$1", f"$B$2:$B${last}", f"$D$2:$D${last}")], chart)
+        planned = "ISNUMBER($E15),ISNUMBER($F15),H$12<=$F15,H$12>=$E15"
+        bars = [rule.find(MAIN + "cfRule/" + MAIN + "formula").text for rule in book.trees["일정표"].iter(MAIN + "conditionalFormatting") if rule.get("sqref").startswith("H15")]
+        self.assertEqual(
+            [
+                f"AND({planned},ISNUMBER($G15))",
+                "AND(ISNUMBER($F15),ISNUMBER($G15),H$12>$F15,H$12<=$G15)",
+                f'AND({planned},LEFT($A15,1)="X")',
+                f"AND({planned},$F15<TODAY())",
+                f'AND({planned},$C15="진행")',
+                f"AND({planned})",
+            ],
+            bars,
+        )
+
+    def test_shares_are_rounded_as_excel_rounds_them(self):
+        plan = schedule()
+        plan["tasks"]["T2"]["days"] = 31
+        times = self.make(plan=plan).sheets["일정표"]
+        self.assertEqual(("0.0313", "계획보다 96.9%p 늦다"), (times["B5"], times["B8"]))
 
     def test_a_book_that_exists_is_kept(self):
         self.out.write_text("사람이 적은 것", encoding="utf-8")
@@ -240,6 +314,7 @@ class WbsXlsx(unittest.TestCase):
             "T2 에 날짜가 없다": without,
             "T1 에 날짜가 없다": {"tasks": {"X1": {"start": on(1), "end": on(9)}}, "off": {"weekdays": []}},
             "완료일(done)": unfinished,
+            "T2 를 날짜로 읽지 못했다": changed("T2", start=""),
             "끝나지 않았다": changed("T2", done=on(-1)),
             "오늘보다 뒤": changed("T1", done=on(1)),
             "선행 T1 이 끝나기 전": changed("T2", start=on(-6)),

@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import zipfile
+from decimal import ROUND_HALF_UP, Decimal
 from xml.sax.saxutils import escape, quoteattr
 
 WEEKDAYS = "월화수목금토일"
@@ -19,6 +20,8 @@ STATES = ["대기", "진행", "검토", "완료", "보류", "확인 필요"]
 WAIT = "외부 대기"
 # 이보다 길면 일정표의 한 칸을 한 주로 한다.
 MOST_DAYS = 92
+# 늦게 끝난 것도 보이게 마지막 예정일 뒤에 더 두는 칸.
+MORE_DAYS, MORE_WEEKS = 14, 4
 NAVY, GRAY, OFF = "1F3A5F", "8A8A8A", "E3E3E3"
 BARS = [
     ("계획", "BCCBE0"),
@@ -55,8 +58,11 @@ def read_tasks(path):
             name = plain(text[3:])
             section, last = {"name": name, "tasks": []}, None
             plan["groups"].append(section)
-        elif re.match(r"[-*+] \[", text):
-            found = re.fullmatch(r"[-*+] \[([ xX])\] ([TX][0-9]+)[.:]? +(.+)", text)
+        elif section and section["name"].startswith("범위 밖") and text:
+            # 하지 않기로 하고 옮긴 작업(`- [ ] T2 화면`)도 여기서는 작업이 아니다.
+            plan["out"].append(plain(re.sub(r"^[-*+]\s+(\[[ xX]\]\s+)?", "", text)))
+        elif re.match(r"([-*+]|[0-9]+[.)])\s+\[\s*[xX]?\s*\](?!\()", text):
+            found = re.fullmatch(r"(?:[-*+]|[0-9]+[.)])\s+\[([ xX])\]\s+\**([TX][0-9]+)\**[.:]?\s+(.+)", text)
             if not found or section is None:
                 stop(f"{path} 의 {number}번째 줄을 작업으로 읽지 못했다. '- [ ] T1 이름. 끝: 조건. 선행 T2' 처럼 적는다: {text}")
             last = {"id": found[2], "done": found[1] != " ", "text": found[3]}
@@ -69,8 +75,7 @@ def read_tasks(path):
             plan["notes"].append(plain(text))
         else:
             words = plain(re.sub(r"^[-*+] ", "", text))
-            outside = section["name"].startswith("범위 밖")
-            plan["out" if outside else "notes"].append(words if outside else f"{section['name']}: {words}")
+            plan["notes"].append(f"{section['name']}: {words}")
     plan["groups"] = [group for group in plan["groups"] if group["tasks"]]
     tasks = [task for group in plan["groups"] for task in group["tasks"]]
     if not tasks:
@@ -93,7 +98,7 @@ def plain(text):
 
 def split_task(task):
     """'쿠폰 계산. 끝: 테스트가 통과한다. 선행 T1' 을 나눈다."""
-    text, found = task.pop("text"), []
+    text, found = plain(task.pop("text")), []
     before = r"(?:^|(?<=[\s(]))선행:? ?([TX][0-9]+(?:(?: ?, ?| ?와 | ?과 )[TX][0-9]+)*)\)?\.?"
     for named in re.finditer(before, text):
         found += re.findall(r"[TX][0-9]+", named[1])
@@ -197,7 +202,7 @@ def add_schedule(task, more, plan):
     start, end = more.get("start"), more.get("end")
     if (start is None) != (end is None):
         stop(f"{name} 에는 시작(start)과 끝(end)을 함께 적는다")
-    task["start"], task["end"] = (day(start, name), day(end, name)) if start else (None, None)
+    task["start"], task["end"] = (day(start, name), day(end, name)) if start is not None else (None, None)
     if start and task["start"] > task["end"]:
         stop(f"{name} 가 시작하기 전에 끝난다")
     for when in filter(None, (task["start"], task["end"])):
@@ -210,7 +215,8 @@ def add_schedule(task, more, plan):
     task["days"] = more.get("days", worked)
     if isinstance(task["days"], bool) or not isinstance(task["days"], (int, float)) or not 0 < task["days"] < 10000:
         stop(f"{name} 의 공수(days)는 0보다 큰 수다")
-    status = more.get("status", "완료" if task["done"] else "대기")
+    # 하는 동안 적어 둔 "진행"이 남아 있어도 끝난 것은 [x] 가 정한다.
+    status = "완료" if task["done"] else more.get("status", "대기")
     if status not in STATES or (status == "완료") != task["done"]:
         stop(f"{name} 의 상태 '{status}' 를 쓸 수 없다. 할 일 목록에 [x] 인 것만 완료이고, 나머지는 {', '.join(s for s in STATES if s != '완료')} 다")
     task["status"] = status
@@ -407,7 +413,7 @@ def book(plan):
     if plan["requirements"]:
         sheets.append(requirement_sheet(plan, look))
     if plan["risks"] or any(row["waits"] for row in rows.values() if row):
-        sheets.append(wait_sheet(plan, look, rows))
+        sheets.append(wait_sheet(plan, look, rows, at))
     return sheets, styles
 
 
@@ -519,15 +525,29 @@ def shares(rows, at, which, until):
 
 
 def share_until(rows, key, until):
-    return round(sum(row["share"] for row in rows.values() if row and row["share"] and row[key] and row[key] <= until) / 100, 4)
+    return half_up(sum(row["share"] for row in rows.values() if row and row["share"] and row[key] and row[key] <= until) / 100, 4)
+
+
+def half_up(value, digits):
+    """엑셀의 ROUND 와 TEXT 처럼 반올림한다. round() 는 0.5 를 짝수로 보낸다."""
+    return float(Decimal(repr(round(value, 10))).quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP))
+
+
+def linked(at, name, row, value):
+    """WBS 시트의 칸을 그대로 보이는 수식."""
+    return F(f'IF(WBS!{at[name]}{row}="","",WBS!{at[name]}{row})', "" if value is None else value)
 
 
 def time_sheet(plan, look, styles, rows, at):
     tasks = [task for task in rows.values() if task]
     all_dates = [task[key] for task in tasks for key in ("start", "end", "finished") if task[key]] + list(plan["milestones"])
     first, last, step = min(all_dates), max(all_dates), 1
-    if (last - first).days >= MOST_DAYS:
+    going = any(not task["done"] for task in tasks)
+    last = max(last, datetime.date.today()) if going else last
+    if (last - first).days + 1 >= MOST_DAYS:
         first, step = first - datetime.timedelta(days=first.weekday()), 7
+    if going:
+        last += datetime.timedelta(days=MORE_DAYS if step == 1 else MORE_WEEKS * 7)
     steps = days_between(first, last)[::step]
     if len(steps) > 1000:
         stop(f"일정이 너무 길다: {first} ~ {last}. 날짜를 확인한다")
@@ -550,8 +570,10 @@ def time_sheet(plan, look, styles, rows, at):
         ("차이", F("B5-B4", round(actual - planned, 4)), "percent"),
         ("늦은 작업", F(f'COUNTIF({late},">0")', sum(1 for task in tasks if not task["waits"] and task["late"] != "" and task["late"] > 0)), "mid"),
     ]
-    verdict = "모든 작업을 끝냈다" if actual >= 1 else "계획대로 가고 있다" if actual >= planned else f"계획보다 {(planned - actual) * 100:.1f}%p 늦다"
-    summary.append(("판정", F('IF(B5>=1,"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다"))', verdict), "mid"))
+    verdict = "모든 작업을 끝냈다" if actual >= 1 else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up((planned - actual) * 100, 1)}%p 늦다"
+    shown = steps[-1] + datetime.timedelta(days=step - 1)
+    done = f"WBS!${at['실제 완료일']}$2:${at['실제 완료일']}${max(rows)}"
+    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))>0,"완료일이 일정표의 날짜를 넘었다. 엑셀을 새로 만든다",' + 'IF(B5>=1,"모든 작업을 끝냈다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT((B4-B5)*100,"0.0")&"%p 늦다")))', verdict), "mid"))
     for row, (name, value, style) in enumerate(summary, 3):
         sheet.put(row, 1, name, look["label"])
         sheet.put(row, 2, value, look[style])
@@ -588,7 +610,7 @@ def time_sheet(plan, look, styles, rows, at):
             for col in range(1, left + len(steps) + 1):
                 sheet.put(row, col, title if col == 1 else "", look["group"])
             continue
-        link = lambda name, value: F(f'IF(WBS!{at[name]}{source}="","",WBS!{at[name]}{source})', "" if value is None else value)
+        link = lambda name, value: linked(at, name, source, value)
         values = [
             link("WBS ID", task["id"]),
             link("작업 패키지", task["name"]),
@@ -675,15 +697,16 @@ def requirement_sheet(plan, look):
     return sheet
 
 
-def wait_sheet(plan, look, rows):
+def wait_sheet(plan, look, rows, at):
     sheet = Sheet("외부대기_위험", [10, 56, 24, 64, 12, 11], frozen=(0, 1))
     sheet.line(1, ["ID", "내용", "영향 작업", "대응", "확인일", "상태"], look["head"])
     tasks, row = [task for task in rows.values() if task], 1
-    for task in tasks:
-        if task["waits"]:
+    for source, task in rows.items():
+        if task and task["waits"]:
             row += 1
+            checked = linked(at, "실제 완료일", source, task["finished"]) if plan["dated"] else ""
             blocked = task["impact"] or ", ".join(other["id"] for other in tasks if task["id"] in other["after"])
-            words = [task["id"], task["name"] + (f"\n{task['until']}" if task["until"] else ""), blocked, task["response"], task["finished"], task["status"]]
+            words = [task["id"], task["name"] + (f"\n{task['until']}" if task["until"] else ""), blocked, task["response"], checked, linked(at, "상태", source, task["status"])]
             sheet.line(row, words, [look[name] for name in ("mid", "text", "text", "text", "date", "mid")])
     for one in plan["risks"]:
         row += 1
