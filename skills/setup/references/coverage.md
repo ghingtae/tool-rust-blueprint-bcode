@@ -60,7 +60,7 @@
 ## 알아 둘 것
 
 - 비율은 테스트가 지나간 줄이다. 결과를 확인했는지는 모른다. 그것은 리뷰가 본다.
-- TypeScript 는 도구가 줄도 함수도 분기도 없다고 적은 파일을 세지 않는다. `export default load()` 와 `class A extends mixin() {}` 만 있는 파일은 실행되는데도 도구가 적지 않아 재지 못했다고 나온다. `const a = load()` 처럼 이름을 붙이면 잰다.
+- TypeScript 는 도구가 줄도 함수도 분기도 없다고 적은 파일을 세지 않는다. `export default load()`, `export default [...rows]`, `class A extends mixin() {}` 만 있는 파일은 실행되는데도 도구가 적지 않아 재지 못했다고 나온다. `const a = load()` 처럼 이름을 붙이면 잰다.
 - Rust 의 `thread_local!` 만 있는 파일은 테스트가 써도 cargo llvm-cov 가 적지 않는다. 세지 못하고 지나간다.
 - cargo llvm-cov 는 이름이 `_tests.rs` 로 끝나는 파일을 테스트로 보고 적지 않는다. 제품 코드가 그런 이름이면 재지 못했다고 나온다. 파일 이름을 바꾼다.
 - Swift 의 `static let a = b()` 와 바깥의 값은 도구가 적지 않아 세지 못한다. `??`, `&&`, `||` 가 들었으면 적는다.

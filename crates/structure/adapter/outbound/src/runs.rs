@@ -97,8 +97,8 @@ fn does_nothing(value: &str, path: &str) -> bool {
                 Some((key, value)) if key.trim().chars().all(|c| is_name(c) || c == '"') => value,
                 _ => part,
             };
+            // `...a` 는 a 를 돌며 꺼내므로 읽는 것이다.
             let part = part.trim();
-            let part = part.strip_prefix("...").unwrap_or(part);
             let words = || part.split(|c| !is_name(c) && c != '.').filter(|word| !word.is_empty());
             let is_number = |word: &str| word.trim_start_matches('.').starts_with(|c: char| c.is_ascii_digit());
             let operates = words().any(|word| ["typeof", "new", "await", "void", "delete", "in", "instanceof"].contains(&word));
@@ -142,10 +142,33 @@ fn after_type(text: &str) -> &str {
     let (mut depth, mut before) = (0_i32, ' ');
     for (at, c) in text.char_indices() {
         let rest = text.get(at..).unwrap_or("");
-        let ends = c == ','
-            || [")", "]", "}", "||", "&&", "??", " ? ", " : ", "==", "!=", " as ", " satisfies "]
-                .iter()
-                .any(|end| rest.starts_with(end));
+        // `-1` 은 타입이고 `number - 1` 은 계산이다.
+        let subtracts = c == '-'
+            && text
+                .get(..at)
+                .is_some_and(|text| text.trim_end().ends_with(|c: char| c.is_alphanumeric() || "_$)]}>\"".contains(c)));
+        let ends = ",+*/%^".contains(c)
+            || subtracts
+            || (c == '>' && before != '=')
+            || [
+                ")",
+                "]",
+                "}",
+                "||",
+                "&&",
+                "??",
+                " ? ",
+                " : ",
+                "==",
+                "!=",
+                " < ",
+                " in ",
+                " instanceof ",
+                " as ",
+                " satisfies ",
+            ]
+            .iter()
+            .any(|end| rest.starts_with(end));
         if depth == 0 && ends {
             return rest;
         }
@@ -182,26 +205,43 @@ pub(crate) fn package(text: &str) -> String {
     name.trim().replace('`', "")
 }
 
+/// 파이썬 모듈의 설명 글 다음. 이어 쓴 글과 괄호로 묶은 글(`("가" "나")`)도 하나의 설명이다.
+fn after_description(text: &str) -> Option<&str> {
+    let (mut rest, mut depth, mut found) = (text, 0_i32, false);
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() && (depth > 0 || c != '\n'));
+        // r"""...""" 도 설명 글이다.
+        let start = rest.trim_start_matches(['r', 'R', 'u', 'U']);
+        if let Some(quote) = ["\"\"\"", "'''", "\"", "'"].iter().find(|quote| start.starts_with(**quote)) {
+            let inside = start.strip_prefix(quote)?;
+            // `\"` 는 글자다.
+            let mut escaped = false;
+            let (end, _) = inside.char_indices().find(|(at, c)| {
+                let ends = !escaped && inside.get(*at..).is_some_and(|rest| rest.starts_with(quote));
+                escaped = !escaped && *c == '\\';
+                ends
+            })?;
+            rest = inside.get(end + quote.len()..)?;
+            found = true;
+        } else if let Some(after) = rest.strip_prefix('(').filter(|_| !found) {
+            (rest, depth) = (after, depth + 1);
+        } else if let Some(after) = rest.strip_prefix(')').filter(|_| depth > 0) {
+            (rest, depth) = (after, depth - 1);
+        } else if depth > 0 && rest.starts_with('#') {
+            rest = rest.split_once('\n')?.1;
+        } else {
+            return (found && depth == 0).then_some(rest);
+        }
+    }
+}
+
 /// 설명 글과 `#` 줄뿐이면 실행할 것이 없다.
 fn python_runs(text: &str) -> bool {
     let is_comment = |line: &str| line.trim().is_empty() || line.trim_start().starts_with('#');
     // 설명 글 안의 `# 제목` 은 `#` 줄이 아니다. 앞의 것만 뺀다.
     let kept: String = text.split_inclusive('\n').skip_while(|line| is_comment(line)).collect();
-    // r"""...""" 도 설명 글이다.
     let whole = kept.trim_start();
-    let start = whole.trim_start_matches(['r', 'R', 'u', 'U']);
-    let described = ["\"\"\"", "'''", "\"", "'"].iter().find_map(|quote| {
-        let inside = start.strip_prefix(quote)?;
-        // `\"` 는 글자다.
-        let mut escaped = false;
-        let end = inside.char_indices().find(|(at, c)| {
-            let ends = !escaped && inside.get(*at..).is_some_and(|rest| rest.starts_with(quote));
-            escaped = !escaped && *c == '\\';
-            ends
-        })?;
-        inside.get(end.0 + quote.len()..)
-    });
-    let rest = described.unwrap_or(whole);
+    let rest = after_description(whole).unwrap_or(whole);
     // `...` 는 자리만 채운다. coverage.py 도 세지 않는다.
     rest.lines()
         .filter_map(|line| line.split('#').next())
@@ -419,8 +459,13 @@ fn opens_code(code: &str, lang: Lang) -> bool {
             '{' => {
                 let inside = rest.split('}').next().unwrap_or("");
                 // `var x: Int { get }` 은 protocol 의 요구다.
-                let mut asked = inside.split_whitespace().peekable();
-                if lang == Lang::Swift && asked.peek().is_some() && asked.all(|word| ["get", "set", "async", "throws"].contains(&word)) {
+                // `throws(MyError)` 의 괄호는 타입이다.
+                let typed = inside
+                    .split_once("throws(")
+                    .and_then(|(before, error)| Some(format!("{before}throws {}", error.split_once(')')?.1)));
+                let inside = typed.as_deref().unwrap_or(inside);
+                let asks = |word: &str| ["get", "set", "async", "throws", "mutating", "nonmutating"].contains(&word);
+                if lang == Lang::Swift && !inside.trim().is_empty() && inside.split_whitespace().all(asks) {
                     rest = rest.split_once('}').map_or("", |(_, after)| after);
                     continue;
                 }
@@ -570,7 +615,7 @@ mod tests {
         let only_types = [
             (
                 Lang::Swift,
-                "public protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\nextension S: P where A: B {}\nenum E { case a(b: Int) }\n",
+                "public protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  var z: Int { get nonmutating set }\n  var w: Int { mutating get throws(MyError) }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\nextension S: P where A: B {}\nenum E { case a(b: Int) }\n",
             ),
             (Lang::Swift, "extension EnvironmentValues {\n  @Entry var a = Theme()\n}\n"),
             (Lang::Swift, "extension EnvironmentValues {\n  @Entry\n  var a = Theme()\n}\n"),
@@ -611,6 +656,8 @@ mod tests {
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\n...  # 아직 없다\n"),
             (Lang::Python, "\"a \\\"b\\\" c.\"\n"),
+            (Lang::Python, "(\n    \"a \"  # b\n    r'c'\n)\n"),
+            (Lang::Python, "'a' \"b\"\n"),
             (Lang::Java, "interface A {\n  int PORT = Defaults.PORT;\n}\n"),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
         ];
@@ -685,6 +732,8 @@ mod tests {
             (Lang::Java, "interface A {\n  String SEP = java.io.File.separator;\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "...\nx = 1\n"),
+            (Lang::Python, "(\"a\"\n \"b\").upper()\n"),
+            (Lang::Python, "(\"a\", f())\n"),
             (Lang::Python, "run()\n"),
             (Lang::Python, "\"a\".join(load())\n"),
         ];
@@ -727,6 +776,11 @@ mod tests {
             "export default /a/.exec(b)\n",
             "export default a / load() / 2\n",
             "export default typeof window !== 'undefined'\n",
+            "import { rows } from './x'\nexport default [...rows]\n",
+            "export default x as number + Math.random()\n",
+            "export default x as number - f()\n",
+            "export default x as A<B> > f()\n",
+            "export default x as A in f()\n",
             "import x from './x'\nexport default x < 1\n",
             "export default { a: !x }\n",
             "export default 'a' in b\n",
@@ -745,7 +799,8 @@ mod tests {
             "export class A\n  extends B<C<new () => D>, E>\n{}\n",
             "export { default } from './a'\n",
             "export default `a()`\n",
-            "export default { new: 'a', await: 'b', rate: 1.5, ...rest } as const\n",
+            "export default { new: 'a', await: 'b', rate: 1.5, rest } as const\n",
+            "export default -1 as -1 | 1\n",
             "export default { a: 1 } satisfies Config.Options\n",
             "export default [] as Models.Item[]\n",
             "export default null as Models.Item | null\n",
