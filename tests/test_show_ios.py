@@ -191,6 +191,41 @@ class ShowIos(unittest.TestCase):
         self.assertIn("실행 설정 인자 2개, 환경 변수 API_ENV\n", r.stdout)
         self.assertNotIn("sandbox", r.stdout, "값에는 비밀이 있을 수 있다")
 
+    def test_the_values_of_the_scheme_are_filled_as_xcode_fills_them(self):
+        made = json.loads((self.home / "settings").read_text())
+        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c"}
+        (self.home / "settings").write_text(json.dumps(made))
+        run = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        for value, filled in {
+            "$(CONFIGURATION:lower)-${CONFIGURATION:upper}": "staging-STAGING",
+            "x$(NOT_SET)y": "xy",
+            "$(API_$(CONFIGURATION))": "https://a",
+            "$(NOT_SET:default=http://b)": "http://b",
+            "$(CONFIGURATION:default=b)": "Staging",
+            "$(NAME:rfc1034identifier) $(NAME:identifier:upper)": "a-b.c A_B_C",
+            "$5 (a)": "$5 (a)",
+        }.items():
+            with self.subTest(value):
+                (self.schemes / "App.xcscheme").write_text(run.format(value))
+                r = self.ios("open", str(self.project), "App")
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual({"SIMCTL_CHILD_A": filled}, json.loads((self.home / "launched").read_text())[1])
+                (self.home / "devices").write_text(json.dumps([self.theirs]))
+        (self.schemes / "App.xcscheme").write_text(run.format("$(NAME:dir)"))
+        self.assertIn("바꿀 줄 모른다", self.ios("open", str(self.project), "App").stderr)
+
+    def test_the_kind_that_is_asked_for_is_made(self):
+        """다른 종류의 기기에 같은 이름을 붙여 두었다."""
+        pad = {"udid": "PAD", "name": "iPhone 17", "deviceTypeIdentifier": "type.iPad-Pro"}
+        (self.home / "devices").write_text(json.dumps([self.theirs, pad]))
+        self.assertEqual(0, self.ios("open", str(self.project), "App", "iPhone 17").returncode)
+        self.assertIn(" type.iPhone-17 ", next(line for line in self.log().splitlines() if line.startswith("simctl create")))
+
+    def test_a_folder_that_is_left_is_told(self):
+        (self.home / "bin/rm").write_text("#!/bin/sh\nexit 1\n")
+        (self.home / "bin/rm").chmod(0o755)
+        self.assertIn("임시 폴더를 지우지 못했다", self.ios("open", str(self.project), "App").stderr)
+
     def test_a_setting_left_in_the_shell_is_not_given_to_the_app(self):
         (self.schemes / "App.xcscheme").write_text(
             '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="API" value="1" isEnabled="NO"/></EnvironmentVariables></LaunchAction></Scheme>'
@@ -343,7 +378,8 @@ class ShowIos(unittest.TestCase):
         self.assertIn("프로젝트 -project App.xcodeproj\n", chosen("App").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout)
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("App", "--", "-project", "Other.xcodeproj").stdout)
-        self.assertNotIn("-project App.xcodeproj", (self.home / "builds").read_text().splitlines()[-1])
+        for line in (self.home / "builds").read_text().splitlines()[-2:]:
+            self.assertTrue(line.startswith("-project Other.xcodeproj -scheme App "), line)
         (self.project / "Tools.xcworkspace").mkdir()
         self.assertIn("프로젝트 -project Other.xcodeproj\n", chosen("Other").stdout, "스킴이 없는 워크스페이스")
         (self.project / "Third.xcodeproj").mkdir()

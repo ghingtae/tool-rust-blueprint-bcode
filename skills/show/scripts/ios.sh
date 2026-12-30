@@ -55,7 +55,11 @@ import json, re, sys
 wanted = sys.argv[1]
 version = lambda runtime: [int(n) for n in re.findall(r"[0-9]+", runtime.rpartition("iOS")[2])]
 found = [(d, runtime) for runtime, all in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in all]
-found = [(d, r) for d, r in found if (d["name"] == wanted if wanted else d.get("deviceTypeIdentifier", "").rpartition(".")[2].startswith("iPhone"))]
+# 이름을 바꾼 다른 종류의 기기보다 정말 그 종류인 것이 먼저다.
+kind = lambda device: device.get("deviceTypeIdentifier", "").rpartition(".")[2]
+spelled = re.sub(r"[^A-Za-z0-9]+", "-", wanted).strip("-")
+real = [(d, r) for d, r in found if wanted and kind(d) == spelled]
+found = real or [(d, r) for d, r in found if (d["name"] == wanted if wanted else d.get("deviceTypeIdentifier", "").rpartition(".")[2].startswith("iPhone"))]
 if found:
     newest = max(version(r) for _, r in found)
     device, runtime = [(d, r) for d, r in found if version(r) == newest][-1]
@@ -169,7 +173,32 @@ asked = sys.argv[4] or next((run.get("buildConfiguration") for file, _ in scheme
 if asked and asked != b.get("CONFIGURATION"):
     sys.exit("show: 빌드 설정 " + asked + " 이 프로젝트에 없어 Xcode 가 " + str(b.get("CONFIGURATION")) + " 로 만든다. 이름을 확인한다")
 # Xcode 처럼 $(이름) 을 빌드 설정의 값으로 바꾼다.
-filled = lambda text: re.sub(r"\$[({](\w+)[)}]", lambda found: b.get(found[1], found[0]), text)
+def value_of(found):
+    name, *changes = (found[1] or found[2]).split(":")
+    value = str(b.get(name, ""))
+    for change in changes:
+        # default 의 값에는 : 이 들 수 있다(https://).
+        if change.startswith("default="):
+            return value or (found[1] or found[2]).split(":default=", 1)[1]
+        known = {
+            "lower": str.lower,
+            "upper": str.upper,
+            "identifier": lambda text: re.sub(r"\W", "_", text),
+            "c99extidentifier": lambda text: re.sub(r"\W", "_", text),
+            "rfc1034identifier": lambda text: re.sub(r"[^A-Za-z0-9.-]", "-", text),
+        }
+        if change not in known:
+            sys.exit("show: 스킴의 실행 설정에 있는 " + found[0] + " 의 " + change + " 를 바꿀 줄 모른다")
+        value = known[change](value)
+    return value
+
+def filled(text):
+    # 안쪽부터 바꾼다($(API_$(CONFIGURATION))). 정하지 않은 이름은 Xcode 처럼 빈 글이 된다.
+    for _ in range(9):
+        text, count = re.subn(r"\$(?:\((\w+(?::[^$()]*)?)\)|\{(\w+(?::[^${}]*)?)\})", value_of, text)
+        if not count:
+            return text
+    sys.exit("show: 스킴의 실행 설정이 서로를 부른다")
 used = lambda path: [node for node in schemes[0][0].findall("./LaunchAction/" + path) if node.get("isEnabled") == "YES"] if schemes else []
 try:
     given = [part for node in used("CommandLineArguments/CommandLineArgument") for part in shlex.split(filled(node.get("argument", "")))]
@@ -353,7 +382,7 @@ sys.exit(0 if found else "show: 테스트가 남긴 화면이 없다. XCTAttachm
 # 앱에 읽기만 되는 폴더가 있으면 그대로는 지워지지 않는다. 지우지 못해도 기기는 정리한다.
 clear_away() {
   chmod -R u+w "$1" 2>/dev/null || true
-  rm -rf "$1" || true
+  rm -rf "$1" || echo "show: 임시 폴더를 지우지 못했다. 앱의 실행 설정이 남아 있으니 직접 지운다: $1" >&2
 }
 
 remove() {
