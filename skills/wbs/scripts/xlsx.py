@@ -738,7 +738,7 @@ def time_sheet(plan, look, styles, rows, at):
     sheet.heights[1] = 28
     planned, actual = share_until(rows, "end", today), share_until(rows, "finished", today)
     mine = [task for task in tasks if not task["waits"]]
-    ended = all(task["finished"] for task in mine or tasks)
+    ended = all(task["finished"] for task in tasks)
     late = f"WBS!${at['지연(일)']}$2:${at['지연(일)']}${max(rows)}"
     summary = [
         ("기준일", F("TODAY()", today), "date"),
@@ -747,16 +747,16 @@ def time_sheet(plan, look, styles, rows, at):
         ("차이", F("B5-B4", round(actual - planned, 4)), "percent"),
         ("늦은 일", F(f'COUNTIF({late},">0")', sum(1 for task in tasks if task["late"] != "" and task["late"] > 0)), "mid"),
     ]
-    verdict = "모든 작업을 끝냈다" if ended else "외부 대기만 남았다" if not mine else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up(half_up(planned - actual, 4) * 100, 1)}%p 늦다"
+    verdict = "모든 작업을 끝냈다" if ended else "외부 대기만 남았다" if all(task["finished"] for task in mine) else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up(half_up(planned - actual, 4) * 100, 1)}%p 늦다"
     shown = steps[-1] + datetime.timedelta(days=step - 1)
     done, end, names, effort = (f"WBS!${at[name]}$2:${at[name]}${max(rows)}" for name in ("실제 완료일", "완료 예정일", "WBS ID", "공수(일)"))
     # 진척률이나 비중으로 정하면 작은 작업이나 공수를 지운 작업이 남아도 끝난 것이 된다. 묶음의 제목에는 예정일이 없다.
     task_rows = f'COUNTIFS({names},"T*",{end},">0"'
     all_done = f'{task_rows},{done},"<="&B3)={task_rows})'
     going_on = f'IF({task_rows},{effort},">0")<{task_rows}),"공수가 빈 작업이 있다. WBS 시트의 붉은 칸을 채운다",IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT(ROUND(B4-B5,4)*100,"0.0")&"%p 늦다"))'
-    if not mine:
-        all_done, going_on = f'COUNTIFS({names},"X*",{done},">0",{done},"<="&B3)={len(tasks)}', '"외부 대기만 남았다"'
-    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))+COUNTIF({done},"<"&DATE({first.year},{first.month},{first.day}))>0,"완료일이 일정표의 날짜를 벗어났다. 엑셀을 새로 만든다",' + f'IF({all_done},' + '"모든 작업을 끝냈다",' + going_on + '))', verdict), "mid"))
+    # 승인을 기다리는 것이 남았으면 끝난 것이 아니다. X 에는 예정일이 없을 수 있어 완료일의 수로 센다.
+    waited = f'COUNTIFS({names},"X*",{done},">0",{done},"<="&B3)={len(tasks) - len(mine)}'
+    summary.append(("판정", F(f'IF(COUNTIF({done},">"&DATE({shown.year},{shown.month},{shown.day}))+COUNTIF({done},"<"&DATE({first.year},{first.month},{first.day}))>0,"완료일이 일정표의 날짜를 벗어났다. 엑셀을 새로 만든다",' + f'IF({all_done},' + f'IF({waited},"모든 작업을 끝냈다","외부 대기만 남았다"),' + going_on + '))', verdict), "mid"))
     for row, (name, value, style) in enumerate(summary, 3):
         sheet.put(row, 1, name, look["label"])
         sheet.put(row, 2, value, look[style])

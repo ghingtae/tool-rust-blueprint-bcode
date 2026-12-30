@@ -336,6 +336,14 @@ class WbsXlsx(unittest.TestCase):
         self.out.unlink()
         plan["tasks"]["X1"]["done"] = on(-1)
         self.assertEqual("모든 작업을 끝냈다", self.make(tasks.format("x"), plan).sheets["일정표"]["B8"])
+        self.out.unlink()
+        plan = schedule()
+        plan["tasks"]["T2"]["done"] = on(-1)
+        for wait in (plan["tasks"]["X1"], {}):
+            plan["tasks"]["X1"] = wait
+            with self.subTest(wait):
+                self.assertEqual("외부 대기만 남았다", self.make(TASKS.replace("[ ] T2", "[x] T2"), plan).sheets["일정표"]["B8"])
+                self.out.unlink()
 
     def test_the_gap_is_rounded_as_it_is_shown(self):
         tasks = "# 가\n\n## 나\n\n- [x] T1 가\n- [ ] T2 나\n- [ ] T3 다\n"
@@ -456,7 +464,7 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual(
             f'IF(COUNTIF({area("실제 완료일")},">"&DATE({shown.year},{shown.month},{shown.day}))+COUNTIF({area("실제 완료일")},"<"&DATE({first.year},{first.month},{first.day}))>0,"완료일이 일정표의 날짜를 벗어났다. 엑셀을 새로 만든다",'
             f'IF(COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0",{area("실제 완료일")},"<="&B3)=COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0"),'
-            f'"모든 작업을 끝냈다",IF(COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0",{area("공수(일)")},">0")<COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0"),"공수가 빈 작업이 있다. WBS 시트의 붉은 칸을 채운다",'
+            f'IF(COUNTIFS({area("WBS ID")},"X*",{area("실제 완료일")},">0",{area("실제 완료일")},"<="&B3)=1,"모든 작업을 끝냈다","외부 대기만 남았다"),IF(COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0",{area("공수(일)")},">0")<COUNTIFS({area("WBS ID")},"T*",{area("완료 예정일")},">0"),"공수가 빈 작업이 있다. WBS 시트의 붉은 칸을 채운다",'
             'IF(B5>=B4,"계획대로 가고 있다","계획보다 "&TEXT(ROUND(B4-B5,4)*100,"0.0")&"%p 늦다"))))',
             times["B8"],
         )
