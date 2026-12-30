@@ -1,4 +1,4 @@
-//! 실행 파일 bcode. 명령(check, docs, hook, review-verdict, new-service, version)을 컨텍스트의 조립 결과에 잇고, scaffold 와 docs 의 포트를 structure 의 유스케이스에 잇는다. 업무 판단을 두지 않는다.
+//! 실행 파일 bcode. 명령(check, coverage, docs, hook, review-verdict, new-service, version)을 컨텍스트의 조립 결과에 잇고, scaffold 와 docs 의 포트를 structure 의 유스케이스에 잇는다. 업무 판단을 두지 않는다.
 
 mod version;
 
@@ -21,6 +21,7 @@ const BAD_USAGE: u8 = 2;
 
 const USAGE: &str = "쓰는 법:
   bcode check [--config PATH] [--lang LANG]... [--format build] [FILE...]
+  bcode coverage check|floor [--config PATH] REPORT...
   bcode docs write|check
   bcode hook session-start|prompt|guard|post-edit|post-bash    (stdin 으로 훅 이벤트 JSON)
   bcode hook merge-gate                                  (PreToolUse. 물을 때만 JSON 을 쓴다)
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
     let command = args.next();
     let code = match command.as_deref().and_then(|c| c.to_str()) {
         Some("check") => structure_infrastructure::check_command(args.collect()),
+        Some("coverage") => structure_infrastructure::coverage_command(args.collect()),
         Some("docs") => docs(&args.collect::<Vec<_>>()),
         Some("hook") => hook(args.next()),
         Some("review-verdict") => guard_infrastructure::review_verdict_command(args.collect()),

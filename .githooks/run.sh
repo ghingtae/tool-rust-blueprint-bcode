@@ -1,6 +1,6 @@
 #!/bin/sh
 # bcode 가 만든 파일이다. 레포마다 다른 명령은 commands.sh 에 적는다.
-#   pre-commit: 비밀 파일 검사, 구조와 문서 검사, 린트, 테스트
+#   pre-commit: 비밀 파일 검사, 구조와 문서 검사, 린트, 테스트, 테스트가 덮은 비율
 #   pre-push:   위의 것과 빌드
 # 손으로 돌려 볼 때: sh .githooks/run.sh pre-push (올릴 커밋을 몰라 비밀 파일은 보지 않는다)
 #   take-out:   비밀 파일을 git 에서 뺀다. 막혔을 때 화면에 나온 명령이 부른다
@@ -282,7 +282,10 @@ not_checked() {
 }
 
 # git 은 pre-push 에 원격 이름과 주소를 넘기고, 올릴 것을 표준 입력으로 준다.
+pushing=""
 if [ "$stage" = pre-push ] && [ $# -gt 1 ]; then
+  # 검사가 도는 사이 다른 브랜치로 옮겨도 처음의 커밋과 견준다.
+  pushing="$(git rev-parse -q --verify HEAD)" || pushing=HEAD
   # 한 줄은 "올릴 것 커밋 원격의-ref 원격의-커밋"이다. 올릴 것은 HEAD@{1 day ago} 처럼 공백이 들 수 있어 뒤에서부터 읽고 맨 뒤로 옮긴다. 모르는 꼴은 ? 로 두어 막는다.
   refs="$(sed -e '/^$/d' -e 's/^\(.*\) \([0-9a-f]\{40,\}\) \([^ ]*\) [0-9a-f]\{40,\}$/\2 \3 \1/' -e t -e 's/^/? /')" || cannot_look
   asked="" received="" address="$3"
@@ -374,20 +377,23 @@ step() {
   sh -e .githooks/run.sh step "$2" </dev/null >&2 || failed "$1"
 }
 
+# 이 컴퓨터에 설치된 bcode 의 폴더. 없으면 빈 글이다.
+plugin="${BCODE_HOME:-}"
+if [ -z "$plugin" ]; then
+  # 마켓플레이스가 여럿일 수 있어 경로가 아니라 버전으로 가장 높은 것을 고른다.
+  plugin="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/bcode/*/scripts/git_hooks.sh 2>/dev/null |
+    sed 's|.*/bcode/\([^/]*\)/scripts/git_hooks\.sh$|\1 &|' | sort -V | tail -n 1 | cut -d ' ' -f 2-)"
+  plugin="${plugin%/scripts/git_hooks.sh}"
+fi
+install_it="claude plugin marketplace add ghingtae/tool-rust-blueprint-bcode#stable 과 claude plugin install bcode@blueprint 로 설치한다."
+
 structure() {
   echo "bcode: 구조 검사" >&2
-  plugin="${BCODE_HOME:-}"
-  if [ -z "$plugin" ]; then
-    # 마켓플레이스가 여럿일 수 있어 경로가 아니라 버전으로 가장 높은 것을 고른다.
-    plugin="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/bcode/*/scripts/git_hooks.sh 2>/dev/null |
-      sed 's|.*/bcode/\([^/]*\)/scripts/git_hooks\.sh$|\1 &|' | sort -V | tail -n 1 | cut -d ' ' -f 2-)"
-    plugin="${plugin%/scripts/git_hooks.sh}"
-  fi
   if [ -z "$plugin" ]; then
     echo "bcode: 이 컴퓨터에 bcode 0.2.9 이상이 없어 구조 검사를 하지 못했다." >&2
     # PR 에서 같은 검사를 하는 레포가 아니면 여기가 마지막이다.
     if [ "$stage" = pre-push ] && ! grep -qsE '^[^#]*/tool-rust-blueprint-bcode/\.github/workflows/arch\.yml@' .github/workflows/*; then
-      echo "claude plugin marketplace add ghingtae/tool-rust-blueprint-bcode#stable 과 claude plugin install bcode@blueprint 로 설치한다." >&2
+      echo "$install_it" >&2
       failed "구조 검사"
     fi
     return
@@ -396,8 +402,86 @@ structure() {
   BCODE_INDEX="$index" sh "$plugin/scripts/git_hooks.sh" structure </dev/null >&2 || failed "구조 검사"
 }
 
+# 기준 파일이 있는 레포만 잰다. 테스트 명령은 보고서를 $BCODE_COVERAGE 폴더에 만든다. 비어 있는 새 폴더라 지난번의 보고서를 읽지 않는다.
+coverage_rule=.githooks/coverage.toml
+# 만들고 있는 커밋(git 이 부른 푸시는 HEAD)에 든 파일 $1 의 내용 번호. 들어 있지 않으면 빈 글이다. git commit <파일> 과 -a 는 따로 만든 인덱스를 쓴다.
+committed() {
+  if [ -n "$pushing" ]; then
+    git rev-parse -q --verify "$pushing:./$1"
+  else
+    GIT_INDEX_FILE="${index:-$(git rev-parse --git-path index)}" git rev-parse -q --verify ":./$1"
+  fi
+}
+
+# 커밋되는 기준과 다른 기준으로 재지 않는다. 고쳐 놓고 git add 하지 않으면 낮춘 기준이 커밋에 보이지 않는다. git diff 는 무시하라고 적어 둔 변경을 말하지 않아 내용을 견준다.
+same_as_committed() {
+  # 손으로 돌려 보는 것은 커밋도 푸시도 아니다. 설치하고 첫 커밋 전에 그렇게 확인한다.
+  [ -n "$pushing$index" ] || return 0
+  for file in "$coverage_rule" archcheck.toml; do
+    # 링크면 git 에는 가리키는 글이 들어 있다. 링크와 그 끝의 파일이 모두 커밋의 것과 같아야 한다.
+    while [ -L "$file" ] && [ -e "$file" ]; do
+      to="$(readlink "$file")"
+      [ "$(committed "$file")" = "$(printf %s "$to" | git hash-object --stdin)" ] || break
+      # 레포 밖의 것은 커밋에 없으므로 아래에서 멈춘다.
+      case "$to" in /*) file="$to" ;; *) file="$(dirname "$file")/$to" ;; esac
+    done
+    [ -L "$file" ] || [ "$(committed "$file")" != "$(git hash-object "$file")" ] || continue
+    echo "bcode: $file 의 지금 내용이 커밋에 들어 있지 않다. git add -f $file 로 넣거나 git restore $file 로 되돌린다." >&2
+    failed "커버리지"
+  done
+}
+
+tests() {
+  # 기준을 켜기 전에도 준다. 보고서를 만드는 명령부터 넣고 지금 비율을 재기 때문이다.
+  # TMPDIR 가 상대 경로여도 하위 프로젝트로 옮겨 간 명령이 같은 폴더를 찾게 한다.
+  if BCODE_COVERAGE="$(made="$(mktemp -d)" && cd "$made" && pwd)"; then
+    export BCODE_COVERAGE
+    trap 'rm -rf "$BCODE_COVERAGE"' EXIT
+    trap 'exit 1' HUP INT TERM
+  elif [ -e "$coverage_rule" ]; then
+    failed "커버리지"
+  fi
+  if [ ! -e "$coverage_rule" ]; then
+    # 지우기만 해서 검사를 끄지 못하게 한다. 끄려면 지운 것을 커밋하는 사람이 이 줄을 본다.
+    if [ -n "$(committed "$coverage_rule")" ]; then
+      echo "bcode: $coverage_rule 가 지워졌는데 커밋에는 남아 있다. git restore --staged --worktree $coverage_rule 로 되살린다." >&2
+      failed "커버리지"
+    fi
+    step "테스트" run_tests
+    return
+  fi
+  same_as_committed
+  step "테스트" run_tests
+  echo "bcode: 커버리지" >&2
+  # 테스트가 도는 동안 바뀌었을 수 있다.
+  same_as_committed
+  if [ -z "$plugin" ]; then
+    echo "bcode: 이 컴퓨터에 bcode 가 없어 테스트가 덮은 비율을 재지 못했다." >&2
+    [ "$stage" = pre-push ] || return 0
+    echo "$install_it" >&2
+    failed "커버리지"
+  fi
+  # 보고서 폴더를 스스로 비우는 도구(Vitest)가 있어 하위 폴더를 하나씩 줄 수 있다. 맞는 것이 없으면 무늬가 그대로 남는다.
+  set --
+  for report in "$BCODE_COVERAGE"/*.info "$BCODE_COVERAGE"/*.json "$BCODE_COVERAGE"/*.xml "$BCODE_COVERAGE"/*/*.info "$BCODE_COVERAGE"/*/*.json "$BCODE_COVERAGE"/*/*.xml; do
+    # Vitest 는 잴 코드가 없는 프로젝트에 빈 파일을 만든다. 코드가 있는데 비었으면 보고서에 없는 파일로 드러난다.
+    [ ! -f "$report" ] || [ ! -s "$report" ] || set -- "$@" "$report"
+  done
+  # 설정이 링크면 --config 는 링크가 가리키는 폴더에서 소스를 찾는다. 스스로 찾게 하면 구조 검사와 같은 이 폴더를 읽는다.
+  [ -L archcheck.toml ] || set -- --config archcheck.toml "$@"
+  "$plugin/bin/bcode" coverage check "$@" </dev/null >&2
+  code=$?
+  # 0.5.0 까지의 bcode 는 이 명령을 모른다.
+  [ "$code" != 2 ] || echo "bcode: 설치된 bcode 가 옛 버전이다. claude plugin update bcode@blueprint 로 올린다." >&2
+  [ "$code" = 0 ] || failed "커버리지"
+}
+
 structure
 step "린트" lint
-step "테스트" run_tests
+tests
 [ "$stage" = pre-push ] && step "빌드" build
+if [ -n "$pushing" ] && [ "$pushing" != "$(git rev-parse -q --verify HEAD || echo HEAD)" ]; then
+  echo "bcode: 검사하는 동안 꺼내 둔 커밋이 바뀌었다. 올릴 것을 검사한 것인지 알 수 없다. 올릴 브랜치를 git switch 로 꺼내고, 끝날 때까지 그대로 둔다." >&2
+  failed "올릴 커밋 확인"
+fi
 echo "bcode: 모두 통과했다." >&2

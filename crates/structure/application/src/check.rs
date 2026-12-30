@@ -53,6 +53,18 @@ pub struct CheckRequest {
     pub langs: Vec<Lang>,
 }
 
+/// 준 설정 파일이나, `start` 에서 위로 올라가며 찾은 것.
+pub(crate) fn find_config(given: Option<&RawPath>, start: impl FnOnce() -> Result<DiskDir, FsError>) -> Result<Option<DiskFile>, FsError> {
+    let Some(raw) = given else {
+        return start()?.find_config_upward();
+    };
+    let ends = raw.file_ends()?;
+    Ok(Some(match ends.there {
+        LinkEnd::Other(target) => target,
+        LinkEnd::Same | LinkEnd::Unresolved(_) => ends.here,
+    }))
+}
+
 /// 포트를 꽂은 구조 검사.
 pub struct Checker<'p> {
     pub config: &'p dyn ConfigPort,
@@ -68,22 +80,11 @@ impl Checker<'_> {
         for raw in &request.files {
             files.extend(raw.file_ends()?.each().cloned());
         }
-        let config_file = match &request.config {
-            Some(raw) => {
-                let ends = raw.file_ends()?;
-                match ends.there {
-                    LinkEnd::Other(target) => target,
-                    LinkEnd::Same | LinkEnd::Unresolved(_) => ends.here,
-                }
-            }
-            None => {
-                let start = match files.first() {
-                    Some(first) => first.parent(),
-                    None => request.cwd.on_disk()?,
-                };
-                start.find_config_upward()?.ok_or(CheckError::NoConfig)?
-            }
-        };
+        let config_file = find_config(request.config.as_ref(), || match files.first() {
+            Some(first) => Ok(first.parent()),
+            None => request.cwd.on_disk(),
+        })?
+        .ok_or(CheckError::NoConfig)?;
         let workspace = load(self.config, &config_file, &request.langs).map_err(|error| CheckError::Config {
             file: config_file.as_path().to_path_buf(),
             error,
@@ -437,7 +438,7 @@ fn sort_longest_first(prefixes: &mut [Vec<String>]) {
     prefixes.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
 }
 
-fn list_sources(workspace: &Workspace, index: usize, root: &DiskDir) -> (Vec<DiskFile>, Vec<FsError>) {
+pub(crate) fn list_sources(workspace: &Workspace, index: usize, root: &DiskDir) -> (Vec<DiskFile>, Vec<FsError>) {
     let contexts = &workspace.declared.contexts;
     let Some(lang) = workspace.declared.roots.get(index).map(|decl| &decl.lang) else {
         return (Vec::new(), Vec::new());
