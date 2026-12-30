@@ -269,7 +269,10 @@ class WbsXlsx(unittest.TestCase):
         plan = schedule(milestones={(monday + datetime.timedelta(days=n)).isoformat(): name for n, name in enumerate(("기획", "개발", "심사", "검수", "배포"))})
         plan["tasks"]["T2"]["end"] = on(200)
         book = self.make(plan=plan)
-        self.assertIn("기획\n개발\n심사\n검수\n배포", [text for at, text in book.sheets["일정표"].items() if re.fullmatch("[A-Z]+14", at)])
+        times = book.sheets["일정표"]
+        named = next(at for at, text in times.items() if text == "기획\n개발\n심사\n검수\n배포")
+        self.assertRegex(named, "^[A-Z]+14$")
+        self.assertEqual(str((monday - datetime.date(1899, 12, 30)).days), times[named[:-2] + "12"], "그 주의 칸이다")
         height = next(float(row.get("ht")) for row in book.trees["일정표"].iter(MAIN + "row") if row.get("r") == "14")
         self.assertGreaterEqual(height, 5 * 12)
         self.out.unlink()
@@ -811,6 +814,7 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual("공수(일)", self.made.sheets["WBS"][at.replace("2", "1")])
         self.assertEqual(f'AND(LEFT($A2,1)="T",$B2<>"",ISNUMBER({at}),{at}>0,{at}<10000)', days[0])
         self.assertEqual({"1"}, {rule.get("showErrorMessage") for rule in rules.values()}, "틀린 값을 적으면 막는다")
+        self.assertEqual({"stop"}, {rule.get("errorStyle", "stop") for rule in rules.values()})
 
     def test_a_title_that_looks_like_a_task_does_not_take_a_share(self):
         """'TEST' 라는 묶음의 줄에 공수를 적어도 작업의 비중이 줄지 않는다. 묶음의 줄은 '구분'이 비어 있다."""
@@ -827,13 +831,20 @@ class WbsXlsx(unittest.TestCase):
         rows = self.make(unicodedata.normalize("NFD", told), json.loads(unicodedata.normalize("NFD", json.dumps(plan, ensure_ascii=False)))).rows("WBS")
         self.assertNotIn("T9", rows)
         self.assertEqual(("쿠폰 적용 API", "T1, X1"), (rows["T2"]["작업 패키지"], rows["T2"]["선행 작업"]))
+        self.assertEqual("로그인", rows["T1"]["관련 요구사항"])
 
     def test_a_requirement_with_a_comma_is_one(self):
-        plan = {"tasks": {"T1": {"requirement": "로그인,인증, 결제"}, "T2": {"requirement": "PAY-01"}}, "requirements": [{"item": "로그인, 인증"}, {"item": "결제"}, {"item": "로그인"}, {"item": ","}]}
+        plan = {"tasks": {"T1": {"requirement": "로그인,인증, 결제"}, "T2": {"requirement": "PAY-01, PAY-02"}}, "requirements": [{"item": "로그인, 인증"}, {"item": "결제"}, {"item": "로그인"}, {"item": ","}, {"item": "PAY-01"}, {"item": "PAY-01,"}]}
         cells = self.make(plan=plan).sheets["요구사항_대응"]
-        self.assertEqual(["로그인, 인증", "결제", "로그인", ",", "PAY-01"], [cells[f"B{n}"] for n in range(2, 7)])
-        self.assertEqual(["T1", "T1", "없음", "없음", "T2"], [cells[f"D{n}"] for n in range(2, 7)])
-        self.assertNotIn("B7", cells)
+        self.assertEqual(["로그인, 인증", "결제", "로그인", ",", "PAY-01", "PAY-01,", "PAY-02"], [cells[f"B{n}"] for n in range(2, 9)])
+        self.assertEqual(["T1", "T1", "없음", "없음", "T2", "없음", "T2"], [cells[f"D{n}"] for n in range(2, 9)])
+        self.assertNotIn("B9", cells)
+        # 빈칸만 다른 두 이름이 있으면 적은 그대로인 것이다.
+        for written, tasks in (("로그인, 인증, 결제", ["없음", "T1", "T1"]), ("로그인,인증, 결제", ["T1", "없음", "T1"]), ("결제, 로그인", ["없음", "없음", "T1", "T1"])):
+            plan = {"tasks": {"T1": {"requirement": written}}, "requirements": [{"item": "로그인,인증"}, {"item": "로그인, 인증"}]}
+            self.out.unlink()
+            cells = self.make(plan=plan).sheets["요구사항_대응"]
+            self.assertEqual(tasks, [cells[f"D{n}"] for n in range(2, 2 + len(tasks))], written)
 
     def test_a_result_that_cannot_be_told_says_so(self):
         tasks = self.home / "tasks.md"

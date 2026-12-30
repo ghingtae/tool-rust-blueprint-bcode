@@ -209,7 +209,10 @@ impl Reader<'_> {
                 }
             }
             Event::Code(code) => {
-                self.known.push((range, QUOTED));
+                // 번호만 적은 것은 인용이 아니라 번호다.
+                if Id::parse(code.trim()).is_none() {
+                    self.known.push((range, QUOTED));
+                }
                 self.words.push_code(&code);
             }
             Event::Text(text) => self.words.push(&text),
@@ -261,7 +264,7 @@ impl Reader<'_> {
             return Ok(());
         }
         if !self.entries.is_empty()
-            && let Some(id) = without_tags(&words).leading_id()
+            && let Some(id) = words.without_tags().leading_id()
         {
             self.bare.push((id, self.from));
         }
@@ -533,29 +536,16 @@ fn has_a_box(line: &str) -> bool {
         // `a[x]` 와 `a[0][x]` 는 할 일이 아니다. 배열의 자리는 비어 있지 않다.
         let blank = mark.is_some_and(|mark| mark.trim().is_empty());
         let array = !blank && !last_word(without_brackets(before)).is_empty();
-        let after = rest.split_once(']').map_or("", |(_, after)| after.trim_start());
+        // 번호를 `**T2**` 처럼 꾸미기도 한다.
+        let plain = |c: char| c.is_whitespace() || "*_~`".contains(c);
+        let after = rest.split_once(']').map_or("", |(_, after)| after.trim_start_matches(plain));
         let word = after.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
-        let by_an_id = [last_word(before.trim_end()), word]
+        let by_an_id = [last_word(before.trim_end_matches(plain)), word]
             .into_iter()
             .any(|word| Id::parse(word).is_some());
         (marked && !array) || (by_an_id && starts_with_a_box(rest))
     });
     within || line.split('|').chain(line.split(['|', '>'])).any(starts_with_a_box)
-}
-
-/// 맨 앞의 `<b>` 를 뺀 글. 화면에서는 번호로 시작하는 항목이다.
-fn without_tags(words: &Words) -> Words {
-    let shown = words.shown();
-    let mut text = shown.as_str();
-    while let Some((_, rest)) = text.strip_prefix('<').and_then(|text| text.split_once('>')) {
-        text = rest.trim_start();
-    }
-    if text.len() == shown.len() {
-        return words.clone();
-    }
-    let mut left = Words::default();
-    left.push(text);
-    left
 }
 
 /// 끝에 붙은 `[0]` 들을 뺀 글.
@@ -821,6 +811,9 @@ mod tests {
             (3, "## 가\n- [ ] T1 나\n- <b>[/] 다</b>"),
             (3, "## 가\n- [ ] T1 나\n- [BE] [/] T2 다"),
             (3, "## 가\n- [ ] T1 나\n- [BE][-] T2 다"),
+            (3, "## 가\n- [ ] T1 나\n- [BE] [/] **T2** 다"),
+            (3, "## 가\n- [ ] T1 나\n- [BE] [/] `T2` 다"),
+            (6, "## 가\n- [ ] T1 나\n\n| a | b |\n|---|---|\n| **T2** [/] 다 | 라 |"),
             (3, "## 가\n- [ ] T1 나\n- <b>T2</b> 다"),
             (3, "## 가\n- [ ] T1 나\n- <b><i>T2</i></b> 다"),
             (6, "## 가\n- [ ] T1 나\n\n| a | b |\n|---|---|\n| T2[x] 다 | 라 |"),
@@ -862,6 +855,9 @@ mod tests {
             (4, "  ### 선행\n  T3"),
             (5, "  - 다\n    ### 전제\n    선행 T3"),
             (5, "  ### 참고\n  선행:\n  - T3"),
+            (5, "  ### 참고\n  선행 작업:\n  - T3"),
+            (5, "  ### 참고\n  선행 작업\n  - T3"),
+            (5, "  ### 참고\n  글. 선행 조건 :\n  - T3"),
             (7, "  ### 참고\n  다\n\n  선행\n  - T3"),
         ] {
             let said = read(&format!("## 가\n- [ ] T1 나\n{more}\n- [ ] T3 라")).unwrap_err();
@@ -891,6 +887,10 @@ mod tests {
             ("- [ ] T1 나\n- 메모\n  ### 라", &["가: 메모", "가: 라"]),
             ("- [ ] T1 나\n  ### 라\n  선행:\n  - 없음", &["T1 라: 선행:", "T1 라: 없음"]),
             (
+                "- [ ] T1 나\n  ### 라\n  선행 연구 자료:\n  - T1 의 표",
+                &["T1 라: 선행 연구 자료:", "T1 라: T1 의 표"],
+            ),
+            (
                 "- [ ] T1 나\n  ### 라\n  선행 연구를 본다\n  - T1 의 표",
                 &["T1 라: 선행 연구를 본다", "T1 라: T1 의 표"],
             ),
@@ -904,7 +904,18 @@ mod tests {
 
     #[test]
     fn a_bullet_about_a_known_task_is_a_note() {
-        let list = read("## 가\n- T2 는 나중에 바꾼다\n- [ ] T1 나\n## 메모\n- T1 이 먼저다\n- T3x 규격\n## 범위 밖\n- T2 다").unwrap();
-        assert_eq!(["가: T2 는 나중에 바꾼다", "메모: T1 이 먼저다", "메모: T3x 규격"], list.notes[..]);
+        let list =
+            read("## 가\n- T2 는 나중에 바꾼다\n- [ ] T1 나\n## 메모\n- T1 이 먼저다\n- T3x 규격\n- `<b>T4</b>` 예\n- `<b`> T4 예\n## 범위 밖\n- T2 다")
+                .unwrap();
+        assert_eq!(
+            [
+                "가: T2 는 나중에 바꾼다",
+                "메모: T1 이 먼저다",
+                "메모: T3x 규격",
+                "메모: <b>T4</b> 예",
+                "메모: <b> T4 예"
+            ],
+            list.notes[..]
+        );
     }
 }

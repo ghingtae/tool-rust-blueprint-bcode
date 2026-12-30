@@ -338,6 +338,8 @@ class ShowIos(unittest.TestCase):
         self.assertFalse((self.home / "builds").exists())
         r = self.ios("open", str(self.project), "App", show_extra="mine")
         self.assertEqual(0, r.returncode, r.stderr)
+        for call in self.home.glob("environment *"):
+            self.assertIn("show_extra=mine", call.read_text().splitlines())
 
     def test_a_value_is_not_told_when_it_cannot_be_changed(self):
         (self.schemes / "App.xcscheme").write_text(
@@ -348,6 +350,10 @@ class ShowIos(unittest.TestCase):
             self.assertNotEqual(0, r.returncode)
             self.assertIn(f"CONFIGURATION 의 {change.split('=')[0]} ", r.stderr)
             self.assertNotIn("example-value", r.stdout + r.stderr)
+        r = self.ios("open", str(self.project), "App", EXTRA="$(API_$(MISSING:default=example-value):file)")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("API_", r.stderr)
+        self.assertNotIn("example-value", r.stdout + r.stderr)
 
     def test_the_folder_given_is_the_one_opened(self):
         """CDPATH 가 있으면 cd 는 다른 자리의 같은 이름으로 가고, 간 자리를 출력한다."""

@@ -99,9 +99,27 @@ impl Words {
         starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
     }
 
-    /// '선행:' 처럼 무엇을 기다리는지를 다음 줄에 적으려는 글인가.
+    /// '선행:', '선행 작업:' 처럼 무엇을 기다리는지를 다음 줄에 적으려는 글인가.
     pub fn tells_a_wait_next(&self) -> bool {
-        self.shown().trim_end_matches([':', ' ']).ends_with(WAITS_FOR)
+        let Some(at) = starts(&self.0, WAITS_FOR).last() else {
+            return false;
+        };
+        let told = shown(skip(&self.0, at + WAITS_FOR.chars().count()));
+        match told.split_once(':') {
+            Some((name, rest)) => name.split_whitespace().count() < 2 && rest.trim().is_empty(),
+            None => ["", "작업", "조건"].contains(&told.trim()),
+        }
+    }
+
+    /// 맨 앞의 `<b>` 를 뺀 글. 코드로 적은 것은 태그가 아니라 글이다.
+    pub fn without_tags(&self) -> Self {
+        let mut left = trimmed(&self.0);
+        while begins(left, "<")
+            && let Some(end) = left.iter().position(|one| plain(one) == Some('>'))
+        {
+            left = trimmed(skip(left, end + 1));
+        }
+        Self(left.to_vec())
     }
 
     /// 맨 앞의 번호. 'T2' 만 있거나 'T2:개발', 'T2는 나중에' 처럼 붙여 적었어도 번호다.

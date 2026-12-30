@@ -255,8 +255,9 @@ def value_of(name, *changes):
             value = CHANGES[change](value)
         elif not spare or change.partition("=")[0] in NOT_KNOWN:
             # 기본값의 : 뒤는 변환이 아니라 값의 나머지(`default=http://b`)일 수 있다. Xcode 도 모르는 것은 넘긴다.
-            # 기본값과 변환의 값에는 비밀이 있을 수 있어 이름만 말한다.
-            sys.exit("show: 스킴의 실행 설정에 있는 " + name + " 의 " + change.partition("=")[0] + " 를 바꿀 줄 모른다")
+            # 기본값과 변환의 값에는 비밀이 있을 수 있어 이름만 말한다. 이름 안에 든 $(이름:default=값) 도 그렇다.
+            told = [re.split(r"[=$]", text)[0] + ("$(…)" if "$" in text else "") for text in (name, change)]
+            sys.exit("show: 스킴의 실행 설정에 있는 " + told[0] + " 의 " + told[1] + " 를 바꿀 줄 모른다")
     return value
 
 def filled(text):
