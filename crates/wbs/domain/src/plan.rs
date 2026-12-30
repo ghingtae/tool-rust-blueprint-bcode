@@ -198,8 +198,12 @@ impl Plan {
         let dated = tasks().any(|task| task.span.is_some());
         if dated {
             in_order(&planned)?;
-        } else if !milestones.is_empty() || (tasks().any(|task| task.finished.is_some()) && tasks().any(|task| !task.id.waits())) {
+        } else if tasks().all(|task| task.id.waits()) {
             // 기다리는 일만 있으면 언제 올지 몰라도 끝난 날은 적는다.
+            if !milestones.is_empty() {
+                return refuse!("milestones 를 적으려면 시작(start)과 끝(end)이 있는 작업이 있어야 한다");
+            }
+        } else if !milestones.is_empty() || tasks().any(|task| task.finished.is_some()) {
             return refuse!("완료일(done)이나 milestones 를 적으려면 T 작업 모두에 시작(start)과 끝(end)도 적는다");
         }
         // 완료일의 열이 있으면 끝났는지를 그것으로 정한다. 하나라도 적었으면 끝난 것마다 있어야 한다.

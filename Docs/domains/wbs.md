@@ -23,7 +23,7 @@
 | 일정에 모르는 이름, null, 두 번 적은 이름이 없어야 한다 | 멈춘다 | `crates/wbs/adapter/outbound/src/schedule.rs` |
 | 날짜를 적으려면 `T` 작업 모두에 적고, 선행이 끝나기 전에 시작하지 않고, 쉬는 날에 시작하거나 끝나지 않는다 | 멈춘다 | `crates/wbs/domain/src/plan.rs` |
 | 아무도 정하지 않은 공수를 1일로 보이지 않는다 | 해당 없음 | `crates/wbs/domain/src/plan.rs` |
-| 끝났는지는 상태나 진척률이 아니라 완료일로 정한다 | 해당 없음 | `crates/wbs/domain/src/progress.rs` |
+| 끝났는지는 상태나 진척률이 아니라 완료일로 정한다. 날짜가 없어 완료일의 열이 없으면 체크박스로 정한다 | 해당 없음 | `crates/wbs/domain/src/progress.rs` |
 | 이미 있는 파일을 덮어쓰지 않는다. 사람이 완료일을 적어 둔 것일 수 있다 | 멈춘다 | `crates/wbs/adapter/outbound/src/book.rs` |
 
 ## 흐름

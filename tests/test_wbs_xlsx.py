@@ -185,6 +185,12 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual({("e", "#N/A")}, {(cell.get("t"), cell.find(MAIN + "v").text) for cell in ahead}, "오지 않은 날의 실제는 그리지 않는다")
         self.assertIn('hidden', re.search('<sheet name="진척계산"[^>]*>', book.parts["xl/workbook.xml"])[0])
 
+    def test_a_task_under_way_is_shown_so_before_it_is_counted_again(self):
+        plan = schedule()
+        plan["tasks"]["T2"]["status"] = "진행"
+        times = self.make(plan=plan).sheets["일정표"]
+        self.assertEqual(("완료", "진행"), (times["C16"], times["C17"]))
+
     def test_dates_typed_into_the_book_change_the_schedule(self):
         """완료일을 적으면 바뀌어야 하는 칸이 값이 아니라 WBS 시트를 읽는 수식이다."""
         book = self.make(plan=schedule())
@@ -289,6 +295,9 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual(["안내", "WBS", "일정표", "진척계산", "요구사항_대응", "외부대기_위험"], list(book.sheets))
         rows = book.rows("WBS")
         self.assertEqual({"T1", "T2", "T3", "X1"}, {name for name in rows if re.fullmatch("[TX][0-9]+", name)})
+        guide = book.sheets["안내"]
+        told = {text: guide.get("B" + at[1:]) for at, text in guide.items() if at.startswith("A")}
+        self.assertEqual(("2027-01-04", "2027-01-04 ~ 2027-01-15"), (told.get("작성"), told.get("기간")))
         shown = lambda name, *heads: tuple(rows[name].get(head, "") for head in heads)
         self.assertEqual(("BE", "대기", "계산 코드", "PAY-01", "2"), shown("T1", "담당", "상태", "산출물", "관련 요구사항", "공수(일)"))
         self.assertEqual(("FE", "T2", "3"), shown("T3", "담당", "선행 작업", "공수(일)"))
@@ -539,6 +548,8 @@ class WbsXlsx(unittest.TestCase):
         chart = [one.replace("'", "") for one in re.findall("<c:f>(.*?)</c:f>", book.parts["xl/charts/chart1.xml"])]
         last = max(int(at[1:]) for at in book.sheets["진척계산"])
         self.assertEqual([f"진척계산!{one}" for one in ("$C$1", f"$B$2:$B${last}", f"$C$2:$C${last}", "$D$1", f"$B$2:$B${last}", f"$D$2:$D${last}")], chart)
+        first = datetime.date(1899, 12, 30) + datetime.timedelta(days=int(book.sheets["진척계산"]["A2"]))
+        self.assertEqual(f"{first.month}/{first.day}", book.sheets["진척계산"]["B2"])
         self.assertEqual(("계획 누적", "실제 누적"), tuple(book.sheets["진척계산"][at] for at in ("C1", "D1")))
         planned = "ISNUMBER($E15),ISNUMBER($F15),H$12<=$F15,H$12>=$E15"
         bars = [rule.find(MAIN + "formula").text for area, rule in book.rules("일정표") if area.startswith("H15")]
@@ -767,12 +778,14 @@ class WbsXlsx(unittest.TestCase):
         self.refused("X2 는 끝난 작업이다", both, {"tasks": {"X1": {"done": on(-1)}}})
         rows = self.make(both).rows("WBS")
         self.assertEqual(["완료", "완료"], [rows[name]["상태"] for name in ("X1", "X2")])
+        self.out.unlink()
+        self.refused("milestones 를 적으려면 시작(start)과 끝(end)이 있는 작업이 있어야 한다", both, {"tasks": {"X1": {"done": on(-1)}, "X2": {"done": on(-1)}}, "milestones": {on(1): "출시"}})
 
     def test_a_command_in_a_task_is_not_lost(self):
         code = "\n  ```sh\n  cargo test\n  npm test\n  ```\n"
         told = TASKS.replace("- [ ] T2", "- [ ] T4 검증. 끝: 다음이 통과한다. 선행 T1" + code + "- [ ] T3 준비" + code + "- [ ] T2")
         book = self.make(told)
-        self.assertEqual("다음이 통과한다\ncargo test\nnpm test", book.rows("WBS")["T4"]["끝났다고 볼 조건"])
+        self.assertEqual("다음이 통과한다.\ncargo test\nnpm test", book.rows("WBS")["T4"]["끝났다고 볼 조건"])
         self.assertEqual("T1", book.rows("WBS")["T4"]["선행 작업"])
         self.assertEqual("준비", book.rows("WBS")["T3"]["작업 패키지"])
         self.assertIn("cargo test\nnpm test", book.sheets["안내"].values())
@@ -850,7 +863,7 @@ class WbsXlsx(unittest.TestCase):
             "선행 T1 이 끝나기 전": changed("T2", start=on(-6)),
             "0보다 크고 10,000보다 작은 수": changed("T2", days=0),
             "대응하는 T9": schedule(requirements=[{"item": "A", "tasks": ["T9"]}]),
-            "milestones 를 적으려면": {"milestones": {on(1): "출시"}},
+            "milestones 를 적으려면 T 작업 모두에": {"milestones": {on(1): "출시"}},
             "완료일(done)이나": {"tasks": {"T1": {"done": on(-1)}}},
             "상태 '완료'": changed("T2", status="완료"),
             "상태 '거의 끝'": changed("T2", status="거의 끝"),
