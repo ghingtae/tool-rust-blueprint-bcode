@@ -53,6 +53,8 @@ struct Source {
     file: DiskFile,
     /// 설정 폴더 기준 경로.
     path: String,
+    /// 이 파일이 링크이고 원본이 소스가 아니면 원본의 경로. 도구는 그 이름으로 적기도 한다.
+    end: Option<String>,
     /// 이 파일이 든 소스 폴더(`[[root]]`). 설정 폴더 기준이다.
     root: String,
     lang: Lang,
@@ -268,6 +270,7 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             found.push(Source {
                 file,
                 path,
+                end: None,
                 root,
                 lang,
                 group,
@@ -278,15 +281,23 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
     }
     // 도구는 링크가 가리키는 파일에 한 번만 적는다. 링크까지 세면 재지 못한 파일이 된다.
     let mut links = BTreeSet::new();
+    // 원본이 소스가 아니면(rates.py 가 가리키는 rates.inc) 링크를 원본의 이름으로도 찾는다. 같은 원본의 링크가 여럿이면 하나만 센다.
+    let mut ends = BTreeMap::new();
     for source in &found {
         if let LinkEnd::Other(there) = workspace.config_dir.join_raw(&source.path).file_ends()?.there {
             let there = workspace.config_dir.report_path(there.as_path()).as_str().to_owned();
             if found.iter().any(|other| other.path == there) {
                 links.insert(source.path.clone());
+            } else if let Some(first) = ends.insert(there.clone(), source.path.clone()) {
+                links.insert(source.path.clone());
+                ends.insert(there, first);
             }
         }
     }
     found.retain(|source| !links.contains(&source.path));
+    for source in &mut found {
+        source.end = ends.iter().find(|(_, link)| **link == source.path).map(|(end, _)| end.clone());
+    }
     Ok(found)
 }
 
@@ -304,7 +315,15 @@ fn add<'s>(
     sources: &'s [Source],
     reported: Vec<Reported>,
 ) -> Result<(), CoverageError> {
-    let known: BTreeMap<String, &str> = sources.iter().map(|source| (nfc(&source.path), source.path.as_str())).collect();
+    let known: BTreeMap<String, &str> = sources
+        .iter()
+        .flat_map(|source| {
+            [Some(&source.path), source.end.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|name| (nfc(name), source.path.as_str()))
+        })
+        .collect();
     let mut found: Vec<(&str, Hits)> = Vec::new();
     let (mut relative, mut packaged) = (Vec::new(), BTreeMap::new());
     for Reported { at, hits } in reported {

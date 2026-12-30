@@ -293,7 +293,8 @@ class CoverageHook(unittest.TestCase):
                 self.rule.unlink(missing_ok=True)
                 commands.write_text(f'lint() {{ :; }}\n{written}\nbuild() {{\n  echo "$BCODE_COVERAGE"\n}}\n')
                 self.git("add", ".githooks/commands.sh")
-                self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+                again = self.run_in("sh", str(SCRIPT), "install", str(self.repo))
+                self.assertEqual(0, again.returncode, again.stderr)
                 self.assertEqual(on, self.rule.exists())
 
     def test_a_repo_without_the_rule_needs_no_report_folder(self):

@@ -35,6 +35,8 @@
    xcrun xccov view --report --json "$BCODE_COVERAGE/app.xcresult" > "$BCODE_COVERAGE/app.json"
    ```
 
+   Vitest 와 Jest 명령의 `src/**` 도 소스 루트에 맞게 바꾼다. `package.json` 이 있는 폴더에서 본 경로다(루트가 `web/app` 이고 `web/package.json` 이 있으면 `app/**`). 그대로 두면 테스트한 파일도 보고서에서 빠진다.
+
    코드가 있는데 보고서가 없으면 훅이 멈춘다. Cargo, SwiftPM, Gradle 은 프로젝트 파일만 있고 crate 나 테스트가 없으면 명령이 실패한다. 프로젝트 파일을 첫 코드와 테스트와 함께 커밋한다.
 
    화면을 누르는 테스트(XCUITest 등)가 있으면 같은 명령에 넣는다. 도구를 새로 설치하기 전에 사용자에게 묻는다.

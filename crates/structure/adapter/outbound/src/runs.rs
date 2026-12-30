@@ -15,6 +15,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
         Lang::Rust => has_function(&code.replace('\n', " "), &["fn"], false) || has_closure(&code),
         // 맨 바깥의 글이 그대로 실행되는 파일은 main.swift 하나다.
         Lang::Swift => {
+            let code = without_previews(&code);
             path.rsplit('/').next() == Some("main.swift")
                 || opens_code(&code, lang)
                 || has_set_property(&code)
@@ -406,7 +407,17 @@ fn bare(lang: Lang, text: &str) -> String {
         {
             let inside = rest.get(..rest.len() - after.len()).unwrap_or("");
             // 값을 끼워 넣는 템플릿 문자열은 부르는 것이 들었을 수 있고, 이름에 붙은 것(css`...`)은 그 함수를 부른다. 표시를 남긴다.
-            let tagged = out.ends_with(|c: char| c.is_alphanumeric() || "_$)]>".contains(c));
+            // 이름과 띄어 써도 부른다(css `...`). `return `...`` 과 `=> `...`` 는 값이다.
+            let before = out.trim_end();
+            let word = before
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                .next()
+                .unwrap_or("");
+            let is_value = [
+                "default", "return", "case", "typeof", "await", "in", "of", "else", "do", "void", "yield",
+            ]
+            .contains(&word);
+            let tagged = !is_value && !before.ends_with("=>") && before.ends_with(|c: char| c.is_alphanumeric() || "_$)]>".contains(c));
             let is_filled = inside.starts_with('`') && (tagged || inside.contains("${"));
             out.push_str(if is_filled { "``" } else { "\"\"" });
             out.extend(inside.chars().filter(|c| *c == '\n'));
@@ -747,11 +758,40 @@ fn is_called_field(statement: &str) -> bool {
     !is_plain || calls || reads
 }
 
+/// `#Preview("a") { ... }` 를 뺀 글. 도구가 보고서에 적지 않는다.
+fn without_previews(code: &str) -> String {
+    let (mut out, mut rest) = (String::new(), code);
+    while let Some((before, after)) = rest.split_once("#Preview") {
+        out.push_str(before);
+        let after = after.trim_start();
+        let after = after
+            .strip_prefix('(')
+            .map_or(after, |given| after_close(given, '(', ')'))
+            .trim_start();
+        rest = after.strip_prefix('{').map_or(after, |inside| after_close(inside, '{', '}'));
+    }
+    out + rest
+}
+
+/// 클로저 `|a| b` 의 뒤(`a| b ...`)를 보고, 값 하나(`1`, `"a"`, `a`, `-1`)만 돌려주는지 안다. cargo-llvm-cov 는 그런 것을 적지 않는다.
+fn gives_one_value(rest: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let Some((given, body)) = rest.split_once('|') else { return false };
+    let body = body.split([')', ',', ';', ']', '}']).next().unwrap_or("").trim();
+    let number = body
+        .strip_prefix('-')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let plain = body.strip_prefix('-').filter(|_| number).unwrap_or(body);
+    let is_text = plain == "\"\"";
+    given.chars().all(|c| is_name(c) || ":, ".contains(c)) && !plain.is_empty() && (is_text || plain.chars().all(is_name))
+}
+
 /// 값의 자리에 온 `|`. 패턴과 비트 연산의 `|` 앞에는 다른 값이 있다.
 fn has_closure(code: &str) -> bool {
     code.match_indices('|').any(|(at, _)| {
         let before = code.get(..at).unwrap_or("").trim_end();
-        before.ends_with(['(', ',', '=', '[', '{', ':']) || before.ends_with("move")
+        let opens = before.ends_with(['(', ',', '=', '[', '{', ':']) || before.ends_with("move");
+        opens && !gives_one_value(code.get(at + 1..).unwrap_or(""))
     })
 }
 
@@ -796,6 +836,17 @@ mod tests {
     #[test]
     fn a_file_with_only_types_has_nothing_to_run() {
         let only_types = [
+            // cargo-llvm-cov 0.9 는 값 하나만 돌려주는 클로저를 적지 않는다.
+            (Lang::Rust, "pub static L: LazyLock<u8> = LazyLock::new(|| 1);\n"),
+            (Lang::Rust, "pub static L: LazyLock<&str> = LazyLock::new(|| \"a\");\n"),
+            (Lang::Rust, "pub static L: fn(u8) -> u8 = |a: u8| a;\n"),
+            (Lang::Rust, "pub static L: fn() -> i8 = || -1;\n"),
+            // SwiftPM 은 미리보기를 적지 않는다.
+            (Lang::Swift, "import SwiftUI\n#Preview { Profile() }\n"),
+            (
+                Lang::Swift,
+                "#Preview(\"어두운 화면\", traits: .sizeThatFitsLayout) {\n  Profile { a in a }\n}\n",
+            ),
             (
                 Lang::Swift,
                 "public struct Q { public var a: String??\n  var b: [Int??], c: Int?? }\npublic protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  var z: Int { get nonmutating set }\n  var w: Int { mutating get throws(MyError) }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\nextension S: P where A: B {}\nenum E { case a(b: Int) }\n",
@@ -875,6 +926,17 @@ mod tests {
     #[test]
     fn a_file_with_a_body_has_something_to_run() {
         let with_code = [
+            (Lang::Rust, "pub static L: LazyLock<u8> = LazyLock::new(|| 1 + 1);\n"),
+            (Lang::Rust, "pub static L: LazyLock<String> = LazyLock::new(|| String::new());\n"),
+            (Lang::Rust, "pub static L: LazyLock<Vec<u8>> = LazyLock::new(|| vec![1]);\n"),
+            (Lang::Rust, "pub static L: LazyLock<u8> = LazyLock::new(|| { 1 });\n"),
+            (Lang::Rust, "pub static L: fn(u8) -> (u8, u8) = |a| (a, 1);\n"),
+            (Lang::Rust, "pub static L: fn(&u8) -> u8 = |a| *a;\n"),
+            (
+                Lang::Rust,
+                "pub static A: fn() -> u8 = || 1;\npub static B: fn(u8) -> u8 = |a| a + 1;\n",
+            ),
+            (Lang::Swift, "#Preview { Profile() }\nstruct A { func f() { run() } }\n"),
             (Lang::Swift, "struct V: View {\n  var body: some View {\n    Text(\"a\")\n  }\n}\n"),
             (Lang::Swift, "func f()\n{\n}\n"),
             (Lang::Swift, "class A {\n  class func f() {}\n}\n"),
@@ -882,7 +944,7 @@ mod tests {
             (Lang::Swift, "struct S {\n  let a = load()\n}\n"),
             (Lang::Swift, "struct S { let a = Int.random(in: 1...9) }\n"),
             (Lang::Rust, "impl A {\n    fn f(&self)\n    where\n        A: B,\n    {\n    }\n}\n"),
-            (Lang::Rust, "static A: LazyLock<u8> = LazyLock::new(|| 1);\n"),
+            (Lang::Rust, "static A: LazyLock<u8> = LazyLock::new(|| f());\n"),
             (Lang::Rust, "pub static A: fn(i32) -> i32 = |x| x * 2;\n"),
             (Lang::Kotlin, "fun f(a: Int) = a\n"),
             (Lang::Kotlin, "class A : B(System.nanoTime())\n"),
@@ -995,6 +1057,8 @@ mod tests {
             "import x from './x'\nexport default x < 1 ? 1 : load()\n",
             "export default x\n  .load()\n",
             "export default css`padding: 12px;`\n",
+            "export default css `padding: 12px;`\n",
+            "export default styled.div\n`padding: 12px;`\n",
             "export default { url: window.location.origin + '/api' }\n",
             "export default process?.env\n",
             "export default functions.one()\n",

@@ -273,6 +273,23 @@ fn a_link_to_a_source_is_counted_once_as_the_source() -> Check {
     Ok(())
 }
 
+/// coverage.py 가 적은 원본의 이름이 소스의 확장자가 아니어도 그 링크를 잰 것이다.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_that_is_no_source_is_matched_by_its_end() -> Check {
+    let service = Service::new(&[("src", "python")])?;
+    service.write("src/ordering/domain/rates.inc", "a = 1\n")?;
+    for name in ["rates.py", "same.py"] {
+        std::os::unix::fs::symlink("rates.inc", service.path().join("src/ordering/domain").join(name))?;
+    }
+    for shown in ["src/ordering/domain/rates.inc", "src/ordering/domain/rates.py"] {
+        service.write("r.info", &lcov(&[(shown, 1, 1)]))?;
+        let (code, floor, told) = service.run(&["floor", "r.info"])?;
+        assert!(code == Some(0) && floor.contains("total = 50.0"), "{shown} {floor} {told}");
+    }
+    Ok(())
+}
+
 /// 단위 테스트와 화면 테스트가 서로 다른 줄을 덮는다. 보고서의 순서가 결과를 바꾸지 않는다.
 #[test]
 fn reports_of_one_file_add_up_line_by_line() -> Check {
