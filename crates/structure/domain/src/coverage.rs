@@ -19,10 +19,9 @@ pub struct Percent(u16);
 
 impl Percent {
     pub fn new(value: f64) -> Option<Self> {
-        let tenths = (value * 10.0).round();
-        // 범위를 확인한 뒤라 잘리지 않는다.
+        // 반올림한 뒤에 보면 -0.01 이 0 이 된다. 범위를 확인한 뒤라 잘리지 않는다.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        (0.0..=1000.0).contains(&tenths).then_some(Self(tenths as u16))
+        (0.0..=100.0).contains(&value).then_some(Self((value * 10.0).round() as u16))
     }
 }
 
@@ -467,6 +466,9 @@ mod tests {
         let groups = by_group(&[file(Group::App, 75, 100), file(Group::Core, 50, 100)]);
         let rule = CoverageRule::declare(&raw).unwrap().starting_from(&groups);
         assert_eq!(Percent::new(70.0), Some(rule.minimum()));
+        for outside in [-0.01, 100.01, f64::NAN] {
+            assert_eq!(None, Percent::new(outside));
+        }
         assert!(rule.excludes("src/gen/a.ts"));
         assert_eq!(
             vec![Group::Total, Group::Core],

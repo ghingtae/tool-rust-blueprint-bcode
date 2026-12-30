@@ -18,9 +18,13 @@ pub(crate) struct Tests {
     pub(crate) modules: Vec<TestModule>,
 }
 
-pub(crate) fn read(text: &str) -> Result<Tests, String> {
+/// `within_tests` 면 테스트에서만 부르는 파일이라, 부르는 것이 모두 테스트다.
+pub(crate) fn read(text: &str, within_tests: bool) -> Result<Tests, String> {
     let file = syn::parse_file(text).map_err(|e| format!("{}번째 줄의 Rust 구문을 읽지 못했다: {e}", e.span().start().line))?;
-    let mut finder = Finder::default();
+    let mut finder = Finder {
+        in_test: within_tests,
+        ..Finder::default()
+    };
     if file.attrs.iter().any(only_in_tests) {
         finder.found.lines.push(1..=u64::MAX);
         finder.in_test = true;
@@ -94,7 +98,7 @@ impl<'ast> Visit<'ast> for Finder {
             self.found.modules.push(match told {
                 // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
                 Some(path) if folder.is_empty() => TestModule::At(path),
-                Some(path) => TestModule::Named(format!("{folder}{}", path.trim_end_matches(".rs"))),
+                Some(path) => TestModule::Inside(format!("{folder}{path}")),
                 None => TestModule::Named(format!("{folder}{}", name())),
             });
         }
@@ -150,11 +154,11 @@ mod tests {
     use super::*;
 
     fn lines(text: &str) -> Vec<RangeInclusive<u64>> {
-        read(text).unwrap_or_else(|why| panic!("{why}\n{text}")).lines
+        read(text, false).unwrap_or_else(|why| panic!("{why}\n{text}")).lines
     }
 
     fn modules(text: &str) -> Vec<TestModule> {
-        read(text).unwrap_or_else(|why| panic!("{why}\n{text}")).modules
+        read(text, false).unwrap_or_else(|why| panic!("{why}\n{text}")).modules
     }
 
     #[test]
@@ -201,8 +205,9 @@ mod tests {
         let text = "#[cfg(test)]\n#[path = \"fake.rs\"]\nmod store;\n#[cfg(not(test))]\nmod store;\n";
         assert_eq!(vec![TestModule::At("fake.rs".to_owned())], modules(text));
         let text = "#[cfg(test)]\nmod checks {\n    mod fixture;\n    mod deep {\n        pub mod more;\n    }\n    #[path = \"b.rs\"]\n    mod a;\n    fn f() {}\n}\nmod product;\n";
-        let named = ["checks/fixture", "checks/deep/more", "checks/b"].map(|name| TestModule::Named(name.to_owned()));
-        assert_eq!(Vec::from(named), modules(text));
+        let mut named = Vec::from(["checks/fixture", "checks/deep/more"].map(|name| TestModule::Named(name.to_owned())));
+        named.push(TestModule::Inside("checks/b.rs".to_owned()));
+        assert_eq!(named, modules(text));
         let text = "#[path = \"fake.rs\"]\n#[cfg(test)]\nmod store;\n";
         assert_eq!(vec![TestModule::At("fake.rs".to_owned())], modules(text));
     }
@@ -224,7 +229,7 @@ mod tests {
 
     #[test]
     fn broken_code_is_not_read_as_code_without_tests() {
-        let why = read("fn a() {}\nfn b( {}\n").err().unwrap();
+        let why = read("fn a() {}\nfn b( {}\n", false).err().unwrap();
         assert!(why.starts_with("2번째 줄"), "{why}");
     }
 }

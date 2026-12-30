@@ -57,18 +57,18 @@ impl CoveragePort for CoverageReports {
         runs::runs_unseen(text)
     }
 
-    fn test_modules(&self, lang: Lang, text: &str) -> Result<Vec<TestModule>, String> {
+    fn test_modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<TestModule>, String> {
         if lang != Lang::Rust {
             return Ok(Vec::new());
         }
-        test_only::read(text).map(|tests| tests.modules)
+        test_only::read(text, within_tests).map(|tests| tests.modules)
     }
 
     fn inline_tests(&self, lang: Lang, text: &str) -> Result<Vec<RangeInclusive<u64>>, String> {
         if lang != Lang::Rust {
             return Ok(Vec::new());
         }
-        test_only::read(text).map(|tests| tests.lines)
+        test_only::read(text, false).map(|tests| tests.lines)
     }
 }
 

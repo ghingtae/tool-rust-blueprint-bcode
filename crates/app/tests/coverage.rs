@@ -354,6 +354,39 @@ fn tests_beside_the_code_do_not_raise_the_share() -> Check {
     Ok(())
 }
 
+/// 테스트에서 부른 파일이 다시 부르는 파일까지 테스트다. 이름만 같은 제품의 파일은 아니다.
+#[test]
+fn files_named_by_a_test_file_are_tests() -> Check {
+    let service = Service::new(&[("crates", "rust")])?;
+    let at = |name: &str| format!("crates/ordering/domain/src/{name}");
+    let sources = [
+        (
+            "lib.rs",
+            "pub fn a() {}\npub mod expected;\n#[cfg(test)]\n#[path = \"fixtures/mod.rs\"]\nmod fixtures;\n#[cfg(test)]\nmod help;\nmod deep {\n    #[cfg(test)]\n    #[path = \"b.rs\"]\n    mod a;\n}\n",
+        ),
+        ("expected.rs", "pub fn a() {}\n"),
+        ("fixtures/mod.rs", "mod expected;\n"),
+        ("fixtures/expected.rs", "mod inner;\npub fn a() {}\n"),
+        ("fixtures/expected/inner.rs", "pub fn a() {}\n"),
+        ("help/mod.rs", "mod more;\n#[path = \"../told.rs\"]\nmod told;\n"),
+        ("help/more.rs", "pub fn a() {}\n"),
+        ("told.rs", "pub fn a() {}\n"),
+        ("deep/b.rs", "mod c;\n"),
+        ("deep/c.rs", "pub fn a() {}\n"),
+    ];
+    let mut shown = Vec::new();
+    for (name, text) in sources {
+        service.write(&at(name), text)?;
+        shown.push((at(name), if name == "expected.rs" { (0, 1) } else { (1, 0) }));
+    }
+    let files: Vec<_> = shown.iter().map(|(name, (hit, missed))| (name.as_str(), *hit, *missed)).collect();
+    service.write("r.info", &lcov(&files))?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    let (_, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(shown.contains("전체 50.0%"), "{shown}");
+    Ok(())
+}
+
 #[test]
 fn a_path_that_fits_two_files_is_not_guessed() -> Check {
     let service = Service::new(&[("a/src", "python"), ("b/src", "python")])?;

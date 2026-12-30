@@ -14,7 +14,12 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
         // 함수 밖에서 실행되는 것은 `LazyLock::new(|| ...)` 같은 클로저뿐이다.
         Lang::Rust => has_function(&code.replace('\n', " "), &["fn"], false) || has_closure(&code),
         // 맨 바깥의 글이 그대로 실행되는 파일은 main.swift 하나다.
-        Lang::Swift => path.rsplit('/').next() == Some("main.swift") || opens_code(&code, lang) || code.lines().any(is_set_property),
+        Lang::Swift => {
+            path.rsplit('/').next() == Some("main.swift")
+                || opens_code(&code, lang)
+                || code.lines().any(is_set_property)
+                || has_late_operand(&code)
+        }
         // const 는 컴파일할 때 값으로 바뀐다.
         Lang::Kotlin => {
             let code = code.replace("fun interface", "interface");
@@ -32,6 +37,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
 pub(crate) fn runs_unseen(text: &str) -> bool {
     // `${...}` 의 속은 비워 두었으므로 부르는 것으로 본다.
     let calls = |text: &str| {
+        let text = &without_type_arguments(text);
         let before_a_call = |c: char| c.is_alphanumeric() || "_$)>].}".contains(c);
         let called = text
             .match_indices('(')
@@ -40,7 +46,9 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
         called || text.contains('`') || words.any(|word| ["new", "await"].contains(&word))
     };
     statements(&bare(Lang::TypeScript, text)).iter().any(|statement| {
-        let exported = statement.trim().strip_prefix("export default ");
+        // 도구는 줄바꿈을 가리지 않는다.
+        let statement = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+        let exported = statement.trim().strip_prefix("export default").map(str::trim_start);
         let declares = |what: &str| {
             ["class ", "class{", "abstract ", "function", "async ", "interface "]
                 .iter()
@@ -50,6 +58,22 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
         exported.is_some_and(|value| !declares(value) && calls(value))
             || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
     })
+}
+
+/// 타입 인자(`A<new () => B>`)를 뺀 글. 이름에 붙은 `<` 만 본다. 크기를 견주는 `<` 는 앞을 띄운다.
+fn without_type_arguments(text: &str) -> String {
+    let (mut out, mut depth, mut before) = (String::new(), 0_i32, ' ');
+    for c in text.chars() {
+        let opens = c == '<' && (depth > 0 || before.is_alphanumeric() || before == '_' || before == '$');
+        depth += i32::from(opens);
+        if depth == 0 {
+            out.push(c);
+        }
+        depth -= i32::from(c == '>' && before != '=' && depth > 0);
+        before = c;
+    }
+    // 닫히지 않았으면 타입 인자가 아니다.
+    if depth == 0 { out } else { text.to_owned() }
 }
 
 /// `package com.shop.ordering;` 의 이름. 적지 않았으면 빈 글이다.
@@ -170,8 +194,11 @@ fn statements(code: &str) -> Vec<String> {
     let (mut depth, mut goes_on) = (0_i32, false);
     for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let after_header = line.starts_with('{') && found.last().is_some_and(|last| last.contains("interface ") && !last.contains('{'));
-        let joined =
-            depth > 0 || goes_on || after_header || line.starts_with(['|', '&', '?', ':', '=', '>']) || line.starts_with("extends ");
+        let joined = depth > 0
+            || goes_on
+            || after_header
+            || line.starts_with(['|', '&', '?', ':', '=', '>', '.', '+', '-', '*', '/', '%'])
+            || line.starts_with("extends ");
         let mut statement = if joined { found.pop().unwrap_or_default() } else { String::new() };
         statement.push('\n');
         for c in line.chars() {
@@ -194,7 +221,9 @@ fn statements(code: &str) -> Vec<String> {
             statement.push(c);
         }
         found.push(statement);
-        goes_on = line.ends_with(['=', '|', '&', '?', ':', ',', '<']) || line.ends_with("=>") || line.ends_with("extends");
+        goes_on = line.ends_with(['=', '|', '&', '?', ':', ',', '<', '.', '+', '-', '*', '/', '%', '!'])
+            || line.ends_with("=>")
+            || ["extends", "export", "default"].iter().any(|word| line.ends_with(word));
     }
     found
 }
@@ -276,6 +305,13 @@ fn opens_code(code: &str, lang: Lang) -> bool {
         }
     }
     false
+}
+
+/// Swift 의 `a ?? b`, `a && b`. 오른쪽은 나중에 부르는 클로저가 되어, static 과 바깥의 값에 있어도 줄로 세어진다.
+fn has_late_operand(code: &str) -> bool {
+    // `#if os(iOS) && DEBUG` 는 컴파일할 때 정해진다.
+    let mut lines = code.lines().filter(|line| !line.trim_start().starts_with('#'));
+    lines.any(|line| ["??", "&&", "||"].iter().any(|operator| line.contains(operator)))
 }
 
 /// Swift 의 `var a = true`. 인스턴스를 만들 때 넣는 값이라 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
@@ -415,6 +451,7 @@ mod tests {
             ),
             (Lang::Kotlin, "fun interface P {\n  fun f(a: Int): Int\n}\n"),
             (Lang::Swift, "enum T {\n  static let a = Color()\n  case b\n}\n"),
+            (Lang::Swift, "#if os(iOS) && DEBUG\nlet a = 1\n#endif\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
@@ -443,6 +480,8 @@ mod tests {
             (Lang::Java, "public interface A {\n  @Deprecated long T =\n      now();\n}\n"),
             (Lang::Java, "public record C(int a) {}\n"),
             (Lang::Swift, "struct Flag {\n  var enabled = true\n}\n"),
+            (Lang::Swift, "enum T {\n  static let a =\n    b ?? 1\n}\n"),
+            (Lang::Swift, "let a = b || c\n"),
             (Lang::Swift, "struct Recorder {\n  func record(_ event: String) {\n  }\n}\n"),
             (
                 Lang::Java,
@@ -504,6 +543,13 @@ mod tests {
             "export default `${Date.now()}`\n",
             "export default { a: load() }\n",
             "export default class extends mix<A>('a') {}\n",
+            "export default\n  new Error('a')\n",
+            "const a = 1\nexport default\n  load()\n",
+            "export class A\n  extends Object.getPrototypeOf(B) {}\n",
+            "export class A extends mix<() => B>('a') {}\n",
+            "import x from './x'\nexport default x < 1 ? 1 : load()\n",
+            "export default x\n  .load()\n",
+            "const a = { b: 1 }\nexport class A extends mix() {}\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
         ] {
             assert!(runs_unseen(text), "{text}");
@@ -512,6 +558,8 @@ mod tests {
             "export default { a: 'load()' } as const\n",
             "export default class A extends B<C> {}\n",
             "export default class A extends B<(a: C) => void> {}\n",
+            "export class A extends B<new () => Error> {}\n",
+            "export class A\n  extends B<C<new () => D>, E>\n{}\n",
             "export { default } from './a'\n",
             "export default `a()`\n",
             "import x from './x'\nexport default x\n",

@@ -124,31 +124,50 @@ pub fn measure(
     }
 }
 
-/// `#[cfg(test)] mod support;` 로 부르는 `support.rs` 는 테스트다.
+/// `#[cfg(test)] mod support;` 로 부르는 `support.rs` 와, 그 파일이 다시 부르는 것은 테스트다.
 fn leave_out_test_modules(port: &dyn CoveragePort, sources: &mut [Source]) -> Result<(), CoverageError> {
-    let mut tests = Vec::new();
-    for source in sources.iter().filter(|source| source.lang == Lang::Rust) {
+    let places: BTreeMap<String, usize> = sources.iter().enumerate().map(|(at, source)| (source.path.clone(), at)).collect();
+    // 읽을 파일. 테스트에서 부른 것이면 그 파일이 부르는 모듈을 찾을 폴더가 함께 온다.
+    let mut waiting: Vec<(usize, Option<String>)> = (0..sources.len()).map(|at| (at, None)).collect();
+    let mut tests = BTreeSet::new();
+    while let Some((at, within)) = waiting.pop() {
+        let Some(source) = sources.get(at).filter(|source| source.lang == Lang::Rust) else {
+            continue;
+        };
         let (folder, name) = source.path.rsplit_once('/').unwrap_or(("", &source.path));
-        let inside = match name {
+        let is_test = within.is_some();
+        let inside = within.unwrap_or_else(|| match name {
             "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
             _ => source.path.trim_end_matches(".rs").to_owned(),
-        };
+        });
         // 읽지 못한 파일이 세는 파일이면 셀 때 실패한다. 테스트가 일부러 틀리게 적어 둔 소스는 막지 않는다.
-        let modules = port.test_modules(source.lang, &text_of(&source.file)?).unwrap_or_default();
-        tests.extend(modules.into_iter().map(|module| match module {
-            TestModule::Named(name) => joined(&inside, &name),
-            // `path` 는 적은 파일이 있는 폴더에서 센다.
-            TestModule::At(path) => joined(folder, path.trim_end_matches(".rs")),
-        }));
-    }
-    for source in sources {
-        let of = |module: &String| {
-            source
-                .path
-                .strip_prefix(module.as_str())
-                .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+        let modules = port.test_modules(source.lang, &text_of(&source.file)?, is_test).unwrap_or_default();
+        let beside = |file: String| {
+            let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+            (file, folder)
         };
-        source.counted &= !tests.iter().any(of);
+        for module in modules {
+            // 파일마다, 그 파일이 부르는 모듈을 찾을 폴더를 함께 적는다.
+            let files = match module {
+                TestModule::Named(name) => {
+                    let base = joined(&inside, &name);
+                    vec![(format!("{base}.rs"), base.clone()), (format!("{base}/mod.rs"), base)]
+                }
+                // `path` 는 적은 파일이 있는 폴더에서 센다. 그렇게 부른 파일은 이름과 관계없이 mod.rs 처럼 제 폴더에서 찾는다.
+                TestModule::At(path) => vec![beside(joined(folder, &path))],
+                TestModule::Inside(path) => vec![beside(joined(&inside, &path))],
+            };
+            for (file, folder) in files {
+                if let Some(found) = places.get(&file)
+                    && tests.insert(*found)
+                {
+                    waiting.push((*found, Some(folder)));
+                }
+            }
+        }
+    }
+    for (at, source) in sources.iter_mut().enumerate() {
+        source.counted &= !tests.contains(&at);
     }
     Ok(())
 }
