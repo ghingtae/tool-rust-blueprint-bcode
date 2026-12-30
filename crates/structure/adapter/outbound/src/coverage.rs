@@ -50,32 +50,49 @@ struct Record<'a> {
     /// 함수와 분기가 시작하는 줄. Vitest 는 `export default JSON.parse(a ?? b)` 에 분기만 적고 줄은 0 이라고 한다.
     starts: BTreeMap<u64, bool>,
     functions: BTreeMap<&'a str, u64>,
+    /// 읽지 못한 함수나 분기. 줄이 있으면 쓰지 않으므로 줄이 없을 때만 실패다.
+    unread: Option<&'a str>,
 }
 
 impl<'a> Record<'a> {
-    /// 함수(`FN`, `FNDA`)와 분기(`BRDA`). 줄이 있는 파일에서는 쓰지 않으므로, 모르는 모양은 넘긴다.
+    /// 함수(`FN`, `FNDA`)와 분기(`BRDA`).
     fn read_start(&mut self, line: &'a str) {
         let number = |text: Option<&str>| text.and_then(|n| n.parse::<u64>().ok());
         let (kind, data) = line.split_once(':').unwrap_or((line, ""));
         let mut parts = data.split(',');
         match kind {
-            "FN" => {
-                if let (Some(at), Some(name)) = (number(parts.next()), parts.next_back()) {
+            "FN" => match (number(parts.next()), parts.next_back()) {
+                (Some(at), Some(name)) if !name.is_empty() => {
                     self.functions.insert(name, at);
                     self.starts.entry(at).or_default();
                 }
-            }
+                _ => self.unread = Some(line),
+            },
             "FNDA" => {
-                let called = number(parts.next()).is_some_and(|times| times > 0);
-                if let Some(at) = parts.next().and_then(|name| self.functions.get(name)) {
-                    *self.starts.entry(*at).or_default() |= called;
+                let Some(times) = number(parts.next()) else {
+                    self.unread = Some(line);
+                    return;
+                };
+                // 어디서 시작하는지 모르는 함수를 넘기면 잴 것이 없는 파일로 보인다.
+                match parts.next().and_then(|name| self.functions.get(name)) {
+                    Some(at) => *self.starts.entry(*at).or_default() |= times > 0,
+                    None => self.unread = Some(line),
                 }
             }
-            "BRDA" => {
-                if let Some(at) = number(parts.next()) {
-                    *self.starts.entry(at).or_default() |= number(parts.next_back()).is_some_and(|times| times > 0);
+            // 줄, 묶음, 가지, 횟수. 부르지 않은 함수의 가지는 횟수가 `-` 다.
+            "BRDA" => match (
+                number(parts.next()),
+                data.split(',').filter(|part| !part.is_empty()).count() > 3,
+                parts.next_back(),
+            ) {
+                (Some(at), true, Some("-")) => {
+                    self.starts.entry(at).or_default();
                 }
-            }
+                (Some(at), true, times) if number(times).is_some() => {
+                    *self.starts.entry(at).or_default() |= number(times) != Some(0);
+                }
+                _ => self.unread = Some(line),
+            },
             _ => {}
         }
     }
@@ -109,6 +126,13 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     }
     if current.is_some() {
         return Err("LCOV 가 중간에서 끊겼다".to_owned());
+    }
+    if let Some(line) = files
+        .values()
+        .filter(|record| record.lines.is_empty())
+        .find_map(|record| record.unread)
+    {
+        return Err(format!("LCOV 의 줄을 읽지 못했다: {line}"));
     }
     let files = files.into_iter().map(|(path, record)| Reported {
         at: ReportedAt::Path(path.to_owned()),
@@ -275,10 +299,29 @@ mod tests {
             ("FN:1,f\nFNDA:0,f\nLF:0\nBRDA:3,0,0,0\nBRDA:3,0,1,-\n", 0, 2),
             ("FN:1,f\nFN:2,g\nFNDA:2,f\nFNDA:0,g\nBRDA:3,0,0,0\nBRDA:3,0,1,4\n", 2, 3),
             ("FN:1,f\nFNDA:0,f\nBRDA:3,0,0,0\nDA:2,1\n", 1, 1),
+            ("FN:1,f\nFNDA:1,f\nBRDA:3,0,0,-\n", 1, 2),
             ("LF:0\nBRF:0\n", 0, 0),
         ] {
             let found = report(&format!("SF:a.ts\n{text}end_of_record\n")).unwrap();
             assert_eq!(Lines { covered, total }, found[0].hits.lines(), "{text}");
+        }
+        // 줄이 0 이면 함수와 분기가 결과가 된다. 읽지 못하고 넘기면 재지 않은 파일이 빠진다.
+        for broken in [
+            "FN:f\n",
+            "FN:\n",
+            "FN:1\n",
+            "FN:1,\n",
+            "FN:1,f\nFNDA:a,f\n",
+            "FNDA:0,f\n",
+            "FN:1,f\nFNDA:1\n",
+            "BRDA:1,,,1\n",
+            "BRDA:1,0,,1\n",
+            "BRDA:a,0,0,1\n",
+            "BRDA:1,0,1\n",
+            "BRDA:1,0,0,a\n",
+        ] {
+            assert!(report(&format!("SF:a.ts\n{broken}LF:0\nend_of_record\n")).is_err(), "{broken}");
+            assert!(report(&format!("SF:a.ts\n{broken}DA:1,1\nend_of_record\n")).is_ok(), "{broken}");
         }
         assert!(report("SF:a.py\nDA:1\nend_of_record\n").is_err());
         assert!(report("SF:a.py\nDA:1,1\nSF:b.py\nDA:1,1\nend_of_record\n").is_err());

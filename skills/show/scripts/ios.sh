@@ -6,11 +6,13 @@
 #   ios.sh shot <기기 id> <파일.png>                 지금 화면을 찍는다
 #   ios.sh shots <결과.xcresult> <새 폴더>           UI 테스트가 남긴 화면(XCTAttachment)을 이름대로 꺼낸다
 #   ios.sh close <기기 id>                           open 이 만든 기기를 끄고 지운다
+#
+# 빌드 설정과 스킴의 $(이름) 은 부른 셸의 환경 변수를 읽는다. 환경에 있는 이름에 값을 넣으면 xcodebuild 에도 그 값이 가므로,
+# 여기서 쓰는 변수는 모두 show_ 로 시작하고 환경은 그대로 둔다. 부른 쪽도 그런 이름을 쓰면 시작하지 않는다.
 set -eu
-unset CDPATH
 
 # 기기의 이름은 "bcode show <프로세스>-<시각>" 이다. 사용자가 비슷하게 지은 이름과 겹치지 않게 끝까지 견준다.
-prefix="bcode show"
+show_prefix="bcode show"
 
 die() {
   echo "show: $1" >&2
@@ -19,25 +21,25 @@ die() {
 
 # 사용자가 볼 창을 띄운다. 지금 고른 Xcode 의 것을 경로로 연다. 이름으로 열면 다른 Xcode 의 옛 것이 떴다가 바로 죽을 수 있다.
 window() {
-  apps="$(xcode-select -p)/Applications" beside="$(xcode-select -p)/../Applications"
-  for app in "$apps/Simulator.app" "$beside/Simulator.app" "$beside/DeviceHub.app"; do
-    [ -d "$app" ] || continue
-    app="$(cd "$app" && pwd -P)"
+  show_apps="$(xcode-select -p)/Applications" show_beside="$(xcode-select -p)/../Applications"
+  for show_app in "$show_apps/Simulator.app" "$show_beside/Simulator.app" "$show_beside/DeviceHub.app"; do
+    [ -d "$show_app" ] || continue
+    show_app="$(CDPATH= cd "$show_app" && pwd -P)"
     # pgrep 은 정규식으로 찾는다. 경로의 괄호와 점을 글자로 본다.
-    process="$(printf '%s' "$app/" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
-    case "$app" in
+    show_process="$(printf '%s' "$show_app/" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+    case "$show_app" in
       # Xcode 27 부터는 이 앱이 기기의 창을 띄운다. 그냥 열면 마지막에 본 다른 기기가 나온다.
-      */DeviceHub.app) open -a "$app" "devices://device/open?id=$1" || return 1 ;;
+      */DeviceHub.app) open -a "$show_app" "devices://device/open?id=$1" || return 1 ;;
       # 이미 떠 있으면 기기를 고르는 인자가 가지 않아 사용자가 보던 기기의 창이 남는다. 그것을 새 기기의 창이라고 하지 않는다.
       # 1 만 떠 있지 않다는 뜻이다. 목록을 읽지 못한 것(3)은 모르는 것이다.
-      *) up=0
-        pgrep -f "$process" >/dev/null || up=$?
-        [ "$up" -eq 1 ] || return 1
-        open "$app" --args -CurrentDeviceUDID "$1" || return 1 ;;
+      *) show_up=0
+        pgrep -f "$show_process" >/dev/null || show_up=$?
+        [ "$show_up" -eq 1 ] || return 1
+        open "$show_app" --args -CurrentDeviceUDID "$1" || return 1 ;;
     esac
     sleep 4
     # 떴다가 죽은 것을 떴다고 하지 않는다.
-    pgrep -f "$process" >/dev/null
+    pgrep -f "$show_process" >/dev/null
     return
   done
   return 1
@@ -45,14 +47,14 @@ window() {
 
 # 기기 목록. 목록을 내고도 실패로 끝나면 믿지 않는다. 파이프로 바로 넘기면 앞 명령의 실패를 모른다.
 devices() {
-  listed="$(xcrun simctl list devices "$@" -j)" || die "시뮬레이터의 목록을 읽지 못했다"
-  printf '%s' "$listed"
+  show_listed="$(xcrun simctl list devices "$@" -j)" || die "시뮬레이터의 목록을 읽지 못했다"
+  printf '%s' "$show_listed"
 }
 
 # 만들 기기의 종류와 iOS. 이미 있는 기기 가운데 가장 새 iOS 의 것을 고른다. 종류를 주지 않으면 아이폰이다. 이름은 사용자가 바꿀 수 있어 아이폰인지는 종류로 본다.
 kind_of_device() {
-  known="$(devices available)" || exit 1
-  printf '%s' "$known" | python3 -I -c '
+  show_known="$(devices available)" || exit 1
+  printf '%s' "$show_known" | python3 -I -c '
 import json, re, sys
 wanted = sys.argv[1]
 version = lambda runtime: [int(n) for n in re.findall(r"[0-9]+", runtime.rpartition("iOS")[2])]
@@ -203,20 +205,34 @@ CHANGES = {
     "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", units(text)),
 }
 
-def parted(text):
-    """괄호 밖의 : 에서 나눈다. default 의 값에 든 $(URL:lower) 는 나누지 않는다."""
-    parts, depth = [""], 0
-    for c in text:
-        depth = max(0, depth + (c in "([{") - (c in ")]}"))
-        if c == ":" and not depth:
+# Xcode 는 아는데 여기서는 하지 못하는 변환.
+NOT_KNOWN = {"dir", "file", "base", "suffix", "quote", "standardizepath", "relativeto"}
+CLOSES = {"(": ")", "[": "]", "{": "}"}
+
+def parted(text, closes):
+    """closes 로 닫힐 때까지를 : 에서 나누고, 남은 글과 함께 낸다. 안에 든 $(URL:lower) 는 나누지 않는다. 보통의 괄호는 글자다."""
+    parts, open_ones, before = [""], [closes], ""
+    for at, c in enumerate(text):
+        if c == open_ones[-1]:
+            open_ones.pop()
+            if not open_ones:
+                return parts, text[at + 1:]
+        elif before == "$" and c in CLOSES:
+            open_ones.append(CLOSES[c])
+        if c == ":" and len(open_ones) == 1:
             parts.append("")
         else:
             parts[-1] += c
-    return parts
+        # $$ 는 글자라 다음의 괄호를 열지 않는다.
+        before = "" if before == c == "$" else c
+    return parts, ""
 
 looking = []
 def named(name):
     """프로젝트가 정한 값. 없으면 셸의 환경 변수다(CI 와 xcodebuild 를 부른 셸이 서버를 고르기도 한다). 어디에도 없으면 None 이다."""
+    if name == "SDKROOT" and "SDK_NAME" in b:
+        # 빌드 설정을 물으면 경로를 내지만, 스킴에는 이름을 넣는다.
+        name = "SDK_NAME"
     if name in b:
         return str(b[name])
     if name not in os.environ or name in looking:
@@ -227,18 +243,19 @@ def named(name):
     looking.pop()
     return value
 
-def value_of(inside):
-    name, *changes = parted(inside)
-    value = named(filled(name)) or ""
+def value_of(name, *changes):
+    value, spare = named(filled(name)) or "", False
     for change in changes:
         if change.startswith("default="):
             # 기본값을 쓰면 뒤의 변환은 하지 않는다.
             if not value:
                 return filled(change[len("default="):])
+            spare = True
         elif change in CHANGES:
             value = CHANGES[change](value)
-        else:
-            sys.exit("show: 스킴의 실행 설정에 있는 $(" + inside + ") 의 " + change + " 를 바꿀 줄 모른다")
+        elif not spare or change.partition("=")[0] in NOT_KNOWN:
+            # 기본값의 : 뒤는 변환이 아니라 값의 나머지(`default=http://b`)일 수 있다. Xcode 도 모르는 것은 넘긴다.
+            sys.exit("show: 스킴의 실행 설정에 있는 $(" + ":".join([name, *changes]) + ") 의 " + change + " 를 바꿀 줄 모른다")
     return value
 
 def filled(text):
@@ -249,15 +266,9 @@ def filled(text):
         if text.startswith("$"):
             # $$ 는 글자 $ 다.
             done, text = done + "$", text[1:]
-        elif text[:1] in ("(", "{", "["):
-            opens, closes = text[0], ")}]"["({[".index(text[0])]
-            depth, end = 0, len(text)
-            for at, c in enumerate(text):
-                depth += (c == opens) - (c == closes)
-                if not depth:
-                    end = at
-                    break
-            done, text = done + value_of(text[1:end]), text[end + 1:]
+        elif text[:1] in CLOSES:
+            parts, text = parted(text[1:], CLOSES[text[0]])
+            done += value_of(*parts)
         else:
             # 괄호가 없으면 정한 이름만 바꾼다. 점도 이름의 글자로 본다.
             name = re.match(r"(?:[A-Za-z_][A-Za-z0-9_.]*)?", text)[0]
@@ -292,142 +303,143 @@ if run["arguments"] or run["environment"]:
 
 # 이 폴더의 $1(xcworkspace 나 xcodeproj). 브랜치를 옮기면 git 이 모르는 xcuserdata 때문에 빈 폴더가 남는데, 그것은 프로젝트가 아니다.
 projects_here() {
-  inside=project.pbxproj
-  [ "$1" = xcodeproj ] || inside=contents.xcworkspacedata
-  for file in *."$1"; do
-    [ ! -e "$file/$inside" ] || echo "$file"
+  show_inside=project.pbxproj
+  [ "$1" = xcodeproj ] || show_inside=contents.xcworkspacedata
+  for show_file in *."$1"; do
+    [ ! -e "$show_file/$show_inside" ] || echo "$show_file"
   done
 }
 
 # 스킴 $1 이 든 프로젝트. 워크스페이스가 있으면 그것이 먼저다. 여럿이면 스킴이 든 것을 고르고, 그래도 여럿이면 짐작하지 않는다.
 project_with() {
-  scheme="$1"
+  show_scheme="$1"
   # 하나뿐이면 묻지 않는다. 목록을 읽는 데 오래 걸리기도 한다.
-  only="$(projects_here xcworkspace; projects_here xcodeproj)"
-  case "$only" in
+  show_only="$(projects_here xcworkspace; projects_here xcodeproj)"
+  case "$show_only" in
     "") die "Xcode 프로젝트가 없다: $PWD" ;;
     *"
 "*) ;;
-    *) echo "$only"; return ;;
+    *) echo "$show_only"; return ;;
   esac
-  for kind in xcworkspace xcodeproj; do
-    listing="$(projects_here "$kind")"
-    option=-project
-    [ "$kind" = xcodeproj ] || option=-workspace
-    has=""
+  for show_kind in xcworkspace xcodeproj; do
+    show_listing="$(projects_here "$show_kind")"
+    show_option=-project
+    [ "$show_kind" = xcodeproj ] || show_option=-workspace
+    show_has=""
     # 이름에 빈칸이 있을 수 있어 한 줄씩 읽는다.
-    while IFS= read -r file; do
-      [ -n "$file" ] || continue
-      listed="$(xcodebuild "$option" "$file" -list -json 2>/dev/null)" || die "스킴의 목록을 읽지 못했다: $file"
-      found="$(printf '%s' "$listed" | python3 -I -c '
+    while IFS= read -r show_file; do
+      [ -n "$show_file" ] || continue
+      show_listed="$(xcodebuild "$show_option" "$show_file" -list -json 2>/dev/null)" || die "스킴의 목록을 읽지 못했다: $show_file"
+      show_found="$(printf '%s' "$show_listed" | python3 -I -c '
 import json, sys, unicodedata
 # 한글 이름은 자모로 풀려 있기도 하다.
 same = lambda name: unicodedata.normalize("NFC", name)
-print("yes" if any(same(sys.argv[1]) == same(name) for part in json.load(sys.stdin).values() for name in part.get("schemes", [])) else "no")' "$scheme")" ||
-        die "스킴의 목록을 읽지 못했다: $file"
-      if [ "$found" = yes ]; then
-        [ -z "$has" ] || die "스킴 $scheme 이 $has 와 $file 에 모두 있다. -- $option <파일> 로 고른다"
-        has="$file"
+print("yes" if any(same(sys.argv[1]) == same(name) for part in json.load(sys.stdin).values() for name in part.get("schemes", [])) else "no")' "$show_scheme")" ||
+        die "스킴의 목록을 읽지 못했다: $show_file"
+      if [ "$show_found" = yes ]; then
+        [ -z "$show_has" ] || die "스킴 $show_scheme 이 $show_has 와 $show_file 에 모두 있다. -- $show_option <파일> 로 고른다"
+        show_has="$show_file"
       fi
     done <<EOF
-$listing
+$show_listing
 EOF
-    [ -z "$has" ] || { echo "$has"; return; }
+    [ -z "$show_has" ] || { echo "$show_has"; return; }
   done
-  die "스킴 $scheme 이 든 Xcode 프로젝트가 없다: $PWD"
+  die "스킴 $show_scheme 이 든 Xcode 프로젝트가 없다: $PWD"
 }
 
-# 지금의 빌드 설정에서 켤 앱($app)과 실행 설정($work/run.json)을 읽는다.
+# 지금의 빌드 설정에서 켤 앱($show_app)과 실행 설정($show_work/run.json)을 읽는다.
 read_settings() {
-  settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$log")" || {
-    grep 'error:' "$log" | head -n 20 >&2
+  show_settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$show_log")" || {
+    grep 'error:' "$show_log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
   }
-  app="$(printf '%s' "$settings" | app_of "$scheme" "$file" "$work/run.json" "$asked")"
-  configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
+  show_app="$(printf '%s' "$show_settings" | app_of "$show_scheme" "$show_file" "$show_work/run.json" "$show_asked")"
+  show_configuration="$(printf '%s\n' "$show_app" | head -n 1)" show_app="$(printf '%s\n' "$show_app" | tail -n +2)"
 }
 
 open_app() {
   [ $# -ge 2 ] || die "프로젝트 폴더와 스킴을 적는다"
-  cd "$1"
-  scheme="$2" wanted=""
+  [ -z "$show_theirs" ] || die "환경 변수 $show_theirs 를 이 스크립트도 쓴다. 빌드와 앱이 다른 값을 받지 않게, 이름을 바꾸거나 unset 하고 다시 한다"
+  CDPATH= cd "$1"
+  show_scheme="$2" show_wanted=""
   shift 2
   if [ $# -gt 0 ] && [ "$1" != -- ]; then
-    wanted="$1"
+    show_wanted="$1"
     shift
   fi
   if [ $# -gt 0 ]; then
     [ "$1" = -- ] || die "xcodebuild 에 넘길 인자는 -- 뒤에 적는다"
     shift
   fi
-  kind="$(kind_of_device "$wanted")"
-  [ -n "$kind" ] || die "쓸 수 있는 시뮬레이터가 없다${wanted:+: $wanted}. xcrun simctl list devices available 로 이름을 본다"
+  show_kind="$(kind_of_device "$show_wanted")"
+  [ -n "$show_kind" ] || die "쓸 수 있는 시뮬레이터가 없다${show_wanted:+: $show_wanted}. xcrun simctl list devices available 로 이름을 본다"
   # -- 뒤에 프로젝트를 적었으면 그것을 쓴다.
-  file="" option="" asked="" before=""
-  for given in "$@"; do
-    case "$before" in
-      -project | -workspace) file="$given" option="$before" ;;
-      -configuration) asked="$given" ;;
+  show_file="" show_option="" show_asked="" show_before=""
+  for show_given in "$@"; do
+    case "$show_before" in
+      -project | -workspace) show_file="$show_given" show_option="$show_before" ;;
+      -configuration) show_asked="$show_given" ;;
     esac
-    before="$given"
+    show_before="$show_given"
   done
-  if [ -z "$file" ]; then
-    file="$(project_with "$scheme")"
-    case "$file" in *.xcworkspace) option=-workspace ;; *) option=-project ;; esac
-    set -- "$@" "$option" "$file"
+  if [ -z "$show_file" ]; then
+    show_file="$(project_with "$show_scheme")"
+    case "$show_file" in *.xcworkspace) show_option=-workspace ;; *) show_option=-project ;; esac
+    set -- "$@" "$show_option" "$show_file"
   fi
-  chosen="$option $(python3 -I -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$file")"
-  name="$prefix $$-$(date +%s)"
+  show_chosen="$show_option $(python3 -I -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$show_file")"
+  show_name="$show_prefix $$-$(date +%s)"
   # 끝까지 켜지 못했으면 만든 기기를 남기지 않는다. 만드는 도중에 멈춰 id 를 모르면 이름으로 찾는다.
-  device=""
-  work="$(mktemp -d)"
-  trap 'clear_away "$work"; [ -n "$device" ] || device="$(device_named "$name")"; [ -z "$device" ] || remove "$device"' EXIT
+  show_device=""
+  show_work="$(mktemp -d)"
+  trap 'clear_away "$show_work"; [ -n "$show_device" ] || show_device="$(device_named "$show_name")"; [ -z "$show_device" ] || remove "$show_device"' EXIT
   trap 'exit 1' HUP INT TERM
-  device="$(xcrun simctl create "$name" "${kind% *}" "${kind#* }")"
-  set -- "$@" -scheme "$scheme" -destination "id=$device"
-  log="$work/log"
+  show_device="$(xcrun simctl create "$show_name" "${show_kind% *}" "${show_kind#* }")"
+  set -- "$@" -scheme "$show_scheme" -destination "id=$show_device"
+  show_log="$show_work/log"
   # 잘못 적은 이름을 오래 빌드하기 전에 안다.
   read_settings "$@"
-  if ! xcodebuild "$@" build >"$log" 2>&1; then
-    grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
-    kept="$(mktemp)"
-    cp "$log" "$kept"
-    die "빌드가 실패했다. 모든 글은 $kept 에 있다"
+  if ! xcodebuild "$@" build >"$show_log" 2>&1; then
+    grep -E 'error:|BUILD FAILED' "$show_log" | head -n 20 >&2
+    show_kept="$(mktemp)"
+    cp "$show_log" "$show_kept"
+    die "빌드가 실패했다. 모든 글은 $show_kept 에 있다"
   fi
   # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 설정을 다시 읽고 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
-  built="$app"
-  mkdir "$work/app"
-  [ ! -d "$built" ] || cp -RP "$built" "$work/app/" || die "만든 앱을 읽지 못했다: $built"
+  show_built="$show_app"
+  mkdir "$show_work/app"
+  [ ! -d "$show_built" ] || cp -RP "$show_built" "$show_work/app/" || die "만든 앱을 읽지 못했다: $show_built"
   # 빌드가 설정을 바꾸기도 한다(스킴의 Pre-action). 앞서 읽은 값을 주면 시험용 앱이 진짜 서버에 붙을 수 있다.
   read_settings "$@"
-  if [ "$app" != "$built" ] || [ ! -d "$work/app/$(basename "$app")" ]; then
+  if [ "$show_app" != "$show_built" ] || [ ! -d "$show_work/app/$(basename "$show_app")" ]; then
     # 앞서 옮긴 것은 이번에 만든 앱이 아니다.
-    clear_away "$work/app"
-    mkdir "$work/app"
-    cp -RP "$app" "$work/app/" || die "만든 앱을 읽지 못했다: $app"
+    clear_away "$show_work/app"
+    mkdir "$show_work/app"
+    cp -RP "$show_app" "$show_work/app/" || die "만든 앱을 읽지 못했다: $show_app"
   fi
-  app="$work/app/$(basename "$app")"
-  xcrun simctl boot "$device"
-  xcrun simctl bootstatus "$device" >/dev/null
+  show_app="$show_work/app/$(basename "$show_app")"
+  xcrun simctl boot "$show_device"
+  xcrun simctl bootstatus "$show_device" >/dev/null
   # 설정에 적힌 번들 id 는 만들어진 앱의 것과 다르기도 하다.
-  bundle="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])' "$app/Info.plist")"
-  xcrun simctl install "$device" "$app"
-  settings="$(launch "$device" "$bundle" "$work/run.json" 2>"$log")" || {
-    cat "$log" >&2
+  show_bundle="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])' "$show_app/Info.plist")"
+  xcrun simctl install "$show_device" "$show_app"
+  show_settings="$(launch "$show_device" "$show_bundle" "$show_work/run.json" 2>"$show_log")" || {
+    cat "$show_log" >&2
     die "앱을 켜지 못했다"
   }
-  echo "기기 $device"
-  echo "앱 $bundle"
-  echo "프로젝트 $chosen"
-  echo "빌드 설정 $configuration"
-  [ -z "$settings" ] || echo "$settings"
-  if window "$device"; then
+  echo "기기 $show_device"
+  echo "앱 $show_bundle"
+  echo "프로젝트 $show_chosen"
+  echo "빌드 설정 $show_configuration"
+  [ -z "$show_settings" ] || echo "$show_settings"
+  if window "$show_device"; then
     echo "창 떴다"
   else
     echo "창 띄우지 못했다. 화면은 찍을 수 있지만 사용자는 직접 눌러 볼 수 없다"
   fi
   trap - EXIT HUP INT TERM
-  clear_away "$work"
+  clear_away "$show_work"
 }
 
 shot() {
@@ -439,9 +451,9 @@ shot() {
 
 shots() {
   [ $# -eq 2 ] || die "xcresult 와 꺼낼 폴더를 적는다"
-  raw="$(mktemp -d)"
-  trap 'rm -rf "$raw"' EXIT
-  xcrun xcresulttool export attachments --path "$1" --output-path "$raw" >/dev/null || die "화면을 꺼내지 못했다: $1"
+  show_raw="$(mktemp -d)"
+  trap 'rm -rf "$show_raw"' EXIT
+  xcrun xcresulttool export attachments --path "$1" --output-path "$show_raw" >/dev/null || die "화면을 꺼내지 못했다: $1"
   # 새로 만든 폴더에만 넣는다. 지난번이나 다른 실행의 그림과 섞이면 어느 것이 이번 결과인지 알 수 없다.
   mkdir -p "$(dirname "$2")"
   mkdir "$2" || die "이미 있는 폴더다. 새 폴더를 준다: $2"
@@ -469,7 +481,7 @@ for test in json.load(open(os.path.join(raw, "manifest.json"))):
                 name = f"{stem} ({number}){end}"
         found = True
         print(os.path.join(out, name))
-sys.exit(0 if found else "show: 테스트가 남긴 화면이 없다. XCTAttachment 의 lifetime 을 .keepAlways 로 둔다")' "$raw" "$2"
+sys.exit(0 if found else "show: 테스트가 남긴 화면이 없다. XCTAttachment 의 lifetime 을 .keepAlways 로 둔다")' "$show_raw" "$2"
 }
 
 # 앱에 읽기만 되는 폴더가 있으면 그대로는 지워지지 않는다. 지우지 못해도 기기는 정리한다.
@@ -484,22 +496,22 @@ remove() {
 }
 
 device_named() {
-  known="$(devices)" || exit 1
-  printf '%s' "$known" | python3 -I -c '
+  show_known="$(devices)" || exit 1
+  printf '%s' "$show_known" | python3 -I -c '
 import json, sys
 print(next((d["udid"] for found in json.load(sys.stdin)["devices"].values() for d in found if d["name"] == sys.argv[1]), ""))' "$1"
 }
 
 must_be_ours() {
-  known="$(devices)" || exit 1
-  printf '%s' "$known" | python3 -I -c '
+  show_known="$(devices)" || exit 1
+  printf '%s' "$show_known" | python3 -I -c '
 import json, re, sys
 prefix, wanted = sys.argv[1:]
 name = next((d["name"] for found in json.load(sys.stdin)["devices"].values() for d in found if d["udid"] == wanted), None)
 if name is None:
     sys.exit("show: 그런 기기가 없다: " + wanted)
 if not re.fullmatch(re.escape(prefix) + " [0-9]+-[0-9]+", name):
-    sys.exit("show: open 이 만든 기기가 아니라 손대지 않았다: " + name)' "$prefix" "$1"
+    sys.exit("show: open 이 만든 기기가 아니라 손대지 않았다: " + name)' "$show_prefix" "$1"
 }
 
 close_device() {
@@ -508,9 +520,10 @@ close_device() {
   remove "$1"
 }
 
-action="${1:-}"
+show_theirs="$(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^show_/) { print name; exit } }')"
+show_action="${1:-}"
 [ $# -gt 0 ] && shift
-case "$action" in
+case "$show_action" in
   open) open_app "$@" ;;
   shot) shot "$@" ;;
   shots) shots "$@" ;;

@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ if args[1] == os.environ.get("FAIL"):
     sys.exit("fail")
 if args[:2] == ["simctl", "list"]:
     runtimes = os.environ.get("RUNTIMES", "27-2").split()
+    if "available" not in args:
+        # 지운 시스템의 기기도 목록에는 남는다.
+        runtimes.append("99-0")
     print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-" + r: devices for r in runtimes}}))
     if os.environ.get("BROKEN"):
         sys.exit(9)
@@ -66,13 +70,14 @@ elif args[1] == "delete":
     devices = [d for d in devices if d["udid"] not in args[2:]]
 elif args[:3] == ["xcresulttool", "export", "attachments"]:
     out = args[args.index("--output-path") + 1]
-    names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + ".png" for n in "12"]
+    kind = os.environ.get("KIND", "png")
+    names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + "." + kind for n in "12"]
     for n, name in enumerate(names):
-        open(f"{out}/{n}.png", "w").write(str(n))
+        open(f"{out}/{n}.{kind}", "w").write(str(n))
     # 로그도 첨부로 남는다.
     open(f"{out}/log.txt", "w").write("로그")
     log = {"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}
-    shots = [{"exportedFileName": f"{n}.png", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
+    shots = [{"exportedFileName": f"{n}.{kind}", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
     if os.environ.get("EMPTY"):
         shots = []
     if os.environ.get("CASE"):
@@ -95,6 +100,7 @@ for given in "$@"; do
   line="$line${line:+ }$given"
 done
 echo "$line" >> "$FAKE/builds"
+env > "$FAKE/environment $(($(wc -l < "$FAKE/builds")))"
 case "$*" in
   *-showBuildSettings*)
     # 설정을 다시 읽는 사이 다른 실행이 같은 자리에 빌드한다.
@@ -152,7 +158,9 @@ class ShowIos(unittest.TestCase):
         (self.home / "settings").write_text(json.dumps([{"target": app, "buildSettings": settings(app)} for app in apps]))
 
     def ios(self, *args, **env):
-        env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
+        # 시험을 돌리는 사람이 CDPATH 를 쓸 수도 있다.
+        mine = {name: value for name, value in os.environ.items() if name != "CDPATH"}
+        env = mine | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}"} | env
         r = subprocess.run(["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True)
         # 성공하든 실패하든, 만들지 않은 기기에는 어떤 명령도 보내지 않는다.
         for line in self.log().splitlines() if (self.home / "log").exists() else []:
@@ -231,19 +239,19 @@ class ShowIos(unittest.TestCase):
         """빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다."""
         (self.schemes / "App.xcscheme").write_text(
             """<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable>
-            <CommandLineArguments><CommandLineArgument argument="-UseMocks 'YES NO'" isEnabled="YES"/><CommandLineArgument argument="-Off" isEnabled="NO"/></CommandLineArguments>
+            <CommandLineArguments><CommandLineArgument argument="-UseMocks 'YES NO'" isEnabled="YES"/><CommandLineArgument argument="-server $(CONFIGURATION)" isEnabled="YES"/><CommandLineArgument argument="-Off" isEnabled="NO"/></CommandLineArguments>
             <EnvironmentVariables><EnvironmentVariable key="API_ENV" value="sandbox-$(CONFIGURATION)" isEnabled="YES"/><EnvironmentVariable key="OFF" value="1" isEnabled="NO"/></EnvironmentVariables>
             </LaunchAction><TestAction><EnvironmentVariables><EnvironmentVariable key="TEST" value="1" isEnabled="YES"/></EnvironmentVariables></TestAction></Scheme>"""
         )
         r = self.ios("open", str(self.project), "App")
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual([["-UseMocks", "YES NO"], {"SIMCTL_CHILD_API_ENV": "sandbox-Staging"}], json.loads((self.home / "launched").read_text()))
-        self.assertIn("실행 설정 인자 2개, 환경 변수 API_ENV\n", r.stdout)
+        self.assertEqual([["-UseMocks", "YES NO", "-server", "Staging"], {"SIMCTL_CHILD_API_ENV": "sandbox-Staging"}], json.loads((self.home / "launched").read_text()))
+        self.assertIn("실행 설정 인자 4개, 환경 변수 API_ENV\n", r.stdout)
         self.assertNotIn("sandbox", r.stdout, "값에는 비밀이 있을 수 있다")
 
     def test_the_values_of_the_scheme_are_filled_as_xcode_fills_them(self):
         made = json.loads((self.home / "settings").read_text())
-        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "FACE": "😀xé", "SERVER": "", "POINTER": "NAME"}
+        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱", "URL": "https://h:1/a", "DOLLAR": "$NAME", "FACE": "😀xé", "SERVER": "", "POINTER": "NAME", "SDKROOT": "/Xcode/iPhoneSimulator27.2.sdk", "SDK_NAME": "iphonesimulator27.2"}
         (self.home / "settings").write_text(json.dumps(made))
         run = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         for value, filled in {
@@ -257,8 +265,21 @@ class ShowIos(unittest.TestCase):
             "$(NOT_SET:default=STAGE:lower)": "STAGE",
             "$(NOT_SET:upper:default=q)": "q",
             "$(NOT_SET:default=(a))z": "(a)z",
+            # 값 안의 보통 괄호는 콜론을 감싸지 않는다. $ 다음의 괄호만 감싼다.
+            "$(NOT_SET:default=[::1])": "[",
+            "$(NOT_SET:default={test:foo})": "{test",
+            "$(NOT_SET:default=(a:b)c:upper)": "(ac:upper)",
+            "$(NOT_SET:default=${URL:upper}):lower)": "HTTPS://H:1/A:lower)",
+            "$(NOT_SET:default=$[URL:upper]:lower)": "HTTPS://H:1/A",
+            "$(CONFIGURATION:default=[::1])": "Staging",
+            "$(SDKROOT)": "iphonesimulator27.2",
+            # 스크립트가 안에서 쓰는 이름이어도 셸의 값이다.
+            "$(configuration) $(app) $(scheme) $(log)": "mine-1 mine-2 mine-3 mine-4",
             "$(CONFIGURATION:default=b)": "Staging",
             "$(CONFIGURATION:default=a/b:upper)": "STAGING",
+            # $$ 는 글자라 다음의 괄호를 열지 않는다.
+            "$(NOT_SET:default=$$(NAME:lower))": "$(NAME)",
+            "$(CDPATH:default=prod)": "prod",
             "$(CONFIGURATION:default=$(URL):upper)": "STAGING",
             "$CONFIGURATION/$CONFIGURATION앱:lower": "Staging/Staging앱:lower",
             "$NOT_SET $CONFIGURATION.x $1 cost$": "$NOT_SET $CONFIGURATION.x $1 cost$",
@@ -279,16 +300,61 @@ class ShowIos(unittest.TestCase):
         }.items():
             with self.subTest(value):
                 (self.schemes / "App.xcscheme").write_text(run.format(value))
-                r = self.ios("open", str(self.project), "App", SHELL_ENV="sandbox", SHELL_REF="$(CONFIGURATION)", SHELL_ITSELF="$(SHELL_ITSELF)", SERVER="shell")
+                r = self.ios("open", str(self.project), "App", SHELL_ENV="sandbox", SHELL_REF="$(CONFIGURATION)", SHELL_ITSELF="$(SHELL_ITSELF)", SERVER="shell", configuration="mine-1", app="mine-2", scheme="mine-3", log="mine-4")
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual({"SIMCTL_CHILD_A": filled}, json.loads((self.home / "launched").read_text())[1])
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
-        (self.schemes / "App.xcscheme").write_text(run.format("$(NAME:dir)"))
-        (self.home / "log").write_text("")
-        r = self.ios("open", str(self.project), "App")
+        for value in ("$(NAME:dir)", "$(NAME:default=foo:file)", "$(NAME:default=foo:relativeto=/a)", "$(NAME:default=foo:quote)", "$(NAME:default=foo:standardizepath)", "$(NAME:default=a:base)", "$(NAME:default=a:suffix)"):
+            with self.subTest(value):
+                (self.schemes / "App.xcscheme").write_text(run.format(value))
+                (self.home / "log").write_text("")
+                r = self.ios("open", str(self.project), "App")
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("바꿀 줄 모른다", r.stderr)
+                self.assertNotIn("simctl launch", self.log())
+
+    def test_xcodebuild_gets_the_environment_as_it_was(self):
+        """빌드 설정도 셸의 환경 변수를 읽는다. 스크립트가 안에서 쓰는 변수가 그것을 바꾸지 않는다."""
+        text = re.sub("'[^']*'", "''", SCRIPT.read_text(encoding="utf-8"))
+        used = set(re.findall(r"(?:^|[\s;(])([A-Za-z_]+)=", text)) - {"CDPATH", "IFS"}
+        self.assertGreater(len(used), 20)
+        theirs = {name.replace("show_", ""): "부른 쪽" for name in used} | {"CDPATH": "/부른/쪽"}
+        r = self.ios("open", str(self.project), "App", **theirs)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("", r.stderr)
+        calls = list(self.home.glob("environment *"))
+        self.assertGreaterEqual(len(calls), 3, "설정을 두 번 읽고 한 번 빌드한다")
+        for call in calls:
+            got = dict(line.split("=", 1) for line in call.read_text().splitlines() if "=" in line)
+            self.assertEqual([], [name for name in theirs if got.get(name) != theirs[name]])
+
+    def test_a_name_the_script_uses_is_not_changed_for_the_app(self):
+        """환경에 있는 이름에 값을 넣으면 빌드와 앱이 그 값을 받는다. 말없이 바꾸지 않고 멈춘다."""
+        r = self.ios("open", str(self.project), "App", show_scheme="mine")
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("바꿀 줄 모른다", r.stderr)
-        self.assertNotIn("simctl launch", self.log())
+        self.assertIn("환경 변수 show_scheme", r.stderr)
+        self.assertFalse((self.home / "builds").exists())
+
+    def test_the_folder_given_is_the_one_opened(self):
+        """CDPATH 가 있으면 cd 는 다른 자리의 같은 이름으로 가고, 간 자리를 출력한다."""
+        (self.home / "다른 자리/내 앱").mkdir(parents=True)
+        env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}", "CDPATH": str(self.home / "다른 자리")}
+        r = subprocess.run(["sh", str(SCRIPT), "open", self.project.name, "App"], cwd=self.home, env=env, capture_output=True, text=True)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(r.stdout.startswith("기기 NEW\n"), r.stdout)
+
+    def test_nothing_is_left_when_the_build_fails(self):
+        """임시 폴더에는 앱의 실행 설정이 들어 있다."""
+        left = self.home / "tmp"
+        left.mkdir()
+        # macOS 의 mktemp 는 TMPDIR 을 따르지 않는다.
+        fake = self.home / "bin/mktemp"
+        fake.write_text(f'#!/bin/sh\nexec "{shutil.which("mktemp")}" "$@" "$FAKE/tmp/XXXXXX"\n')
+        fake.chmod(0o755)
+        r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
+        self.assertNotEqual(0, r.returncode)
+        self.assertEqual(1, len(list(left.iterdir())), "알려 준 빌드 기록만 남는다")
+        self.assertEqual([], [one for one in left.iterdir() if one.is_dir()])
 
     def test_the_app_gets_the_values_it_was_built_with(self):
         """스킴의 Pre-action 이 빌드하면서 서버를 바꾼다."""
@@ -791,6 +857,10 @@ class ShowIos(unittest.TestCase):
         self.assertIn("남긴 화면이 없다", r.stderr)
         self.assertEqual(0, self.ios("shots", "ui.xcresult", str(other), CASE="1").returncode)
         self.assertEqual(["0", "1"], sorted(p.read_text() for p in other.iterdir()))
+        for kind in ("jpg", "jpeg", "heic"):
+            self.assertEqual(0, self.ios("shots", "ui.xcresult", str(self.home / kind), KIND=kind).returncode, kind)
+            self.assertEqual({f"Home.{kind}", f"Home (2).{kind}"}, {p.name for p in (self.home / kind).iterdir()})
+            self.assertEqual(["0", "1"], sorted(p.read_text() for p in (self.home / kind).iterdir()))
 
 
 if __name__ == "__main__":
