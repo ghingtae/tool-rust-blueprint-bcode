@@ -62,9 +62,15 @@ pub(crate) fn guide(plan: &Plan) -> Result<Page, XlsxError> {
             ),
         ]);
     } else {
+        if plan.tasks().any(|task| task.finished.is_some()) {
+            meanings.push(line(
+                "실제 완료일",
+                "작업을 끝낸 날짜를 적고 상태를 완료로 바꾼다. 하나만 적으면 나머지 칸이 붉다",
+            ));
+        }
         meanings.push(line(
             "날짜",
-            "아직 정하지 않았다. 시작일이나 마감일이 정해지면 일정표와 진척 그래프를 함께 만든다",
+            "시작과 끝을 아직 정하지 않았다. 시작일이나 마감일이 정해지면 일정표와 진척 그래프를 함께 만든다",
         ));
     }
     let formats = [label(), boxed()];

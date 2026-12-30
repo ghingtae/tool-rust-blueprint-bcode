@@ -8,7 +8,7 @@
 #   ios.sh close <기기 id>                           open 이 만든 기기를 끄고 지운다
 #
 # 빌드 설정과 스킴의 $(이름) 은 부른 셸의 환경 변수를 읽는다. 환경에 있는 이름에 값을 넣으면 xcodebuild 에도 그 값이 가므로,
-# 여기서 쓰는 변수는 모두 show_ 로 시작하고 환경은 그대로 둔다. 부른 쪽도 그런 이름을 쓰면 시작하지 않는다.
+# 여기서 쓰는 변수는 모두 show_ 로 시작하고 환경은 그대로 둔다. 부른 쪽도 같은 이름을 쓰면 시작하지 않는다.
 set -eu
 
 # 기기의 이름은 "bcode show <프로세스>-<시각>" 이다. 사용자가 비슷하게 지은 이름과 겹치지 않게 끝까지 견준다.
@@ -255,7 +255,9 @@ def value_of(name, *changes):
             value = CHANGES[change](value)
         elif not spare or change.partition("=")[0] in NOT_KNOWN:
             # 기본값의 : 뒤는 변환이 아니라 값의 나머지(`default=http://b`)일 수 있다. Xcode 도 모르는 것은 넘긴다.
-            sys.exit("show: 스킴의 실행 설정에 있는 $(" + ":".join([name, *changes]) + ") 의 " + change + " 를 바꿀 줄 모른다")
+            # 기본값과 변환의 값에는 비밀이 있을 수 있어 이름만 말한다. 이름 안에 든 $(이름:default=값) 도 그렇다.
+            told = [re.split(r"[=$]", text)[0] + ("$(…)" if "$" in text else "") for text in (name, change)]
+            sys.exit("show: 스킴의 실행 설정에 있는 " + told[0] + " 의 " + told[1] + " 를 바꿀 줄 모른다")
     return value
 
 def filled(text):
@@ -520,7 +522,10 @@ close_device() {
   remove "$1"
 }
 
-show_theirs="$(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^show_/) { print name; exit } }')"
+# 여기서 쓰는 이름 가운데 부른 쪽의 환경에 있는 것.
+show_theirs="$(awk '
+  { while (match($0, /show_[a-z_]+/)) { used[substr($0, RSTART, RLENGTH)]; $0 = substr($0, RSTART + RLENGTH) } }
+  END { for (name in used) if (name in ENVIRON) { print name; exit } }' "$0")"
 show_action="${1:-}"
 [ $# -gt 0 ] && shift
 case "$show_action" in

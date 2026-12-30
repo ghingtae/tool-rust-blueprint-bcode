@@ -409,13 +409,46 @@ fn named(text: &str, known: &BTreeSet<String>) -> Vec<String> {
     if known.contains(text) {
         return vec![text.to_owned()];
     }
+    // '로그인,' 처럼 빈 조각이 있는 이름은 통째로 같을 때만 그 이름이다.
+    let splittable = known
+        .iter()
+        .filter(|name| name.split(',').all(|part| !part.trim().is_empty()))
+        .map(|name| (name, parts(name)));
+    let all = parts(text);
+    let mut left = all.as_slice();
     let mut found = Vec::new();
-    for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
-        if !known.contains(part) && part.split_whitespace().all(numbered) {
-            found.extend(part.split_whitespace().map(str::to_owned));
-        } else {
-            found.push(part.to_owned());
+    while let Some(((at, first), rest)) = left.split_first() {
+        // '로그인, 인증' 처럼 쉼표가 든 이름이면 그만큼이 하나다. 긴 것부터 견주고, 길이가 같으면 적은 그대로인 것이 먼저다.
+        let written = text.get(*at..).unwrap_or_default();
+        let whole = splittable.clone().filter(|(_, name)| {
+            let same = name.iter().zip(left).all(|((_, one), (_, other))| one == other);
+            name.len() <= left.len() && same
+        });
+        let best = whole.max_by_key(|(name, parts)| (parts.len(), written.starts_with(name.as_str())));
+        if let Some((name, parts)) = best {
+            found.push(name.clone());
+            left = left.get(parts.len()..).unwrap_or_default();
+            continue;
         }
+        if first.split_whitespace().all(numbered) {
+            found.extend(first.split_whitespace().map(str::to_owned));
+        } else {
+            found.push((*first).to_owned());
+        }
+        left = rest;
+    }
+    found
+}
+
+/// 쉼표로 나눈 조각과 그것이 시작하는 자리. 빈 것은 뺀다.
+fn parts(text: &str) -> Vec<(usize, &str)> {
+    let mut at = 0;
+    let mut found = Vec::new();
+    for part in text.split(',') {
+        if !part.trim().is_empty() {
+            found.push((at + part.len() - part.trim_start().len(), part.trim()));
+        }
+        at += part.len() + 1;
     }
     found
 }

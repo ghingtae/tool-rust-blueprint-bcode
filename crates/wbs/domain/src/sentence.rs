@@ -9,6 +9,9 @@ const UNTIL: &str = "끝:";
 /// 선행의 번호 사이에 올 수 있는 말. 긴 것부터 견준다.
 const JOINING: [&str; 5] = ["그리고", "작업", "및", "와", "과"];
 
+/// '선행 작업:' 처럼 기다리는 것을 적기 시작하는 말. '선행 연구:' 는 여느 말이다.
+const WAITS_FOR_WHAT: [&str; 8] = ["", "작업", "조건", "업무", "과제", "태스크", "항목", "할 일"];
+
 /// 작업의 번호. `T1` 은 할 일이고 `X1` 은 사람이나 밖을 기다리는 일이다.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id {
@@ -97,6 +100,31 @@ impl Words {
     /// 무엇을 기다린다고 적었는가. 번호로 읽을 수 없게 적은 것도 그렇다.
     pub fn tells_a_wait(&self) -> bool {
         starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
+    }
+
+    /// 선행이라고 적고, 무엇을 기다리는지를 비워 둔 곳이 있는가.
+    pub fn leaves_a_wait(&self) -> bool {
+        starts(&self.0, WAITS_FOR).any(|at| is_left_empty(&self.0, at))
+    }
+
+    /// '선행 작업' 만 따로 적은 글이면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다.
+    #[must_use]
+    pub fn introduced(&self) -> Self {
+        let mut words = self.clone();
+        words.push(":");
+        let alone = begins(trimmed(&self.0), WAITS_FOR);
+        if alone && words.leaves_a_wait() { words } else { self.clone() }
+    }
+
+    /// 맨 앞의 `<b>` 를 뺀 글. 코드로 적은 것은 태그가 아니라 글이다.
+    pub fn without_tags(&self) -> Self {
+        let mut left = trimmed(&self.0);
+        while begins(left, "<")
+            && let Some(end) = left.iter().position(|one| plain(one) == Some('>'))
+        {
+            left = trimmed(skip(left, end + 1));
+        }
+        Self(left.to_vec())
     }
 
     /// 맨 앞의 번호. 'T2' 만 있거나 'T2:개발', 'T2는 나중에' 처럼 붙여 적었어도 번호다.
@@ -218,6 +246,15 @@ fn is_a_wait(told: &[Letter]) -> bool {
     has_id(sentence(told)) || means_to_wait(told)
 }
 
+/// `at` 의 '선행:' 이나 '. 선행' 다음에 문장이 끝나는가. 뒤에 '끝: …' 이 이어져도 비어 있는 것이다.
+fn is_left_empty(letters: &[Letter], at: usize) -> bool {
+    let told = shown(sentence(skip(letters, at + WAITS_FOR.chars().count())));
+    let told = told.trim_end();
+    let new_sentence = take(letters, at).iter().rfind(|one| !is_space(one)).and_then(plain) == Some('.');
+    let name = told.strip_suffix(':').or(new_sentence.then_some(told));
+    name.is_some_and(|name| WAITS_FOR_WHAT.contains(&name.trim()))
+}
+
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
@@ -231,7 +268,7 @@ fn has_like_an_id(text: &str) -> bool {
         let (before, rest) = text.split_at(at);
         let number = rest
             .strip_prefix(['T', 't', 'X', 'x', 'Ｔ', 'ｔ', 'Ｘ', 'ｘ'])
-            .map(|rest| rest.trim_start_matches(|c: char| "-_#".contains(c) || c.is_whitespace()));
+            .map(|rest| rest.trim_start_matches(|c: char| "-_#‐‑‒–—−".contains(c) || c.is_whitespace()));
         !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && number.is_some_and(|rest| rest.starts_with(char::is_numeric))
     })
 }
@@ -289,6 +326,9 @@ impl Sentence {
             let next = starts(&rest, WAITS_FOR).find(|&at| at >= from);
             let Some(at) = next else { break };
             let told = skip(&rest, at + WAITS_FOR.chars().count());
+            if is_left_empty(&rest, at) {
+                return refuse!("{id} 에 적은 선행이 비어 있다. '선행 T1, X1' 처럼 번호를 그 자리에 적고, 기다리는 것이 없으면 뺀다");
+            }
             if !is_a_wait(told) {
                 from = at + 1;
                 continue;
@@ -464,6 +504,10 @@ mod tests {
             "선행 `주문` 과 T1",
             "선행: t1",
             "선행 T-1",
+            "선행 T‑1",
+            "선행 T–1",
+            "선행 X — 2",
+            "선행 T−1",
             "선행 작업 X-02",
             "선행 `x 2`",
             "선행: 결제 심사",
