@@ -254,6 +254,13 @@ class CoverageHook(unittest.TestCase):
         r = self.run_in("sh", ".githooks/run.sh", "pre-commit", PATH=f"{bin_dir}:{self.env['PATH']}")
         self.assertEqual(0, r.returncode, r.stderr)
 
+    def test_a_command_in_an_inner_folder_finds_the_report_folder(self):
+        """TMPDIR 가 상대 경로인 컴퓨터가 있다."""
+        self.install(test='cd src && test -d "$BCODE_COVERAGE"')
+        (self.repo / "temp").mkdir()
+        r = self.run_in("sh", ".githooks/run.sh", "pre-commit", TMPDIR="temp")
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+
     def test_the_report_folder_is_given_before_the_rule_is_on(self):
         self.write(self.PATHS["rule"], "x = 1\n")
         self.install(test='test -d "$BCODE_COVERAGE"')

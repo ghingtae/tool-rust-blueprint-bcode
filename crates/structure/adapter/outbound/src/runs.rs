@@ -190,6 +190,12 @@ fn bare(lang: Lang, text: &str) -> String {
             rest = after;
             continue;
         }
+        // `/foo(a|b)/` 의 괄호와 따옴표는 글자다.
+        if let Some(after) = (lang == Lang::TypeScript).then(|| after_pattern(&out, rest)).flatten() {
+            out.push_str("\"\"");
+            rest = after;
+            continue;
+        }
         // `r#"` 의 r 앞에 다른 글자가 있으면 이름의 끝이다. br, cr 는 문자열이다.
         let mut before = out.chars().rev().skip_while(|c| ['b', 'c'].contains(c));
         let is_raw = lang == Lang::Rust && !before.next().is_some_and(|c| c.is_alphanumeric() || c == '_');
@@ -211,6 +217,31 @@ fn bare(lang: Lang, text: &str) -> String {
         rest = rest.get(c.len_utf8()..).unwrap_or("");
     }
     out
+}
+
+/// TypeScript 의 정규식 뒤의 글. 앞에 값이 있으면 나누기이고, `</a>` 와 `<a />` 는 화면이다.
+fn after_pattern<'a>(before: &str, text: &'a str) -> Option<&'a str> {
+    let inside = text.strip_prefix('/')?;
+    let before = before.trim_end();
+    let starts_value = before.is_empty()
+        || before.ends_with(['(', '[', '{', '=', ',', ':', '?', '!', '&', '|', ';'])
+        || ["=>", "default", "return"].iter().any(|word| before.ends_with(word));
+    let (mut in_set, mut escaped) = (false, false);
+    for (at, c) in inside.char_indices().take_while(|(_, c)| starts_value && *c != '\n') {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => in_set = true,
+            ']' => in_set = false,
+            '/' if !in_set => {
+                return inside
+                    .get(at + 1..)
+                    .map(|after| after.trim_start_matches(|c: char| c.is_ascii_lowercase()));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Rust 의 `r#"..."#`. 속의 따옴표와 `\` 는 글자다.
@@ -663,6 +694,8 @@ mod tests {
             "export default window[\"location\"]\n",
             "export default (window as any).location\n",
             "export default (a as B) || load()\n",
+            "export default /a/.exec(b)\n",
+            "export default a / load() / 2\n",
             "export default a as B || load()\n",
             "export default { a: 1 as B.C, b: load() }\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
@@ -684,6 +717,8 @@ mod tests {
             "export default { a: [] as Models.Item[], b: null as (() => void) | null } as Models.State<string>\n",
             "export default { a: 1 } as const satisfies Models.State\n",
             "import x from './x'\nexport default x < 1\n",
+            "export default /^foo(bar|baz)$/i\n",
+            "export default { a: /[/(]a.b\\/c()/g, b: 4 / 2 }\n",
             "export class A extends React.Component {}\n",
             "import x from './x'\nexport default x\n",
             "export default function (a = 1) {}\n",

@@ -95,12 +95,19 @@ impl<'ast> Visit<'ast> for Finder {
             self.folders.pop();
         } else {
             let folder: String = self.folders.iter().map(|name| format!("{name}/")).collect();
-            let file = match told {
-                // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
-                Some(path) if folder.is_empty() => ModuleFile::At(path),
-                Some(path) => ModuleFile::Inside(format!("{folder}{path}")),
-                None => ModuleFile::Named(format!("{folder}{}", name())),
+            let at = |path: String| match folder.is_empty() {
+                true => ModuleFile::At(path),
+                false => ModuleFile::Inside(format!("{folder}{path}")),
             };
+            // `#[cfg_attr(test, path = "fake.rs")] mod store;` 는 테스트에서 fake.rs, 제품에서 store.rs 를 부른다.
+            for (path, only_test) in module.attrs.iter().filter_map(path_when) {
+                self.found.modules.push(Module {
+                    file: at(path),
+                    only_in_tests: self.in_test || only_test,
+                });
+            }
+            // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
+            let file = told.map_or_else(|| ModuleFile::Named(format!("{folder}{}", name())), at);
             self.found.modules.push(Module {
                 file,
                 only_in_tests: self.in_test,
@@ -120,7 +127,22 @@ fn outer(node: &impl ToTokens) -> Vec<Attribute> {
 }
 
 fn path(attribute: &Attribute) -> Option<String> {
-    match &attribute.meta {
+    path_in(&attribute.meta)
+}
+
+/// `cfg_attr(조건, path = "...")` 의 파일과, 그 조건이 테스트에서만 참인가.
+fn path_when(attribute: &Attribute) -> Option<(String, bool)> {
+    if !attribute.path().is_ident("cfg_attr") {
+        return None;
+    }
+    let parts = attribute.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
+    let mut parts = parts.iter();
+    let when = parts.next()?;
+    Some((parts.find_map(path_in)?, needs_test(when)))
+}
+
+fn path_in(meta: &Meta) -> Option<String> {
+    match meta {
         Meta::NameValue(told) if told.path.is_ident("path") => match &told.value {
             Expr::Lit(ExprLit { lit: Lit::Str(path), .. }) => Some(path.value()),
             _ => None,
@@ -227,6 +249,22 @@ mod tests {
         assert_eq!(vec![1..=4], lines(text));
         let text = "fn a() -> A {\n    #[cfg(test)]\n    let b = {\n        1\n    };\n    match b {\n        #[cfg(test)]\n        1 => {}\n        _ => {}\n    }\n    A {\n        #[cfg(test)]\n        c: 1,\n        d: 2,\n    }\n}\n";
         assert_eq!(vec![2..=5, 7..=8, 12..=13], lines(text));
+    }
+
+    #[test]
+    fn a_file_swapped_in_for_tests_is_not_the_product() {
+        let text = "#[cfg_attr(test, path = \"fake.rs\")]\npub mod store;\n";
+        let found = read(text, false).unwrap().modules;
+        let expected = [
+            (ModuleFile::At("fake.rs".to_owned()), true),
+            (ModuleFile::Named("store".to_owned()), false),
+        ];
+        assert_eq!(
+            Vec::from(expected),
+            found.into_iter().map(|m| (m.file, m.only_in_tests)).collect::<Vec<_>>()
+        );
+        assert!(modules("#[cfg_attr(unix, path = \"unix.rs\")]\npub mod store;\n").is_empty());
+        assert!(modules("#[cfg_attr(test, allow(dead_code))]\npub mod store;\n").is_empty());
     }
 
     #[test]

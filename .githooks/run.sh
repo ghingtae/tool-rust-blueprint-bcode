@@ -425,7 +425,8 @@ same_as_committed() {
 
 tests() {
   # 기준을 켜기 전에도 준다. 보고서를 만드는 명령부터 넣고 지금 비율을 재기 때문이다.
-  if BCODE_COVERAGE="$(mktemp -d)"; then
+  # TMPDIR 가 상대 경로여도 하위 프로젝트로 옮겨 간 명령이 같은 폴더를 찾게 한다.
+  if BCODE_COVERAGE="$(made="$(mktemp -d)" && cd "$made" && pwd)"; then
     export BCODE_COVERAGE
     trap 'rm -rf "$BCODE_COVERAGE"' EXIT
     trap 'exit 1' HUP INT TERM
