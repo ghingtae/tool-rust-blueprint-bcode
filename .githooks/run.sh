@@ -455,7 +455,8 @@ tests() {
   # 보고서 폴더를 스스로 비우는 도구(Vitest)가 있어 하위 폴더를 하나씩 줄 수 있다. 맞는 것이 없으면 무늬가 그대로 남는다.
   set --
   for report in "$BCODE_COVERAGE"/*.info "$BCODE_COVERAGE"/*.json "$BCODE_COVERAGE"/*.xml "$BCODE_COVERAGE"/*/*.info "$BCODE_COVERAGE"/*/*.json "$BCODE_COVERAGE"/*/*.xml; do
-    [ ! -f "$report" ] || set -- "$@" "$report"
+    # Vitest 는 잴 코드가 없는 프로젝트에 빈 파일을 만든다. 코드가 있는데 비었으면 보고서에 없는 파일로 드러난다.
+    [ ! -f "$report" ] || [ ! -s "$report" ] || set -- "$@" "$report"
   done
   "$plugin/bin/bcode" coverage check --config archcheck.toml "$@" </dev/null >&2
   code=$?

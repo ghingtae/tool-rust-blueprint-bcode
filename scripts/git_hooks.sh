@@ -36,6 +36,8 @@ runnable() {
 # .githooks/ 의 파일 $2 가 bcode 가 만들지 않은 것인가. 0.4.0 까지는 secret_names.txt 를 만들지 않았다.
 foreign() {
   [ -e "$1/.githooks/$2" ] || [ -L "$1/.githooks/$2" ] || return 1
+  # 커버리지의 기준은 훅이 아니라 사람이 정한 값이다. 훅보다 먼저 적어 두었어도 그대로 쓴다.
+  [ "$2" != coverage.toml ] || return 1
   ours "$1" || return 0
   [ "$2" = secret_names.txt ] || return 1
   # 링크에 쓰면 가리키는 파일이 바뀐다.

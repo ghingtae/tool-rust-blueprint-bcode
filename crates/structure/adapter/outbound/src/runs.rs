@@ -32,6 +32,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
 
 /// TypeScript 의 도구가 줄도 함수도 분기도 적지 않는데 모듈을 부를 때 실행되는 것. `export default load()` 와 `class A extends mixin() {}` 다.
 pub(crate) fn runs_unseen(text: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || "_$".contains(c);
     // `${...}` 의 속은 비워 두었으므로 부르는 것으로 본다.
     let calls = |text: &str| {
         let text = &without_type_arguments(text);
@@ -40,7 +41,6 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
             .match_indices('(')
             .any(|(at, _)| text.get(..at).is_some_and(|before| before.trim_end().ends_with(before_a_call)));
         // `{ new: "..." }` 와 `a.new` 는 이름이다.
-        let is_name = |c: char| c.is_alphanumeric() || "_$".contains(c);
         let operates = ["new", "await"].iter().any(|word| {
             text.match_indices(word).any(|(at, _)| {
                 let before = text.get(..at).unwrap_or("");
@@ -59,12 +59,26 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
         let statement = statement.split_whitespace().collect::<Vec<_>>().join(" ");
         let exported = statement.trim().strip_prefix("export default").map(str::trim_start);
         let declares = |what: &str| {
-            ["class ", "class{", "abstract ", "function", "async ", "interface "]
-                .iter()
-                .any(|word| what.starts_with(word))
+            // functions.one() 은 함수의 선언이 아니라 부르는 것이다.
+            let first = what.split(|c| !is_name(c)).next().unwrap_or("");
+            ["class", "abstract", "function", "async", "interface"].contains(&first) && !what.starts_with("async.")
+        };
+        // 다른 값에서 읽어 오는 것(`window.location.origin`). 뒤에 붙은 `as A.B` 는 타입이다.
+        let reads = |value: &str| {
+            let is_type = |tail: &str| ["as ", "satisfies "].iter().any(|word| tail.trim_start().starts_with(word));
+            let value = value
+                .rsplit_once('}')
+                .filter(|(_, tail)| is_type(tail))
+                .map_or(value, |(value, _)| value);
+            value.match_indices('.').any(|(at, _)| {
+                let before = value.get(..at).unwrap_or("").trim_end_matches('?');
+                let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
+                // `1.5` 와 `...a` 의 점은 읽는 것이 아니다.
+                before.ends_with([')', ']', '}']) || name.starts_with(|c: char| is_name(c) && !c.is_ascii_digit())
+            })
         };
         let extended = statement.split('{').next().and_then(|header| header.split_once(" extends "));
-        exported.is_some_and(|value| !declares(value) && calls(value))
+        exported.is_some_and(|value| !declares(value) && (calls(value) || reads(value)))
             || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
     })
 }
@@ -326,19 +340,24 @@ fn has_late_operand(code: &str) -> bool {
 
 /// Swift 의 `var a = true`. 인스턴스를 만들 때 넣는 값이라 줄로 세어진다. static 과 바깥의 것, 매크로가 대신 쓰는 것은 세어지지 않는다.
 fn has_set_property(code: &str) -> bool {
+    // 다음 줄로 이어지는 선언을 한 줄로 본다.
+    let mut joined = String::new();
+    for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let goes_on = joined.ends_with(['=', ':', ',']) || joined.ends_with("@Entry") || line.starts_with(['=', ':']);
+        joined.push(if goes_on || joined.is_empty() { ' ' } else { '\n' });
+        joined.push_str(line);
+    }
+    // `#if` 안의 것은 들여 써도 바깥의 값이다. 들여쓰기가 아니라 중괄호로 본다.
     let mut depth = 0_i32;
-    code.lines().any(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        // `#if` 안의 것은 들여 써도 바깥의 값이다. 들여쓰기가 아니라 중괄호로 본다.
-        let in_a_type = depth > 0 || line.contains('{');
-        for c in line.chars() {
-            depth += i32::from(c == '{') - i32::from(c == '}');
-        }
+    joined.split_inclusive(['\n', ';', '{', '}']).any(|part| {
+        let in_a_type = depth > 0;
+        depth += i32::from(part.ends_with('{')) - i32::from(part.ends_with('}'));
+        let words: Vec<&str> = part.split_whitespace().collect();
         in_a_type
-            && !line.contains("@Entry")
+            && !part.contains("@Entry")
             && !words.contains(&"static")
             && (words.contains(&"let") || words.contains(&"var"))
-            && line.contains('=')
+            && part.contains('=')
     })
 }
 
@@ -441,6 +460,7 @@ mod tests {
                 "public protocol P {\n  var x: Int { get }\n  var y: Int { get async throws }\n  func f(_ a: Int) -> Int\n}\nstruct S { let a: Int }\nextension S: P where A: B {}\nenum E { case a(b: Int) }\n",
             ),
             (Lang::Swift, "extension EnvironmentValues {\n  @Entry var a = Theme()\n}\n"),
+            (Lang::Swift, "extension EnvironmentValues {\n  @Entry\n  var a = Theme()\n}\n"),
             (
                 Lang::Rust,
                 "/// fn x() { }\npub trait P {\n    fn f(\n        &self,\n    ) -> Result<(), E>;\n}\n#[error(\"fn {0} {\")]\npub struct S(fn(u8) -> u8);\n",
@@ -502,6 +522,8 @@ mod tests {
             (Lang::Java, "public interface A {\n  @Deprecated long T =\n      now();\n}\n"),
             (Lang::Java, "public record C(int a) {}\n"),
             (Lang::Swift, "struct Flag {\n  var enabled = true\n}\n"),
+            (Lang::Swift, "struct Flag {\n  var enabled\n    = true\n}\n"),
+            (Lang::Swift, "struct Flag { static let a = 1; var b = 2 }\n"),
             (Lang::Swift, "enum T {\n  static let a =\n    b ?? 1\n}\n"),
             (Lang::Swift, "let a = b || c\n"),
             (Lang::Swift, "struct Recorder {\n  func record(_ event: String) {\n  }\n}\n"),
@@ -573,6 +595,9 @@ mod tests {
             "import x from './x'\nexport default x < 1 ? 1 : load()\n",
             "export default x\n  .load()\n",
             "export default css`padding: 12px;`\n",
+            "export default { url: window.location.origin + '/api' }\n",
+            "export default process?.env\n",
+            "export default functions.one()\n",
             "export default { a: new Map }\n",
             "const a = { b: 1 }\nexport class A extends mix() {}\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
@@ -587,7 +612,9 @@ mod tests {
             "export class A\n  extends B<C<new () => D>, E>\n{}\n",
             "export { default } from './a'\n",
             "export default `a()`\n",
-            "export default { new: 'a', await: 'b', renew: a.new } as const\n",
+            "export default { new: 'a', await: 'b', rate: 1.5, ...rest } as const\n",
+            "export default { a: 1 } satisfies Config.Options\n",
+            "export class A extends React.Component {}\n",
             "import x from './x'\nexport default x\n",
             "export default function (a = 1) {}\n",
             "export default interface A { f(): void }\n",

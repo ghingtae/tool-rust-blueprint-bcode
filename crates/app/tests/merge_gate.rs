@@ -192,7 +192,7 @@ fn long_commands_are_judged_within_a_second() -> Check {
                 std::thread::sleep(Duration::from_millis(300));
             }
             let started = Instant::now();
-            asked(&command, &folders.used)?;
+            assert!(asked(&command, &folders.used)?, "빨리 끝내려고 판정을 건너뛰지 않는다");
             took = took.min(started.elapsed());
             if took < Duration::from_secs(1) {
                 break;

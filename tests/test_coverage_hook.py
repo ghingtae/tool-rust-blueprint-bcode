@@ -308,6 +308,23 @@ class CoverageHook(unittest.TestCase):
         self.assertNotEqual(0, r.returncode, "git 이 부른 푸시도 멈춘다")
         self.assertIn("'커버리지' 에서 멈췄다", r.stderr)
 
+    def test_a_minimum_written_before_the_hooks_is_kept(self):
+        self.write(".githooks/coverage.toml", "minimum = 35\n")
+        self.git("add", "-A")
+        self.install()
+        self.assertEqual("minimum = 35\n", self.rule.read_text())
+        self.assertEqual(0, self.commit().returncode)
+
+    def test_a_project_without_code_does_not_stop_the_others(self):
+        """Vitest 는 잴 코드가 없으면 빈 파일을 만든다."""
+        self.install(test='cp report.info "$BCODE_COVERAGE/"; mkdir "$BCODE_COVERAGE/web"; : > "$BCODE_COVERAGE/web/lcov.info"')
+        self.measured(rule=(10, 10))
+        r = self.commit()
+        self.assertEqual(0, r.returncode, r.stderr)
+        # 빈 보고서뿐이면 잰 것이 아니다.
+        self.write("report.info", "")
+        self.assertNotEqual(0, self.commit().returncode)
+
     def test_a_low_share_is_not_pushed(self):
         """커밋 전 검사를 거치지 않은 커밋도 올리기 전에 막는다."""
         self.install()
