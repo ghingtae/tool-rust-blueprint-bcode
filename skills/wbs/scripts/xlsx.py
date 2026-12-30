@@ -133,7 +133,18 @@ def read_tasks(path):
 
 
 def plain(text):
-    return re.sub(r"\*\*|`", "", text).strip()
+    """꾸미는 표시를 뺀 글. `src/**/*.py` 처럼 코드로 적은 글 안의 것은 꾸밈이 아니다."""
+    codes = []
+
+    def keep(found):
+        codes.append(found[2].strip())
+        return f"\0{len(codes) - 1}\0"
+
+    text = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", keep, text)
+    text = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"\1", text)
+    # `**T1 쿠폰** 계산` 은 번호를 떼면 닫는 표시만 남는다.
+    text = re.sub(r"(?<=[\w)\0])\*\*(?=[\s.,:]|$)", "", text)
+    return re.sub(r"\0([0-9]+)\0", lambda found: codes[int(found[1])], text).strip()
 
 
 def split_task(task):
@@ -151,8 +162,8 @@ def split_task(task):
     if missed:
         stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: {missed[0]}")
     name, _, until = text.partition("끝: ")
-    task["name"] = plain(name).rstrip(" .(") or stop(f"{task['id']} 의 이름이 없다")
-    task["until"], task["after"] = plain(until).rstrip(" ."), list(dict.fromkeys(found))
+    task["name"] = name.strip().rstrip(" .(") or stop(f"{task['id']} 의 이름이 없다")
+    task["until"], task["after"] = until.strip().rstrip(" ."), list(dict.fromkeys(found))
 
 
 def no_circle(after):
@@ -269,27 +280,33 @@ def read_schedule(path, plan):
             if before and task["start"] and task["start"] < before:
                 stop(f"{task['id']} 가 선행 {name} 이 끝나기 전({before})에 시작한다")
     # 정하지 않은 공수를 1일로 보이지 않는다.
-    plan["effort"] = plan["dated"] or any(task["effort"] for task in tasks.values())
-    whole = sum(task["days"] for task in tasks.values() if not task["waits"])
+    plan["effort"] = plan["dated"] or any(task["effort"] for task in tasks.values() if not task["waits"])
+    if plan["effort"] and not plan["dated"]:
+        for task in tasks.values():
+            task["days"] = task["days"] if task["effort"] else None
+    whole = sum(task["days"] or 0 for task in tasks.values() if not task["waits"])
     for task in tasks.values():
-        task["share"] = None if task["waits"] else task["days"] * 100 / whole
+        task["share"] = None if task["waits"] else (task["days"] or 0) * 100 / whole
     plan["info"] = [(str(name), str(text)) for name, text in shaped(given, "info", dict).items()]
     plan["requirements"] = shaped(given, "requirements", list)
     plan["risks"] = shaped(given, "risks", list)
-    named = {str(one.get("item", "")) for one in plan["requirements"]}
+    for one in plan["requirements"]:
+        if not str(one.get("item", "")).strip():
+            stop(f"요구사항에 이름(item)이 없다. 작업과 이을 수 있게 PAY-01 처럼 적는다: {one.get('text', '')}")
+    named = {str(one["item"]) for one in plan["requirements"]}
     wanted = {name: requirements(task["requirement"], named) for name, task in tasks.items()}
     # 작업에만 적은 요구사항도 표에서 빠지지 않는다.
     plan["requirements"] += [{"item": item} for item in dict.fromkeys(one for some in wanted.values() for one in some) if item not in named]
     for one in plan["requirements"]:
         only(one, ["source", "item", "text", "tasks", "note"], "requirements")
-        item = str(one.get("item", ""))
+        item = str(one["item"])
         for name in shaped(one, "tasks", list):
             if not isinstance(name, str) or name not in tasks:
                 stop(f"요구사항 '{item}' 에 대응하는 {name} 가 할 일 목록에 없다")
         # 작업과 요구사항 어느 쪽에 적었든 두 시트가 같게 보인다.
         for name, task in tasks.items():
             known = item in wanted[name]
-            if item and name in one.get("tasks", []) and not known:
+            if name in one.get("tasks", []) and not known:
                 task["requirement"] = ", ".join(filter(None, (task["requirement"], item)))
             elif known and name not in one.get("tasks", []):
                 one["tasks"] = one.get("tasks", []) + [name]

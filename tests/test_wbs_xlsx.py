@@ -78,6 +78,11 @@ class Book:
                 # xl/_rels/workbook.xml.rels 에 적은 자리는 xl/ 에서 센다. 없는 파일을 가리키면 엑셀이 복구하자고 한다.
                 there = posixpath.normpath(posixpath.join(posixpath.dirname(posixpath.dirname(name)), one.get("Target")))
                 assert there.lstrip("/") in self.parts, f"{name} 가 없는 {there} 를 가리킨다"
+        # 형식을 잘못 적은 부분은 엑셀이 버리거나 복구하자고 한다.
+        told = {one.get("PartName"): one.get("ContentType") for one in ElementTree.fromstring(self.parts["[Content_Types].xml"]) if one.get("PartName")}
+        kinds = {"worksheets": ".worksheet+xml", "drawings": ".drawing+xml", "charts": ".chart+xml", "workbook.xml": ".main+xml", "styles.xml": ".styles+xml"}
+        wanted = {"/" + name: kinds[name.split("/")[1]] for name in self.parts if name.startswith("xl/") and not name.endswith(".rels")}
+        assert set(told) == set(wanted) and all(told[name].endswith(kind) for name, kind in wanted.items()), told
         for name, text in self.parts.items():
             # 시트에서 그림, 그림에서 그래프로 가는 번호가 그 파일의 연결에 있어야 한다.
             links = self.parts.get(posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels"), "<none/>")
@@ -349,6 +354,9 @@ class WbsXlsx(unittest.TestCase):
             self.assertEqual(state(f"$A{row}"), times[f"C{row}"])
             for col, name in zip("BDEFG", ("작업 패키지", "지연(일)", "시작", "완료 예정일", "실제 완료일")):
                 self.assertEqual(shows(name, f"$A{row}"), times[f"{col}{row}"])
+            # 다시 계산하지 않는 미리보기에서도 WBS 시트와 같은 값이 보인다.
+            for col, name in zip("BCDEFG", ("작업 패키지", "상태", "지연(일)", "시작", "완료 예정일", "실제 완료일")):
+                self.assertEqual(book.rows("WBS")[task].get(name) or None, book.sheets["일정표"].get(f"{col}{row}") or None, (task, name))
         effort = at["공수(일)"]
         self.assertEqual(f'IF(SUMIF(A$2:A$6,"T*",{effort}$2:{effort}$6)=0,0,{effort}3*100/SUMIF(A$2:A$6,"T*",{effort}$2:{effort}$6))', book.formulas["WBS"][f"{at['비중(%)']}3"])
         end, done = f"{at['완료 예정일']}3", f"{at['실제 완료일']}3"
@@ -398,8 +406,6 @@ class WbsXlsx(unittest.TestCase):
         self.assertNotIn("공수(일)", rows["X1"])
         self.out.unlink()
         self.assertNotIn("공수(일)", self.make().sheets["WBS"].values())
-        self.out.unlink()
-        self.assertEqual("80.0", self.make(plan={"tasks": {"T1": {"days": 4}}}).rows("WBS")["T1"]["비중(%)"])
 
     def test_code_and_headings_are_read_as_markdown_reads_them(self):
         code = "```\n- [ ] 이것은 예제다\n```"
@@ -438,6 +444,26 @@ class WbsXlsx(unittest.TestCase):
                 book = self.make(plan={"tasks": {"T1": task}, "requirements": [{"item": "PAY-01", **tasks}]})
                 self.assertEqual("T1", book.sheets["요구사항_대응"]["D2"])
                 self.assertIn("PAY-01", book.rows("WBS")["T1"]["관련 요구사항"])
+
+    def test_a_requirement_without_a_name_is_refused(self):
+        self.refused("요구사항에 이름(item)이 없다", plan={"requirements": [{"text": "회원 로그인", "tasks": ["T1"]}]})
+
+    def test_an_effort_that_nobody_gave_is_left_empty(self):
+        rows = self.make(plan={"tasks": {"T1": {"days": 4}}}).rows("WBS")
+        self.assertEqual(("4", None, "100.0"), (rows["T1"]["공수(일)"], rows["T2"].get("공수(일)"), rows["T1"]["비중(%)"]))
+        self.assertEqual(0, float(rows["T2"]["비중(%)"]))
+
+    def test_marks_are_dropped_but_code_is_kept(self):
+        for written, shown in {
+            "`src/**/*.py` 만 본다": "src/**/*.py 만 본다",
+            "`2 ** 3 == 8` 이다": "2 ** 3 == 8 이다",
+            "**정액** 과 **`a**b`** 를 본다": "정액 과 a**b 를 본다",
+        }.items():
+            with self.subTest(written):
+                self.out.unlink(missing_ok=True)
+                self.assertEqual(shown, self.make(TASKS.replace("정액, 정률의 테스트가 통과한다", written)).rows("WBS")["T1"]["끝났다고 볼 조건"])
+        self.out.unlink()
+        self.assertEqual("쿠폰 할인 계산", self.make(TASKS.replace("T1 쿠폰 할인 계산.", "**T1 쿠폰 할인** 계산.")).rows("WBS")["T1"]["작업 패키지"])
 
     def test_a_requirement_that_only_a_task_has_is_listed(self):
         for named, given, shown in (
