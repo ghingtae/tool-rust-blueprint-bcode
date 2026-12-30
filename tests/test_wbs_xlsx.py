@@ -470,7 +470,8 @@ class WbsXlsx(unittest.TestCase):
                 self.out.unlink(missing_ok=True)
                 self.assertIn("T2", self.make(TASKS.replace("- [ ] T2", written)).rows("WBS"))
         self.out.unlink()
-        self.make(TASKS.replace("- 새 문구는", "- [문구](a.md) 새 문구는"))
+        guide = self.make(TASKS.replace("- 새 문구는", "- [문구](a.md) 새 문구는")).sheets["안내"].values()
+        self.assertTrue(any("문구(a.md) 새 문구는" in text for text in guide), guide)
         self.out.unlink()
         self.assertEqual("T1, X1", self.make(TASKS.replace("선행 T1, X1", "선행 `T1`, `X1`")).rows("WBS")["T2"]["선행 작업"])
 
@@ -740,10 +741,22 @@ class WbsXlsx(unittest.TestCase):
 
     def test_a_clock_that_failed_is_not_believed(self):
         fake = self.home / "date"
-        fake.write_text("#!/bin/sh\necho 2027-01-01\nexit 1\n", encoding="utf-8")
-        fake.chmod(0o755)
-        with mock.patch.dict(os.environ, PATH=f"{self.home}:{os.environ['PATH']}"):
-            self.refused("오늘 날짜를 알지 못했다", plan=schedule())
+        for does in ("echo 2027-01-01; exit 1", "true", "echo 내일", "echo 2026-02-31"):
+            fake.write_text(f"#!/bin/sh\n{does}\n", encoding="utf-8")
+            fake.chmod(0o755)
+            with self.subTest(does), mock.patch.dict(os.environ, PATH=f"{self.home}:{os.environ['PATH']}"):
+                self.refused("오늘 날짜를 알지 못했다", plan=schedule())
+
+    def test_a_wait_that_ended_is_told_with_its_day(self):
+        plan = schedule()
+        plan["tasks"]["X1"]["done"] = on(-2)
+        waits = self.make(TASKS.replace("[ ] X1", "[x] X1"), plan).rows("외부대기_위험")["X1"]
+        self.assertEqual(("안내 문구(기획)", str(serial(-2)), "완료"), (waits["내용"], waits["확인일"], waits["상태"]))
+
+    def test_a_list_of_only_waits_may_say_when_they_ended(self):
+        book = self.make("## 기다리는 것\n\n- [x] X1 승인\n- [ ] X2 심사\n", {"tasks": {"X1": {"done": on(-1)}}})
+        self.assertEqual(str(serial(-1)), book.rows("WBS")["X1"]["실제 완료일"])
+        self.assertEqual(str(serial(-1)), book.rows("외부대기_위험")["X1"]["확인일"])
 
     def test_a_book_that_exists_is_kept(self):
         self.out.write_text("사람이 적은 것", encoding="utf-8")
@@ -795,7 +808,7 @@ class WbsXlsx(unittest.TestCase):
             "끝나지 않았다": changed("T2", done=on(-1)),
             "오늘보다 뒤": changed("T1", done=on(1)),
             "선행 T1 이 끝나기 전": changed("T2", start=on(-6)),
-            "0보다 큰 수": changed("T2", days=0),
+            "0보다 크고 10,000보다 작은 수": changed("T2", days=0),
             "대응하는 T9": schedule(requirements=[{"item": "A", "tasks": ["T9"]}]),
             "milestones 를 적으려면": {"milestones": {on(1): "출시"}},
             "완료일(done)이나": {"tasks": {"T1": {"done": on(-1)}}},

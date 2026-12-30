@@ -18,7 +18,7 @@ impl TaskListPort for MarkdownList {
     }
 }
 
-const SHAPE: &str = "'- [ ] T1 이름. 끝: 조건. 선행 T2' 처럼 적는다";
+const SHAPE: &str = "'- [ ] T1 이름. 끝: 조건. 선행 T2' 처럼 적는다. 할 일이 아니면 체크박스를 `[ ]` 처럼 코드로 적는다";
 
 /// 목록의 한 항목.
 #[derive(Default)]
@@ -43,15 +43,18 @@ struct Reader<'t> {
     /// '범위 밖'이라는 작은 제목 아래면 그 제목의 단계. 체크박스가 할 일인지 알 수 없다.
     unsure: Option<HeadingLevel>,
     entries: Vec<Entry>,
-    quotes: usize,
+    /// 열린 인용마다, 시작할 때의 `unsure`. 인용 안의 제목은 그 인용까지다.
+    quotes: Vec<Option<HeadingLevel>>,
     /// 제목을 읽는 중인가.
     titling: bool,
     /// 지금 모으고 있는 한 덩이의 글.
     words: Words,
     /// 열린 링크의 주소. 글에 이미 보이는 주소면 없다.
     links: Vec<Option<String>>,
-    /// 체크박스를 찾지 않을 줄. 읽은 작업과, 코드와 주석과 범위 밖이다.
+    /// 체크박스를 찾지 않을 줄. 읽은 작업과 범위 밖이다.
     seen: BTreeSet<usize>,
+    /// 체크박스를 찾지 않을 글. 코드와 주석이다.
+    hidden: Vec<Range<usize>>,
     /// 체크박스 없이 번호로 시작한 항목.
     bare: Vec<(Id, usize)>,
     /// '범위 밖'이 시작한 줄.
@@ -65,11 +68,12 @@ fn read(text: &str) -> Result<TaskList, String> {
         outside: false,
         unsure: None,
         entries: Vec::new(),
-        quotes: 0,
+        quotes: Vec::new(),
         titling: false,
         words: Words::default(),
         links: Vec::new(),
         seen: BTreeSet::new(),
+        hidden: Vec::new(),
         bare: Vec::new(),
         outside_from: None,
     };
@@ -101,10 +105,6 @@ fn read(text: &str) -> Result<TaskList, String> {
 impl Reader<'_> {
     fn line_of(&self, at: usize) -> usize {
         1 + self.text.bytes().take(at).filter(|byte| *byte == b'\n').count()
-    }
-
-    fn lines_of(&self, range: Range<usize>) -> impl Iterator<Item = usize> + use<> {
-        self.line_of(range.start)..=self.line_of(range.end.max(range.start + 1) - 1)
     }
 
     fn event(&mut self, event: Event<'_>, range: Range<usize>) -> Result<(), String> {
@@ -144,24 +144,16 @@ impl Reader<'_> {
             Event::End(TagEnd::Heading(level)) => self.heading(level, range)?,
             Event::Start(Tag::BlockQuote(_)) => {
                 self.flush()?;
-                self.quotes += 1;
+                self.quotes.push(self.unsure);
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 self.flush()?;
-                self.quotes -= 1;
+                self.unsure = self.quotes.pop().unwrap_or_default();
             }
             Event::Start(Tag::Paragraph | Tag::List(_) | Tag::Table(_))
             | Event::End(TagEnd::Paragraph | TagEnd::List(_) | TagEnd::TableHead | TagEnd::TableRow)
             | Event::Rule => self.flush()?,
-            Event::Start(Tag::TableCell) => {
-                let written = self.text.get(range.clone()).unwrap_or_default();
-                if looks_like_a_box(written) && !self.outside {
-                    return Err(self.unread(self.line_of(range.start)));
-                }
-                if !self.words.is_blank() {
-                    self.words.push(" | ");
-                }
-            }
+            Event::Start(Tag::TableCell) if !self.words.is_blank() => self.words.push(" | "),
             Event::Start(Tag::Link { link_type, dest_url, .. } | Tag::Image { link_type, dest_url, .. }) => {
                 let shown = !matches!(link_type, LinkType::Autolink | LinkType::Email);
                 self.links.push(shown.then(|| dest_url.to_string()));
@@ -172,9 +164,12 @@ impl Reader<'_> {
                     self.words.push_code(&format!("({url})"));
                 }
             }
-            Event::Code(code) => self.words.push_code(&code),
+            Event::Code(code) => {
+                self.hidden.push(range);
+                self.words.push_code(&code);
+            }
             Event::Text(text) => self.words.push(&text),
-            Event::InlineHtml(html) if html.starts_with("<!--") => {}
+            Event::InlineHtml(html) if html.starts_with("<!--") => self.hidden.push(range),
             Event::InlineHtml(html) => self.words.push(&html),
             // 작업과 제목의 글은 이어 읽고, 그 밖의 글은 '조건: …', '기간: …' 처럼 줄마다 다른 것일 수 있어 줄대로 둔다.
             Event::SoftBreak | Event::HardBreak if self.titling || self.entries.iter().any(|entry| entry.ticked.is_some()) => {
@@ -267,7 +262,7 @@ impl Reader<'_> {
         if let Some(entry) = self.entries.last_mut() {
             self.unsure = unsure_under(self.unsure, level, &name);
             entry.heading = Some(name);
-        } else if self.quotes > 0 || !top {
+        } else if !self.quotes.is_empty() || !top {
             self.unsure = unsure_under(self.unsure, level, &name);
             if self.outside {
                 self.list.out.push(name)
@@ -292,36 +287,36 @@ impl Reader<'_> {
 
     fn code(&mut self, kind: &CodeBlockKind<'_>, range: Range<usize>) -> Result<(), String> {
         let written = self.text.get(range.clone()).unwrap_or_default();
-        self.seen.extend(self.lines_of(range));
-        let nested = !self.entries.is_empty() || self.quotes > 0;
-        if nested || *kind == CodeBlockKind::Indented {
-            // 목록 안에서 연 코드는 목록과 함께 끝난다.
+        let line = self.line_of(range.start);
+        self.hidden.push(range);
+        if *kind == CodeBlockKind::Indented {
             return Ok(());
         }
+        let nested = !self.entries.is_empty() || !self.quotes.is_empty();
         let mark = written.trim_start().chars().next().unwrap_or('`');
         let fence: String = written.trim_start().chars().take_while(|c| *c == mark).collect();
         let last = written.trim_end().lines().skip(1).last().unwrap_or_default();
-        let closing = last.trim_start_matches(' ');
-        // 네 칸을 들여 쓴 것은 닫는 표시가 아니라 코드다.
-        if last.len() - closing.len() < 4 && closing.starts_with(&fence) && closing.chars().all(|c| c == mark) {
+        let closing = last.trim_start_matches(|c: char| c == ' ' || (nested && (c == '>' || c == '\t')));
+        // 네 칸을 들여 쓴 것은 닫는 표시가 아니라 코드다. 목록 안의 것은 목록이 들여 쓴 만큼 더 들어가 있다.
+        let within = nested || last.len() - closing.len() < 4;
+        let closed = within && closing.starts_with(&fence) && closing.chars().all(|c| c == mark);
+        // 목록 안에서 연 코드는 목록과 함께 끝나므로, 닫지 않았어도 그 안에 작업이 없으면 잃는 것이 없다.
+        if closed || (nested && (self.outside || !written.lines().any(has_a_box))) {
             return Ok(());
         }
-        Err(format!("에 닫지 않은 {fence} 가 있다. 그 뒤의 작업을 읽지 못한다"))
+        Err(format!("의 {line}번째 줄에 닫지 않은 {fence} 가 있다. 그 뒤의 작업을 읽지 못한다"))
     }
 
     fn html(&mut self, range: Range<usize>) -> Result<(), String> {
-        let written = self.text.get(range.clone()).unwrap_or_default();
-        if written.trim_start().starts_with("<!--") {
-            if !written.contains("-->") {
-                return Err("에 닫지 않은 <!-- 가 있다. 그 뒤의 작업을 읽지 못한다".to_owned());
-            }
-            self.seen.extend(self.lines_of(range));
-        } else if !self.outside {
-            for (line, written) in (self.line_of(range.start)..).zip(written.lines()) {
-                if written.split('>').any(looks_like_a_box) || written.contains("\"checkbox\"") {
-                    return Err(self.unread(line));
-                }
-            }
+        let mut at = range.start;
+        while let Some(found) = self.text.get(at..range.end).and_then(|rest| rest.find("<!--")) {
+            let from = at + found;
+            let Some(length) = self.text.get(from..range.end).and_then(|rest| rest.find("-->")) else {
+                let line = self.line_of(from);
+                return Err(format!("의 {line}번째 줄에 닫지 않은 <!-- 가 있다. 그 뒤의 작업을 읽지 못한다"));
+            };
+            at = from + length + "-->".len();
+            self.hidden.push(from..at);
         }
         Ok(())
     }
@@ -332,11 +327,23 @@ impl Reader<'_> {
         }
     }
 
+    /// 코드와 주석을 빈칸으로 바꾼 원본. 줄의 수는 그대로다.
+    fn without_hidden(&self) -> String {
+        let mut hidden = self.hidden.iter().peekable();
+        let mut left = String::with_capacity(self.text.len());
+        for (at, c) in self.text.char_indices() {
+            while hidden.next_if(|range| range.end <= at).is_some() {}
+            let shown = c == '\n' || hidden.peek().is_none_or(|range| at < range.start);
+            left.push(if shown { c } else { ' ' });
+        }
+        left
+    }
+
     fn finish(mut self) -> Result<TaskList, String> {
         self.flush()?;
         self.end_outside(self.text.lines().count() + 1);
-        for (line, written) in (1..).zip(self.text.lines()) {
-            if looks_like_a_box(written) && !self.seen.contains(&line) {
+        for (line, written) in (1..).zip(self.without_hidden().lines()) {
+            if has_a_box(written) && !self.seen.contains(&line) {
                 return Err(self.unread(line));
             }
         }
@@ -365,9 +372,27 @@ fn unsure_under(before: Option<HeadingLevel>, level: HeadingLevel, name: &str) -
         .or_else(|| is_out_of_scope(name).then_some(level))
 }
 
-/// `- [ ]`, `- []`, `* [ x ]`, `| [ ] |`, `<b>[ ]` 처럼 할 일로 보이는 줄. 링크 `[x](주소)` 와 `[x]: 주소` 는 아니다.
-fn looks_like_a_box(line: &str) -> bool {
-    let mut rest = line.trim_start_matches(|c: char| c.is_whitespace() || ">|".contains(c));
+/// 할 일로 보이는 것이 있는 줄. 표의 칸과 HTML 의 태그 다음은 줄의 처음과 같게 본다.
+fn has_a_box(line: &str) -> bool {
+    let html: String = line.chars().filter(|c| !"\"' ".contains(*c)).collect();
+    let within = ["[ ]", "[x]", "[X]"].iter().any(|mark| {
+        line.match_indices(mark).any(|(at, _)| {
+            let (before, after) = (line.get(..at).unwrap_or_default(), line.get(at + mark.len()..).unwrap_or_default());
+            // `a[x]` 는 할 일이 아니다.
+            !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ']') && !goes_on_as_a_link(after)
+        })
+    });
+    within || line.split(['|', '>']).any(starts_with_a_box) || html.to_lowercase().contains("type=checkbox")
+}
+
+/// `[x](주소)`, `[x]: 주소`, `[x][이름]`.
+fn goes_on_as_a_link(after: &str) -> bool {
+    after.starts_with(['(', ':', '['])
+}
+
+/// `- [ ]`, `- []`, `* [ x ]`, `1. [v]` 처럼 할 일로 보이는 글.
+fn starts_with_a_box(text: &str) -> bool {
+    let mut rest = text.trim_start();
     loop {
         let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
         let numbered = if number.len() < rest.len() {
@@ -375,8 +400,7 @@ fn looks_like_a_box(line: &str) -> bool {
         } else {
             None
         };
-        let tag = rest.strip_prefix('<').and_then(|rest| rest.split_once('>')).map(|(_, after)| after);
-        match rest.strip_prefix(['-', '*', '+', '•']).or(numbered).or(tag) {
+        match rest.strip_prefix(['-', '*', '+', '•']).or(numbered) {
             Some(after) => rest = after.trim_start(),
             None => break,
         }
@@ -386,7 +410,7 @@ fn looks_like_a_box(line: &str) -> bool {
     };
     let mut marks = mark.trim().chars();
     let ticked = marks.next().is_none_or(|c| "xXvVoO".contains(c) || !c.is_alphanumeric()) && marks.next().is_none();
-    ticked && !after.starts_with(['(', ':', '['])
+    ticked && !goes_on_as_a_link(after)
 }
 
 #[cfg(test)]
@@ -445,6 +469,15 @@ mod tests {
             ("## 가\n- ```\n  - [ ] T9 예\n  ```\n- [ ] T1 나", "가: T1 나"),
             ("## 가\n<!--\n## 범위 밖\n- [ ] T9 예\n-->\n- [ ] T1 나", "가: T1 나"),
             ("## 가\n- [ ] T1 나 `<!--` 를 지운다", "가: T1 나 <!-- 를 지운다"),
+            ("## 가\n- [ ] T1 나\n- `[ ]` 는 [x](a.md) 와 [ ][b] 다\n\n[b]: b.md", "가: T1 나"),
+            ("## 가\n- [ ] T1 나\n\n<!-- 가\n- [ ] T9 예 --> 나", "가: T1 나"),
+            ("## 가\n> ### 범위 밖\n> 예\n\n- [ ] T1 나", "가: T1 나"),
+            ("## 가\n- [ ] T1 나\n- 배열 a[x] 를 <!-- [ ] 예 --> 쓴다", "가: T1 나"),
+            (
+                "## 가\n- [ ] T1 나\n  - 설명\n\n    ```\n    - [ ] T9 예\n    ```",
+                "가: T1 나 설명",
+            ),
+            ("## 가\n- [ ] T1 나\n\n> ```\n> - [ ] T9 예\n> ```", "가: T1 나"),
             // 범위 밖
             ("## 가\n- [ ] T1 나\n## 범위  밖\n- [ ] T2 다\n- [] T3 라", "가: T1 나"),
             ("## 범위 밖\n- [ ] T2 다\n## 가\n- [ ] T1 나", "가: T1 나"),
@@ -523,6 +556,18 @@ mod tests {
             (4, "## 가\n- [ ] T1 나\n\n<li><input type=\"checkbox\"> T2 다</li>"),
             (3, "## 가\n- [ ] T1 나\n- <b>[ ] T2 다</b>"),
             (3, "## 가\n- [ ] T1 나\n- [/] T2 다"),
+            (4, "## 가\n- [ ] T1 나\n\n<li><input type=checkbox> T2 다</li>"),
+            (4, "## 가\n- [ ] T1 나\n\n<li><input type='checkbox' checked> T2 다</li>"),
+            (3, "## 가\n- [ ] T1 나\n- <input type=\"checkbox\"> T2 다"),
+            (6, "## 가\n- [ ] T1 나\n\n| a | b |\n|---|---|\n| 다 | T2 [ ] 라 |"),
+            (6, "## 가\n- [ ] T1 나\n\na|b\n---|---\n다|라|[ ] T2 마"),
+            (4, "## 가\n- [ ] T1 나\n\n<!-- 메모 --> - [ ] T2 다"),
+            (3, "## 가\n- [ ] T1 나\n- <!-- 메모 --> [ ] T2 다"),
+            (6, "## 가\n- [ ] T1 나\n\n<div>\n<!-- [ ] 예 -->\n<b>T2</b> [x] 다\n</div>"),
+            (3, "## 가\n- [ ] T1 나\n  ```\n  - [ ] T2 다"),
+            (3, "## 가\n- [ ] T1 나\n- <!-- 메모 -->[ ] T2 다"),
+            (6, "## 가\n- [ ] T1 나\n\n| a | b |\n|---|---|\n| 다 | [] T2 라 |"),
+            (4, "## 가\n- [ ] T1 나\n\n<LI><INPUT TYPE=\"CHECKBOX\"> T2 다</LI>"),
             (3, "## 가\n- [ ] T1 나\n- T2"),
             (3, "## 가\n- [ ] T1 나\n- T2:다"),
         ] {
@@ -532,11 +577,11 @@ mod tests {
         for (why, text) in [
             ("4번째 줄의 제목이 목록의 항목 안에", "## 범위 밖\n- 나\n\n  ## 가\n- [ ] T1 다"),
             ("3번째 줄의 제목", "## 가\n- [ ] T1 나\n  ## 범위 밖\n- [ ] T2 다"),
-            ("닫지 않은 ```", "## 가\n- [ ] T1 나\n\n```\n예"),
+            ("4번째 줄에 닫지 않은 ```", "## 가\n- [ ] T1 나\n\n```\n예"),
             ("닫지 않은 ~~~~", "## 가\n- [ ] T1 나\n\n~~~~\n예\n~~~"),
             ("닫지 않은 ```", "```"),
             ("닫지 않은 ```", "## 가\n- [ ] T1 나\n\n```md\n    ```\n\n- [ ] T2 다\n\n    ```"),
-            ("닫지 않은 <!--", "## 가\n<!--\n예"),
+            ("2번째 줄에 닫지 않은 <!--", "## 가\n<!--\n예"),
         ] {
             assert!(read(text).unwrap_err().contains(why), "{text}");
         }

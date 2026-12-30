@@ -182,24 +182,41 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
 /// '선행: 결제 심사', '선행 t1', '선행 X-02' 는 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
-    if let Some(rest) = written.strip_prefix(':') {
-        return !["", "없음", "-"].contains(&rest.trim());
-    }
     let written = written.strip_prefix("작업").unwrap_or(&written).trim_start();
-    let number = written
-        .strip_prefix(['T', 't', 'X', 'x'])
-        .map(|rest| rest.trim_start_matches(['-', '_', ' ', '#']));
-    number.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    match written.strip_prefix(':') {
+        Some(rest) => !["", "없음", "-"].contains(&rest.trim()),
+        None => like_an_id(written),
+    }
+}
+
+/// `T1` 만이 아니라 `t1`, `X-02`, `T 1` 처럼 번호를 잘못 적은 것으로 보이는 글로 시작하는가.
+fn like_an_id(text: &str) -> bool {
+    text.strip_prefix(['T', 't', 'X', 'x'])
+        .map(|rest| rest.trim_start_matches(['-', '_', ' ', '#']))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// 낱말의 처음에 번호로 보이는 것이 있는가. 코드로 적은 것은 세지 않는다.
+fn has_like_an_id(letters: &[Letter]) -> bool {
+    let text: String = letters.iter().map(|one| plain(one).unwrap_or('`')).collect();
+    text.char_indices().any(|(at, _)| {
+        let (before, rest) = text.split_at(at);
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && like_an_id(rest)
+    })
 }
 
 /// 번호와 잇는 말만 있으면 그 번호들이다. 다른 말이 섞였으면 `None` 이다.
 fn only_ids(mut letters: &[Letter]) -> Option<Vec<Id>> {
     let mut found = Vec::new();
+    // '및' 다음에는 번호가 있어야 한다. 적다 만 것을 다 적은 것으로 보지 않는다.
+    let mut goes_on = false;
     while let Some(first) = letters.first() {
         let length = if let Some((id, length)) = id_at(letters) {
             found.push(id);
+            goes_on = false;
             length
         } else if let Some(word) = JOINING.into_iter().find(|word| begins(letters, word)) {
+            goes_on |= word != "작업";
             word.chars().count()
         } else {
             let between = plain(first).is_some_and(|c| c.is_whitespace() || ":,·/&".contains(c));
@@ -207,7 +224,7 @@ fn only_ids(mut letters: &[Letter]) -> Option<Vec<Id>> {
         };
         letters = skip(letters, length);
     }
-    Some(found)
+    (!goes_on).then_some(found)
 }
 
 fn trimmed(letters: &[Letter]) -> &[Letter] {
@@ -289,7 +306,7 @@ fn clause(told: &[Letter]) -> Option<(Vec<Id>, usize)> {
     if spaced && begins(rest, "(") {
         rest = after_aside(rest)?;
     }
-    let goes_on = begins(trimmed(rest), "(") || begins(trimmed(rest), ",") || has_id(rest);
+    let goes_on = begins(trimmed(rest), "(") || begins(trimmed(rest), ",") || has_like_an_id(rest);
     // `(선행 T1), X1` 의 닫는 괄호 다음도 본다.
     let closed = begins(rest, ")").then(|| trimmed(skip(rest, 1)));
     let goes_on = goes_on || closed.is_some_and(|rest| begins(rest, "(") || begins(rest, ","));
@@ -326,7 +343,11 @@ mod tests {
             ("쿠폰 계산. 선행: T1과 X1", "쿠폰 계산", "", "T1 X1"),
             ("쿠폰 계산. 선행 작업 T1 · X1 및 T1", "쿠폰 계산", "", "T1 X1"),
             ("쿠폰 계산. 선행 `T1`, `X1`", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산. 선행 작업: T1, 끝: 된다", "쿠폰 계산", "된다", "T1"),
+            ("쿠폰 계산. 선행 T1 작업. 끝: 된다", "쿠폰 계산", "된다", "T1"),
+            ("선행 작업 정리. 끝: 글이 있다", "선행 작업 정리", "글이 있다", ""),
             ("쿠폰 계산. 선행 T1. 선행 X1", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산. 선행 T1 (서버) v2x3 과 `a`1", "쿠폰 계산. (서버) v2x3 과 a1", "", "T1"),
             ("선행 연구 정리. 끝: 글이 있다", "선행 연구 정리", "글이 있다", ""),
             ("우선행 T1 버스", "우선행 T1 버스", "", ""),
             (
@@ -375,6 +396,14 @@ mod tests {
             "선행 `x 2`",
             "선행: 결제 심사",
             "선행 T1.2, T9",
+            "선행 작업: t1",
+            "선행 작업 : X-02",
+            "선행 작업:결제 심사",
+            "선행 T1 (구현) 및 X-02",
+            "선행 T1 (구현) 다음 t2",
+            "선행 T1 및",
+            "선행 T1 그리고",
+            "선행 T1 과 작업",
         ] {
             let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));
             assert!(

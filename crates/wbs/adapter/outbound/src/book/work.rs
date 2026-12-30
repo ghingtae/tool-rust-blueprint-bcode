@@ -100,7 +100,8 @@ impl Head {
             Self::Output => plan.tasks().any(|task| !task.output.is_empty()),
             Self::Until => plan.tasks().any(|task| !task.until.is_empty()),
             Self::Owner => plan.tasks().any(|task| !task.owner.is_empty()),
-            Self::Start | Self::End | Self::Finished | Self::Late => plan.timeline.is_some(),
+            Self::Start | Self::End | Self::Late => plan.timeline.is_some(),
+            Self::Finished => plan.timeline.is_some() || plan.tasks().any(|task| task.finished.is_some()),
             Self::Days => plan.effort,
             Self::Id | Self::Part | Self::Name | Self::After | Self::Status | Self::Share => true,
         }
@@ -119,6 +120,10 @@ impl Table {
             heads: Head::ALL.into_iter().filter(|head| head.is_used(plan)).collect(),
             last: 1 + plan.groups.iter().map(|group| 1 + group.tasks.len() as u32).sum::<u32>(),
         }
+    }
+
+    pub fn has(&self, head: Head) -> bool {
+        self.heads.contains(&head)
     }
 
     fn number(&self, head: Head) -> u32 {
@@ -148,7 +153,7 @@ impl Table {
     pub fn linked(&self, head: Head, here: &str, now: Cell) -> Cell {
         let of = |head| format!("INDEX({},MATCH({here},{},0))", self.area(head), self.area(Head::Id));
         let found = of(head);
-        if head == Head::Status && self.heads.contains(&Head::Finished) {
+        if head == Head::Status && self.has(Head::Finished) {
             // 끝났는지는 완료일로 정한다.
             let (finished, done) = (of(Head::Finished), Status::Done);
             return Cell::formula(
@@ -272,22 +277,25 @@ fn rules(page: &mut Page, plan: &Plan, table: &Table) -> Result<(), XlsxError> {
             &more.set_error_title("공수(일)")?.set_error_message("0보다 큰 수로 적는다")?,
         )?;
     }
-    if plan.timeline.is_some() {
-        let (done, late) = (table.letter(Head::Finished), table.letter(Head::Late));
+    if table.has(Head::Finished) {
+        let done = table.letter(Head::Finished);
         let (from, to) = whole(Head::Status);
         page.when(from, to, &format!("AND({done}2<>\"\",{status}2=\"\")"), missing())?;
         page.when(from, to, &format!("AND({done}2<>\"\",{status}2<>\"{}\")", Status::Done), bad())?;
         let (from, to) = whole(Head::Finished);
         page.when(from, to, &format!("AND({done}2=\"\",{status}2=\"{}\")", Status::Done), missing())?;
-        let (from, to) = whole(Head::Late);
-        page.when(from, to, &format!("AND(ISNUMBER({late}2),{late}2>0)"), bad())?;
-        page.when(from, to, &format!("AND(ISNUMBER({late}2),{late}2<=0)"), good())?;
         let past = DataValidationRule::Between(Formula::new(OLDEST), Formula::new("TODAY()"));
         let past = DataValidation::new().allow_date_formula(past);
         let past = past
             .set_error_title("실제 완료일")?
             .set_error_message("오늘까지의 날짜를 2026-01-31 처럼 적는다")?;
         page.accept(table.number(Head::Finished), rows, &past)?;
+    }
+    if table.has(Head::Late) {
+        let late = table.letter(Head::Late);
+        let (from, to) = whole(Head::Late);
+        page.when(from, to, &format!("AND(ISNUMBER({late}2),{late}2>0)"), bad())?;
+        page.when(from, to, &format!("AND(ISNUMBER({late}2),{late}2<=0)"), good())?;
     }
     Ok(())
 }

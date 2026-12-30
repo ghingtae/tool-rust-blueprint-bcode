@@ -117,7 +117,7 @@ pub(crate) fn waits(plan: &Plan, table: &Table) -> Result<Page, XlsxError> {
         } else {
             format!("{}\n{}", task.name, task.until)
         };
-        let checked = if plan.timeline.is_some() {
+        let checked = if table.has(Head::Finished) {
             table.linked(Head::Finished, &here, task.finished.into())
         } else {
             Cell::Empty

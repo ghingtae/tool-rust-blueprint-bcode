@@ -193,10 +193,12 @@ impl Plan {
                 tasks: tasks.collect::<Result<Vec<_>, _>>()?,
             });
         }
-        let dated = planned.iter().flat_map(|group| &group.tasks).any(|task| task.span.is_some());
+        let tasks = || planned.iter().flat_map(|group| &group.tasks);
+        let dated = tasks().any(|task| task.span.is_some());
         if dated {
             in_order(&planned)?;
-        } else if !milestones.is_empty() || planned.iter().flat_map(|group| &group.tasks).any(|task| task.finished.is_some()) {
+        } else if !milestones.is_empty() || (tasks().any(|task| task.finished.is_some()) && tasks().any(|task| !task.id.waits())) {
+            // 기다리는 일만 있으면 언제 올지 몰라도 끝난 날은 적는다.
             return refuse!("완료일(done)이나 milestones 를 적으려면 T 작업 모두에 시작(start)과 끝(end)도 적는다");
         }
         let effort = share(&mut planned, &off);
@@ -296,7 +298,7 @@ fn schedule(listed: Listed, given: GivenTask, off: &DaysOff, today: Day) -> Resu
         return refuse!("{id} 의 완료일이 오늘보다 뒤다");
     }
     if given.days.is_some_and(|days| !(days > 0.0 && days < TOO_MUCH)) {
-        return refuse!("{id} 의 공수(days)는 0보다 큰 수다");
+        return refuse!("{id} 의 공수(days)는 0보다 크고 10,000보다 작은 수다");
     }
     if id.waits() && given.days.is_some() {
         return refuse!("{id} 는 기다리는 일이라 공수(days)를 셀 곳이 없다. 지우거나, 우리가 할 일이면 T 작업으로 나눠 적는다");
