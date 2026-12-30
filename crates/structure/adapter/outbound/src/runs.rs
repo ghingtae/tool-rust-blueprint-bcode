@@ -439,7 +439,12 @@ fn is_type_only(statement: &str) -> bool {
             let imports = statement
                 .strip_prefix("import")
                 .is_some_and(|what| what.starts_with([' ', '{', '*', '"']) && !what.trim_start().starts_with('('));
-            imports || starts(statement, &["interface ", "type ", "declare "])
+            // `import a = require("./a")` 는 값을 만든다. `import type a = ...` 는 타입이다.
+            let assigns = statement.split_once('=').is_some_and(|(name, _)| {
+                let name = name.trim_start_matches("import").trim();
+                name == "type" || !name.starts_with("type ")
+            });
+            (imports && !assigns) || starts(statement, &["interface ", "type ", "declare "])
         }
     }
 }
@@ -693,7 +698,7 @@ mod tests {
             (Lang::TypeScript, "// const a\nexport type A = { a: string }\nexport * from './b'\n"),
             (
                 Lang::TypeScript,
-                "'use client'\n/* const a */\nimport { B } from './b';\nexport type C =\n  | '{'\n  | 'b' // don't\nexport interface D<\n  T\n> extends B\n{\n  f: (a: T) => void;\n}\n",
+                "'use client'\nimport type a = require('a')\n/* const a */\nimport { B } from './b';\nexport type C =\n  | '{'\n  | 'b' // don't\nexport interface D<\n  T\n> extends B\n{\n  f: (a: T) => void;\n}\n",
             ),
             (Lang::Python, "\"\"\"설명\"\"\"\n# 설명\n"),
             (Lang::Python, "r\"\"\"설명\"\"\"\n"),
@@ -759,6 +764,7 @@ mod tests {
                 "export namespace E {\n  export type A = string\n  export const b = 1\n}\n",
             ),
             (Lang::TypeScript, "import (\"./a\").then(() => 1)\n"),
+            (Lang::TypeScript, "import path = require('node:path')\nexport { path }\n"),
             (Lang::Kotlin, "class A {\n  init {\n    f()\n  }\n}\n"),
             (Lang::Kotlin, "val x = load()\n"),
             (Lang::Java, "class A {\n  int f() throws E {\n    return 1;\n  }\n}\n"),

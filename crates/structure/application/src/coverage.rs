@@ -162,6 +162,7 @@ fn called(
         let (folder, name) = source.path.rsplit_once('/').unwrap_or(("", &source.path));
         let inside = inside.unwrap_or_else(|| match name {
             "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
+            _ if is_crate_root(folder, name) => folder.to_owned(),
             _ => source.path.trim_end_matches(".rs").to_owned(),
         });
         // 읽지 못한 파일이 세는 파일이면 셀 때 실패한다. 테스트가 일부러 틀리게 적어 둔 소스는 막지 않는다.
@@ -179,6 +180,18 @@ fn called(
         }
     }
     Ok(found)
+}
+
+/// Cargo 가 따로 빌드하는 파일. `src/bin/tool.rs` 의 `mod helpers;` 는 `src/bin/helpers.rs` 다.
+fn is_crate_root(folder: &str, name: &str) -> bool {
+    let mut above = folder.rsplit('/');
+    let last = above.next();
+    match last {
+        Some("bin") => above.next() == Some("src"),
+        // src 안의 `examples/` 는 모듈의 폴더다.
+        Some("tests" | "examples" | "benches") => above.all(|part| part != "src"),
+        _ => name == "build.rs" && folder.split('/').all(|part| part != "src"),
+    }
 }
 
 /// 모듈이 있을 수 있는 파일과, 그 파일이 부르는 모듈을 찾을 폴더.

@@ -2,6 +2,7 @@
 
 use std::ops::RangeInclusive;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use structure_application::port::{Module, ModuleFile};
 use syn::ext::IdentExt;
@@ -90,6 +91,19 @@ impl<'ast> Visit<'ast> for Finder {
         self.within(&field.attrs, field, |finder| visit::visit_field_value(finder, field));
     }
 
+    fn visit_macro(&mut self, called: &'ast syn::Macro) {
+        // `quote!` 의 글은 만들어 낼 코드라 여기서 도는 테스트가 아니다.
+        let quotes = called
+            .path
+            .segments
+            .last()
+            .is_some_and(|name| name.ident.to_string().contains("quote"));
+        if !self.in_test && !quotes {
+            tests_in(called.tokens.clone(), &mut self.found.lines);
+        }
+        visit::visit_macro(self, called);
+    }
+
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let told = module.attrs.iter().find_map(path);
         let name = || module.ident.unraw().to_string();
@@ -120,11 +134,56 @@ impl<'ast> Visit<'ast> for Finder {
     }
 }
 
+/// `macro_rules!` 와 `proptest!` 처럼 매크로에 적은 글 안의 테스트. 구문 트리가 아니라, 표시부터 `}` 나 `;` 까지를 테스트로 본다.
+fn tests_in(tokens: TokenStream, lines: &mut Vec<RangeInclusive<u64>>) {
+    let line = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
+    // 테스트의 표시가 시작한 줄과, 지금까지 읽은 줄.
+    let mut open: Option<(u64, u64)> = None;
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        let end = line(token.span().end().line);
+        if let (TokenTree::Punct(mark), Some(TokenTree::Group(told))) = (&token, tokens.peek())
+            && mark.as_char() == '#'
+            && told.delimiter() == Delimiter::Bracket
+        {
+            let start = line(token.span().start().line);
+            let end = line(told.span().end().line);
+            let written = [token.clone(), TokenTree::Group(told.clone())].into_iter().collect();
+            let is_test = Attribute::parse_outer
+                .parse2(written)
+                .is_ok_and(|told| told.iter().any(only_in_tests));
+            tokens.next();
+            open = match open {
+                Some((start, _)) => Some((start, end)),
+                None => is_test.then_some((start, end)),
+            };
+            continue;
+        }
+        match (&mut open, token) {
+            (Some((start, _)), TokenTree::Group(body)) if body.delimiter() == Delimiter::Brace => {
+                lines.push(*start..=end);
+                open = None;
+            }
+            (Some((start, _)), TokenTree::Punct(mark)) if mark.as_char() == ';' => {
+                lines.push(*start..=end);
+                open = None;
+            }
+            (Some((_, last)), _) => *last = end,
+            (None, TokenTree::Group(inside)) => tests_in(inside.stream(), lines),
+            (None, _) => {}
+        }
+    }
+    // `#[test] fn $name() $body` 는 닫는 것 없이 끝난다.
+    if let Some((start, end)) = open {
+        lines.push(start..=end);
+    }
+}
+
 /// 앞에 붙은 표시. 종류마다 다른 곳에 있어 글자에서 읽는다.
 fn outer(node: &impl ToTokens) -> Vec<Attribute> {
     let first = |input: ParseStream| {
         let attributes = Attribute::parse_outer(input)?;
-        input.parse::<proc_macro2::TokenStream>()?;
+        input.parse::<TokenStream>()?;
         Ok(attributes)
     };
     first.parse2(node.to_token_stream()).unwrap_or_default()
@@ -209,6 +268,35 @@ mod tests {
         assert_eq!(vec![1..=4, 7..=9], lines(text));
         let text = "#[cfg(all(\n    test,\n    any(unix, windows),\n))]\nmod a {\n}\n#[cfg(any(\n    test,\n    unix,\n))]\nfn b() {\n}\n#[allow(\n    x,\n)]\nfn c() {\n}\n";
         assert_eq!(vec![1..=6], lines(text));
+    }
+
+    #[test]
+    fn tests_that_a_macro_writes_are_found() {
+        for (text, found) in [
+            (
+                "macro_rules! check {\n    ($name:ident) => {\n        #[test]\n        #[ignore]\n        fn $name() {\n            a();\n        }\n        fn b() {}\n    };\n}\n",
+                Some((3, 7)),
+            ),
+            (
+                "proptest! {\n    #[test]\n    fn a(x in 0..3) {\n    }\n}\nfn b() {\n    quote! {\n        #[test]\n        fn c() {}\n    }\n}\n",
+                Some((2, 4)),
+            ),
+            (
+                "macro_rules! check {\n    ($body:block) => {\n        #[test]\n        fn a() $body\n    };\n}\n",
+                Some((3, 4)),
+            ),
+            (
+                "macro_rules! make {\n    ($a:ident) => {\n        #[inline]\n        fn $a() {}\n    };\n}\n",
+                None,
+            ),
+            (
+                "#[cfg(test)]\nmacro_rules! check {\n    () => {\n        #[test]\n        fn a() {}\n    };\n}\n",
+                Some((1, 7)),
+            ),
+        ] {
+            let found: Vec<_> = found.into_iter().map(|(start, end)| start..=end).collect();
+            assert_eq!(found, lines(text), "{text}");
+        }
     }
 
     #[test]

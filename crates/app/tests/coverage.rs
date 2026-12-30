@@ -359,6 +359,17 @@ fn tests_beside_the_code_do_not_raise_the_share() -> Check {
     service.write("r.info", &lcov(&[(path, 0, 1), (support, 9, 0)]))?;
     let (code, _, shown) = service.run(&["check", "r.info"])?;
     assert!(code == Some(1) && shown.contains("전체 0.0%"), "{shown}");
+    // Cargo 가 따로 빌드하는 파일은 이름의 폴더가 아니라 제 폴더에서 모듈을 찾는다.
+    let (tool, beside) = (
+        "crates/ordering/domain/src/bin/tool.rs",
+        "crates/ordering/domain/src/bin/help/mod.rs",
+    );
+    service.write(tool, "fn main() {}\n#[cfg(test)]\nmod help;\n")?;
+    service.write(beside, "pub fn help() {}\n")?;
+    service.write("r.info", &lcov(&[(path, 0, 1), (tool, 0, 1), (beside, 9, 0)]))?;
+    let (code, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(code == Some(1) && shown.contains("전체 0.0%"), "{shown}");
+    std::fs::remove_dir_all(service.path().join("crates/ordering/domain/src/bin"))?;
     // 테스트에서만 다른 파일로 바꿔 끼워도 제품의 파일은 센다.
     service.write(
         path,
