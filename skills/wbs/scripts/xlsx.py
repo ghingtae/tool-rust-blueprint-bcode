@@ -158,7 +158,11 @@ def split_task(task):
     for named in re.finditer(before, text):
         found += re.findall(r"[TX][0-9]+", named[1])
         # 일부만 읽으면 먼저 끝나야 할 것이 표에서 사라진다.
-        more = re.match(r"\s*[(,]", text[named.end():]) and not named[0].endswith(".")
+        # `선행 T1 (남은 일: 서버 테스트)` 처럼 띄어 쓴 괄호는 덧붙인 말이다. 번호가 들었거나 더 이어지면 선행의 것이다.
+        rest = text[named.end():]
+        if named[0][-1].isspace():
+            rest = re.sub(r"^\((?![^()]*[TX][0-9])[^()]*\)(?!\s*(?:[,·/&와과]|및|그리고))", "", rest)
+        more = re.match(r"\s*[(,]", rest) and not named[0].endswith(".")
         if more or re.sub(r"[TX][0-9]+|작업|그리고|및|[와과:,·/&\s]", "", named[1]):
             stop(f"{task['id']} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{named[1]}")
     text = re.sub(before, "", text).strip()
@@ -565,7 +569,7 @@ def guide_sheet(plan, look):
     if plan["dated"]:
         lines += [
             ("실제 완료일", "작업을 끝낸 날짜를 적고 상태를 완료로 바꾼다. 하나만 적으면 나머지 칸이 붉다. 날짜를 적으면 지연, 일정표의 색, 진척률, 그래프가 바뀐다"),
-            ("지연(일)", "실제 완료일 − 완료 예정일. +는 늦음, −는 빠름. 끝나지 않았는데 예정일이 지났으면 오늘까지 늦어진 날수"),
+            ("지연(일)", "실제 완료일 − 완료 예정일. +는 늦음, −는 빠름. 끝나지 않았는데 예정일이 지났으면 오늘까지 늦어진 날수. 외부 대기도 센다"),
             ("일정표", "계획과 실제를 한 화면에서 본다. 입력은 WBS 시트에서만 한다. WBS 시트는 정렬해도 된다. 작업은 번호(WBS ID)로 찾는다"),
         ]
     else:
@@ -624,7 +628,7 @@ def work_sheet(plan, look):
                 "실제 완료일": task["finished"],
                 "공수(일)": None if task["waits"] else task["days"],
                 "비중(%)": task["share"] if task["waits"] or not plan["effort"] else F(f"IF({whole}=0,0,{at['공수(일)']}{row}*100/{whole})", task["share"]),
-                "지연(일)": "" if task["waits"] else late,
+                "지연(일)": late,
             }
             sheet.line(row, [cells[name] for name in names], looks)
     sheet.filter = f"A1:{column(len(names))}{row}"
@@ -711,7 +715,7 @@ def time_sheet(plan, look, styles, rows, at):
         ("계획", F(shares(rows, at, "완료 예정일", "B3"), planned), "percent"),
         ("실제", F(shares(rows, at, "실제 완료일", "B3"), actual), "percent"),
         ("차이", F("B5-B4", round(actual - planned, 4)), "percent"),
-        ("늦은 작업", F(f'COUNTIF({late},">0")', sum(1 for task in tasks if not task["waits"] and task["late"] != "" and task["late"] > 0)), "mid"),
+        ("늦은 일", F(f'COUNTIF({late},">0")', sum(1 for task in tasks if task["late"] != "" and task["late"] > 0)), "mid"),
     ]
     verdict = "모든 작업을 끝냈다" if ended else "계획대로 가고 있다" if actual >= planned else f"계획보다 {half_up((planned - actual) * 100, 1)}%p 늦다"
     shown = steps[-1] + datetime.timedelta(days=step - 1)
@@ -762,7 +766,7 @@ def time_sheet(plan, look, styles, rows, at):
             task["id"],
             link("작업 패키지", task["name"]),
             link("상태", task["status"]),
-            link("지연(일)", "" if task["waits"] else task["late"]),
+            link("지연(일)", task["late"]),
             link("시작", task["start"]),
             link("완료 예정일", task["end"]),
             link("실제 완료일", task["finished"]),

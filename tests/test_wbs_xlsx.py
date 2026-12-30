@@ -162,7 +162,7 @@ class WbsXlsx(unittest.TestCase):
         self.assertEqual((str(serial(-6)), str(serial(-5)), str(serial(-3)), "25.0", "2"), tuple(rows["T1"][k] for k in ("시작", "완료 예정일", "실제 완료일", "비중(%)", "지연(일)")))
         self.assertEqual("1", rows["T2"]["지연(일)"])
         times = book.sheets["일정표"]
-        self.assertEqual({"계획": "1.0", "실제": "0.25", "차이": "-0.75", "늦은 작업": "2"}, {times[f"A{n}"]: times[f"B{n}"] for n in range(4, 8)})
+        self.assertEqual({"계획": "1.0", "실제": "0.25", "차이": "-0.75", "늦은 일": "3"}, {times[f"A{n}"]: times[f"B{n}"] for n in range(4, 8)})
         self.assertIn("출시", times.values())
         self.assertIn("xl/charts/chart1.xml", book.parts)
         self.assertEqual({"일정표": 1, "WBS": 0}, {name: len(list(book.trees[name].iter(MAIN + "drawing"))) for name in ("일정표", "WBS")})
@@ -465,6 +465,18 @@ class WbsXlsx(unittest.TestCase):
         book = Book(self.out)
         self.assertEqual(str(serial(0)), book.sheets["일정표"]["B3"])
         self.assertFalse(book.rows("WBS")["T2"].get("지연(일)"), "오늘까지인 작업은 늦지 않았다")
+
+    def test_what_is_left_can_be_written_after_the_wait(self):
+        row = self.make(TASKS.replace("선행 T1, X1", "선행 T1, X1 (남은 일: 서버 테스트)")).rows("WBS")["T2"]
+        self.assertEqual(("T1, X1", "진짜 서버에 불러 합계가 바뀐다. (남은 일: 서버 테스트)"), (row["선행 작업"], row["끝났다고 볼 조건"]))
+        self.out.unlink()
+        for written in ("선행 T1 (결제), X1 (심사)", "선행 T1 (X1 도)", "선행 T1 (결제) 와 X1"):
+            self.refused("T2 의 선행을 읽지 못했다", TASKS.replace("선행 T1, X1", written))
+
+    def test_a_wait_for_others_can_be_late(self):
+        book = self.make(plan=schedule())
+        self.assertEqual("2", book.rows("WBS")["X1"]["지연(일)"])
+        self.assertEqual("3", book.sheets["일정표"]["B7"])
 
     def test_a_wait_without_a_date_does_not_hide_what_is_before_it(self):
         plan = schedule()
