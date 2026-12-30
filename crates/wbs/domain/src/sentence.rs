@@ -102,15 +102,9 @@ impl Words {
         starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
     }
 
-    /// '선행:' 이나 '. 선행' 으로 끝나, 무엇을 기다리는지가 비어 있는가.
+    /// 선행이라고 적고, 무엇을 기다리는지를 비워 둔 곳이 있는가.
     pub fn leaves_a_wait(&self) -> bool {
-        starts(&self.0, WAITS_FOR).last().is_some_and(|at| {
-            let told = shown(skip(&self.0, at + WAITS_FOR.chars().count()));
-            let told = told.trim_end();
-            let new_sentence = take(&self.0, at).iter().rfind(|one| !is_space(one)).and_then(plain) == Some('.');
-            let name = told.strip_suffix(':').or(new_sentence.then_some(told));
-            name.is_some_and(|name| WAITS_FOR_WHAT.contains(&name.trim()))
-        })
+        starts(&self.0, WAITS_FOR).any(|at| is_left_empty(&self.0, at))
     }
 
     /// '선행 작업' 만 따로 적은 글이면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다.
@@ -252,6 +246,15 @@ fn is_a_wait(told: &[Letter]) -> bool {
     has_id(sentence(told)) || means_to_wait(told)
 }
 
+/// `at` 의 '선행:' 이나 '. 선행' 다음에 문장이 끝나는가. 뒤에 '끝: …' 이 이어져도 비어 있는 것이다.
+fn is_left_empty(letters: &[Letter], at: usize) -> bool {
+    let told = shown(sentence(skip(letters, at + WAITS_FOR.chars().count())));
+    let told = told.trim_end();
+    let new_sentence = take(letters, at).iter().rfind(|one| !is_space(one)).and_then(plain) == Some('.');
+    let name = told.strip_suffix(':').or(new_sentence.then_some(told));
+    name.is_some_and(|name| WAITS_FOR_WHAT.contains(&name.trim()))
+}
+
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
@@ -323,6 +326,9 @@ impl Sentence {
             let next = starts(&rest, WAITS_FOR).find(|&at| at >= from);
             let Some(at) = next else { break };
             let told = skip(&rest, at + WAITS_FOR.chars().count());
+            if is_left_empty(&rest, at) {
+                return refuse!("{id} 에 적은 선행이 비어 있다. '선행 T1, X1' 처럼 번호를 그 자리에 적고, 기다리는 것이 없으면 뺀다");
+            }
             if !is_a_wait(told) {
                 from = at + 1;
                 continue;
