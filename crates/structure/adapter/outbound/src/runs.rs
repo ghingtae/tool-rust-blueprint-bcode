@@ -23,7 +23,11 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
             makes_class(&code)
                 || opens_code(&code, lang)
                 || code.contains(" by ")
-                || has_function(&code.replace("const val", "const"), &["fun", "get", "val", "var"], true)
+                || has_function(
+                    &without_annotation_values(&code).replace("const val", "const"),
+                    &["fun", "get", "val", "var"],
+                    true,
+                )
         }
         // 남은 것은 interface 다. `Map M = Map.of();` 처럼 값을 불러서 넣는 필드는 실행된다.
         Lang::Java => makes_class(&code) || opens_code(&code, lang) || without_arguments(&code).split(';').any(is_called_field),
@@ -63,7 +67,9 @@ pub(crate) fn runs_unseen(path: &str, text: &str) -> bool {
             let first = what.split(|c| !is_name(c)).next().unwrap_or("");
             ["class", "abstract", "function", "async", "interface"].contains(&first) && !what.starts_with("async.")
         };
-        let extended = statement.split('{').next().and_then(|header| header.split_once(" extends "));
+        // `extends Base<{ a: string }>()` 의 중괄호는 타입이다.
+        let header = without_type_arguments(&statement);
+        let extended = header.split('{').next().and_then(|header| header.split_once(" extends "));
         exported.is_some_and(|value| !declares(value) && !does_nothing(&without_casts(value), path))
             || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
     })
@@ -456,6 +462,8 @@ fn opens_code(code: &str, lang: Lang) -> bool {
             '{' if depth > 0 && lang == Lang::Java => {}
             '{' if depth > 0 => return true,
             _ if depth > 0 => {}
+            // `String[] value() default {}` 는 어노테이션의 값이다.
+            '{' if lang == Lang::Java && header.trim_end().ends_with(" default") => rest = after_close(rest, '{', '}'),
             '{' => {
                 let inside = rest.split('}').next().unwrap_or("");
                 // `var x: Int { get }` 은 protocol 의 요구다.
@@ -485,6 +493,36 @@ fn opens_code(code: &str, lang: Lang) -> bool {
         }
     }
     false
+}
+
+/// 이미 연 괄호가 닫힌 다음의 글.
+fn after_close(text: &str, open: char, close: char) -> &str {
+    let mut depth = 1_i32;
+    for (at, c) in text.char_indices() {
+        depth += i32::from(c == open) - i32::from(c == close);
+        if depth == 0 {
+            return text.get(at + c.len_utf8()..).unwrap_or("");
+        }
+    }
+    ""
+}
+
+/// 코틀린의 `annotation class A(val b: String = "")` 에서 괄호를 뺀 글. 어노테이션의 기본값은 실행되지 않는다.
+fn without_annotation_values(code: &str) -> String {
+    const NAMED: &str = "annotation class";
+    let (mut out, mut rest) = (String::new(), code);
+    while let Some((before, after)) = rest.split_once(NAMED) {
+        out.push_str(before);
+        out.push_str(NAMED);
+        let name = after
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '`');
+        rest = name
+            .trim_start()
+            .strip_prefix('(')
+            .map_or(name, |values| after_close(values, '(', ')'));
+    }
+    out + rest
 }
 
 /// Swift 의 `a ?? b`, `a && b`. 오른쪽은 나중에 부르는 클로저가 되어, static 과 바깥의 값에 있어도 줄로 세어진다.
@@ -625,7 +663,7 @@ mod tests {
             ),
             (
                 Lang::Kotlin,
-                "interface P {\n    fun f(a: Int): Int\n    val b: Int\n}\n@Uses(A::class)\nannotation class C(val a: Int)\nconst val A = 1\n",
+                "interface P {\n    fun f(a: Int): Int\n    val b: Int\n}\n@Uses(A::class)\nannotation class C(val a: Int)\nannotation class D(val a: String = \"\", val b: Array<String> = arrayOf(\"a\"))\nconst val A = 1\n",
             ),
             (
                 Lang::Java,
@@ -658,6 +696,10 @@ mod tests {
             (Lang::Python, "\"a \\\"b\\\" c.\"\n"),
             (Lang::Python, "(\n    \"a \"  # b\n    r'c'\n)\n"),
             (Lang::Python, "'a' \"b\"\n"),
+            (
+                Lang::Java,
+                "@interface A {\n  String[] value() default {};\n  B[] c() default { @B({1}), @B };\n  int d() default 1;\n}\n",
+            ),
             (Lang::Java, "interface A {\n  int PORT = Defaults.PORT;\n}\n"),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
         ];
@@ -732,6 +774,8 @@ mod tests {
             (Lang::Java, "interface A {\n  String SEP = java.io.File.separator;\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
             (Lang::Python, "...\nx = 1\n"),
+            (Lang::Kotlin, "annotation class A(val a: Int = 1)\nval b: Int = f()\n"),
+            (Lang::Java, "interface A {\n  default int b() { return 1; }\n}\n"),
             (Lang::Python, "(\"a\"\n \"b\").upper()\n"),
             (Lang::Python, "(\"a\", f())\n"),
             (Lang::Python, "run()\n"),
@@ -777,6 +821,7 @@ mod tests {
             "export default a / load() / 2\n",
             "export default typeof window !== 'undefined'\n",
             "import { rows } from './x'\nexport default [...rows]\n",
+            "export class A extends B<{ a: string }>() {}\n",
             "export default x as number + Math.random()\n",
             "export default x as number - f()\n",
             "export default x as A<B> > f()\n",

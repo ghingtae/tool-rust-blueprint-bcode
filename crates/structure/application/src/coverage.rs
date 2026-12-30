@@ -55,6 +55,8 @@ struct Source {
     root: String,
     lang: Lang,
     group: Option<Group>,
+    /// 이름이나 자리가 테스트인 파일.
+    is_test: bool,
     /// 비율에 넣는가. 넣지 않는 파일도 보고서의 경로를 맞출 때는 본다. 빼 두면 그 파일의 비율을 이름이 같은 다른 파일의 것으로 안다.
     counted: bool,
 }
@@ -127,7 +129,9 @@ pub fn measure(
 /// `#[cfg(test)] mod support;` 로 부르는 `support.rs` 와, 그 파일이 다시 부르는 것은 테스트다. 제품에서도 부르는 파일은 제품이다.
 fn leave_out_test_modules(port: &dyn CoveragePort, sources: &mut [Source]) -> Result<(), CoverageError> {
     let tests = called(port, sources, &BTreeSet::new(), true)?;
-    let product = called(port, sources, &tests, false)?;
+    // `tests/` 의 통합 테스트가 부른다고 제품이 되지 않는다.
+    let named = sources.iter().enumerate().filter(|(_, source)| source.is_test).map(|(at, _)| at);
+    let product = called(port, sources, &named.chain(tests.iter().copied()).collect(), false)?;
     for (at, source) in sources.iter_mut().enumerate() {
         source.counted &= !tests.contains(&at) || product.contains(&at);
     }
@@ -228,7 +232,8 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
             let above = path.len().saturating_sub(segments.joined().len());
             let root = path.get(..above).unwrap_or("").trim_end_matches('/').to_owned();
             let lang = kind.lang(&decl.lang);
-            let counted = counts(kind, lang, &segments.joined())
+            let is_test = !counts(kind, lang, &segments.joined());
+            let counted = !is_test
                 // macOS 의 디스크에는 한글이 풀려 있고, 설정에는 모아 적는다.
                 && ![path.as_str(), &nfc(&path)].into_iter().any(|path| {
                     declared.generated.iter().any(|pattern| pattern.matches(path)) || rule.is_some_and(|rule| rule.excludes(path))
@@ -240,6 +245,7 @@ fn sources(workspace: &Workspace, rule: Option<&CoverageRule>) -> Result<Vec<Sou
                 root,
                 lang,
                 group,
+                is_test,
                 counted,
             });
         }

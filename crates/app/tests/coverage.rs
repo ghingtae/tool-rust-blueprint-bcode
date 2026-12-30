@@ -392,6 +392,22 @@ fn files_named_by_a_test_file_are_tests() -> Check {
     Ok(())
 }
 
+/// 테스트 보조 파일을 `tests/` 의 통합 테스트가 다시 불러도 제품이 아니다.
+#[test]
+fn a_helper_that_an_integration_test_also_names_is_a_test() -> Check {
+    let service = Service::new(&[("crates", "rust")])?;
+    let at = |name: &str| format!("crates/ordering/domain/{name}");
+    service.write(&at("src/lib.rs"), "pub fn a() {}\npub fn b() {}\n#[cfg(test)]\nmod support;\n")?;
+    service.write(&at("src/support.rs"), "pub fn a() {}\n")?;
+    service.write(&at("tests/all.rs"), "#[path = \"../src/support.rs\"]\nmod support;\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    let (lib, support) = (at("src/lib.rs"), at("src/support.rs"));
+    service.write("r.info", &lcov(&[(&lib, 1, 1), (&support, 9, 0)]))?;
+    let (_, _, shown) = service.run(&["check", "r.info"])?;
+    assert!(shown.contains("전체 50.0%"), "{shown}");
+    Ok(())
+}
+
 /// 테스트에서도 부른다고 제품의 파일을 빼지 않는다.
 #[test]
 fn a_product_file_that_a_test_also_names_is_counted() -> Check {
