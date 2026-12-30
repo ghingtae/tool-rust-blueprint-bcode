@@ -93,15 +93,36 @@ def target_of(product, near):
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
     return objects.get(product.get("BlueprintIdentifier"), {}).get("name") or product.get("BlueprintName"), inside
 
-places = [project]
-if project.suffix == ".xcworkspace" and (project / "contents.xcworkspacedata").exists():
-    places += projects(xml.parse(project / "contents.xcworkspacedata").getroot(), project.parent)
-schemes = []
-for place in places:
+def schemes_in(place):
     for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):
         file = folder / "xcschemes" / (scheme + ".xcscheme")
         if file.exists():
-            schemes.append((xml.parse(file), place.parent))
+            yield xml.parse(file), place.parent
+
+def nested(place):
+    """프로젝트 안에 넣은 다른 프로젝트. Xcode 는 그 스킴도 이 프로젝트의 것으로 보인다."""
+    file = place / "project.pbxproj"
+    if not file.exists():
+        return
+    objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]
+    above = {child: key for key, node in objects.items() for child in node.get("children", [])}
+    def where(key):
+        node = objects[key]
+        base = where(above[key]) if node.get("sourceTree") == "<group>" and key in above else place.parent
+        return base / node.get("path", "")
+    for node in objects.values():
+        for made in node.get("projectReferences", []):
+            yield where(made["ProjectRef"])
+
+places = [project]
+if project.suffix == ".xcworkspace" and (project / "contents.xcworkspacedata").exists():
+    places += projects(xml.parse(project / "contents.xcworkspacedata").getroot(), project.parent)
+schemes, seen = [], set()
+while places and not schemes:
+    # 가까운 것부터 본다. 스킴이 없을 때만 안에 넣은 프로젝트로 내려간다.
+    schemes = [found for place in places for found in schemes_in(place)]
+    seen.update(map(os.path.realpath, places))
+    places = [inner for place in places for inner in nested(place) if os.path.realpath(inner) not in seen]
 # 이름이 같은 스킴(공유와 개인) 가운데 Xcode 가 어느 것을 고르는지 알 수 없다. 실행 설정이 다르면 다른 서버에 붙을 수 있어 멈춘다.
 if len({xml.canonicalize(xml.tostring(run, "unicode"), strip_text=True) for file, _ in schemes for run in file.findall("./LaunchAction")}) > 1:
     sys.exit("show: 이름이 " + scheme + " 인 스킴이 여럿이고 Run 의 설정이 서로 다르다. 하나의 이름을 바꾼다")
@@ -141,7 +162,9 @@ launch() {
 import json, os, subprocess, sys
 device, bundle, file = sys.argv[1:]
 run = json.load(open(file))
-env = os.environ | {"SIMCTL_CHILD_" + key: value for key, value in run["environment"].items()}
+# 셸에 남아 있던 것을 앱에 주지 않는다. 스킴에서 끈 설정이 들어갈 수 있다.
+env = {key: value for key, value in os.environ.items() if not key.startswith("SIMCTL_CHILD_")}
+env |= {"SIMCTL_CHILD_" + key: value for key, value in run["environment"].items()}
 code = subprocess.run(["xcrun", "simctl", "launch", device, bundle, *run["arguments"]], env=env, stdout=sys.stderr).returncode
 if code:
     sys.exit(code)

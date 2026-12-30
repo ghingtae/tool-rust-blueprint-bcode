@@ -60,6 +60,8 @@ elif args[:2] == ["xcresulttool", "export"]:
     if os.environ.get("CASE"):
         shots[1]["suggestedHumanReadableName"] = names[1].replace("Home", "home")
     json.dump([{"attachments": [shot]} for shot in shots], open(out + "/manifest.json", "w"))
+    if os.environ.get("BROKEN_EXPORT"):
+        sys.exit(9)
 json.dump(devices, open(home + "/devices", "w"))
 """
 XCODEBUILD = """#!/bin/sh
@@ -163,6 +165,53 @@ class ShowIos(unittest.TestCase):
         self.assertEqual([["-UseMocks", "YES NO"], {"SIMCTL_CHILD_API_ENV": "sandbox-Staging"}], json.loads((self.home / "launched").read_text()))
         self.assertIn("실행 설정 인자 2개, 환경 변수 API_ENV\n", r.stdout)
         self.assertNotIn("sandbox", r.stdout, "값에는 비밀이 있을 수 있다")
+
+    def test_a_setting_left_in_the_shell_is_not_given_to_the_app(self):
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="1" isEnabled="NO"/></EnvironmentVariables></LaunchAction></Scheme>'
+        )
+        self.assertEqual(0, self.ios("open", str(self.project), "App", SIMCTL_CHILD_API="production").returncode)
+        self.assertEqual([[], {}], json.loads((self.home / "launched").read_text()))
+
+    def test_the_settings_are_read_for_the_app_that_is_built(self):
+        r = self.ios("open", str(self.project), "App", "--", "CODE_SIGNING_ALLOWED=NO", "A=b c")
+        self.assertEqual(0, r.returncode, r.stderr)
+        asked, built = (self.home / "builds").read_text().splitlines()[-2:]
+        self.assertEqual("CODE_SIGNING_ALLOWED=NO A=b c -project App.xcodeproj -scheme App -destination id=NEW build", built)
+        self.assertEqual(built.removesuffix("build") + "-showBuildSettings -json", asked)
+
+    def test_the_window_shows_the_device_it_made(self):
+        for app, shown in (("Developer/Applications/Simulator.app", "--args -CurrentDeviceUDID NEW"), ("Applications/DeviceHub.app", "devices://device/open?id=NEW")):
+            with self.subTest(app):
+                shutil.rmtree(self.home / "no", ignore_errors=True)
+                (self.home / "no/Developer").mkdir(parents=True)
+                (self.home / "no" / app).mkdir(parents=True)
+                for name, text in {"open": 'echo "$*" > "$FAKE/opened"', "sleep": "", "pgrep": ""}.items():
+                    (self.home / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+                    (self.home / "bin" / name).chmod(0o755)
+                r = self.ios("open", str(self.project), "App")
+                self.assertIn("창 떴다", r.stdout, r.stderr)
+                self.assertIn(shown, (self.home / "opened").read_text())
+                (self.home / "devices").write_text(json.dumps([self.theirs]))
+
+    @unittest.skipUnless(shutil.which("plutil"), "plutil 은 macOS 에만 있다")
+    def test_a_scheme_of_a_project_inside_the_project_is_read(self):
+        inner = self.project / "libs/Sub/Inner.xcodeproj/xcshareddata/xcschemes"
+        inner.mkdir(parents=True)
+        (self.project / "App.xcodeproj/project.pbxproj").write_text(
+            "{ objects = { P = { isa = PBXProject; projectReferences = ( { ProjectRef = R; } ); }; G = { isa = PBXGroup; children = ( R ); path = libs; sourceTree = \"<group>\"; }; R = { isa = PBXFileReference; path = Sub/Inner.xcodeproj; sourceTree = \"<group>\"; }; }; }"
+        )
+        # 서로를 넣은 프로젝트여도 끝난다.
+        (self.project / "libs/Sub/Inner.xcodeproj/project.pbxproj").write_text(
+            "{ objects = { P = { isa = PBXProject; projectReferences = ( { ProjectRef = R; } ); }; R = { isa = PBXFileReference; path = ../../App.xcodeproj; sourceTree = SOURCE_ROOT; }; }; }"
+        )
+        self.assertEqual(0, self.ios("open", str(self.project), "App").returncode)
+        (inner / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="sandbox" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        )
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual([[], {"SIMCTL_CHILD_API": "sandbox"}], json.loads((self.home / "launched").read_text()))
 
     def test_schemes_with_one_name_that_run_differently_are_not_guessed(self):
         scheme = '<Scheme>{}<LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
@@ -321,6 +370,7 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App", BROKEN_SETTINGS="1")
         self.assertNotEqual(0, r.returncode, "다 내지 못하고 실패한 설정을 믿지 않는다")
         self.assertIn("빌드 설정을 읽지 못했다", r.stderr)
+        self.assertEqual(["THEIRS"], self.devices())
         self.assertNotIn("install", self.log())
 
     def test_the_app_that_the_scheme_runs_is_chosen(self):
@@ -362,6 +412,8 @@ class ShowIos(unittest.TestCase):
     def test_screens_with_the_same_name_are_all_kept(self):
         out = self.home / "out"
         self.assertEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode)
+        self.assertIn("--path ui.xcresult ", self.log())
+        self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(self.home / "broken"), BROKEN_EXPORT="1").returncode, "일부만 꺼낸 것을 다 꺼냈다고 하지 않는다")
         kept = {p.name: p.read_text() for p in out.iterdir()}
         self.assertEqual({"Home.png": "0", "Home (2).png": "1"}, kept)
         self.assertNotEqual(0, self.ios("shots", "ui.xcresult", str(out)).returncode, "지난번의 그림을 덮어쓰지 않는다")
