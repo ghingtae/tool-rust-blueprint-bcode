@@ -20,6 +20,10 @@ pub(crate) struct Tests {
 
 /// `within_tests` 면 테스트에서만 부르는 파일이라, 부르는 것이 모두 테스트다.
 pub(crate) fn read(text: &str, within_tests: bool) -> Result<Tests, String> {
+    // `include!("rates.rs")` 로 읽는 파일은 값 하나일 수 있다. 테스트를 적을 자리가 없다.
+    if syn::parse_str::<Expr>(text).is_ok() {
+        return Ok(Tests::default());
+    }
     let file = syn::parse_file(text).map_err(|e| format!("{}번째 줄의 Rust 구문을 읽지 못했다: {e}", e.span().start().line))?;
     let mut finder = Finder {
         in_test: within_tests,
@@ -276,6 +280,7 @@ mod tests {
 
     #[test]
     fn broken_code_is_not_read_as_code_without_tests() {
+        assert!(lines("// 요율\n[10, 20, 30]\n").is_empty());
         let why = read("fn a() {}\nfn b( {}\n", false).err().unwrap();
         assert!(why.starts_with("2번째 줄"), "{why}");
     }

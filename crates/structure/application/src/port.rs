@@ -89,7 +89,7 @@ pub trait CoveragePort {
     /// 소스에 적은 `package`. JVM 의 보고서는 파일의 자리 대신 이것을 적는다.
     fn package(&self, text: &str) -> String;
     /// 보고서에 이름만 있고 아무것도 적히지 않은 TypeScript 에, 도구가 적지 않는 실행 코드가 있는가.
-    fn runs_unseen(&self, text: &str) -> bool;
+    fn runs_unseen(&self, path: &str, text: &str) -> bool;
     /// 이 소스가 부르는 다른 파일의 모듈. `within_tests` 면 이 소스부터 테스트에서만 부르는 것이다. Rust 가 아니면 비어 있다.
     fn modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<Module>, String>;
     /// 소스 안에 함께 적은 테스트의 줄 번호.

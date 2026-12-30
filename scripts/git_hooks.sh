@@ -560,8 +560,8 @@ notice() {
     return 0
   fi
   [ -z "$(other_hooks "$top")" ] || return 0
-  if ours "$top" && outdated "$top"; then
-    echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있고, 옛 버전이라 켜도 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 알리고, 올려서 켜도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
+  if ours "$top" && { outdated "$top" || without_coverage "$top"; }; then
+    echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있고, 옛 버전이라 켜도 비밀 파일이 든 커밋이나 테스트가 모자란 커밋을 막지 못한다. 사용자에게 알리고, 올려서 켜도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
   elif ours "$top"; then
     echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있다. 사용자에게 알리고, 켜도 된다고 하면 다음을 실행한다: sh \"$home/scripts/git_hooks.sh\" on \"$top\""
   else

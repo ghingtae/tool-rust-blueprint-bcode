@@ -332,6 +332,39 @@ class CoverageHook(unittest.TestCase):
         self.write("report.info", "")
         self.assertNotEqual(0, self.commit().returncode)
 
+    def test_a_report_is_read_wherever_and_however_the_tool_writes_it(self):
+        python, java = self.PATHS["rule"], "src/ordering/domain/Rule.java"
+        lcov = lambda hit: f"SF:{python}\n" + "".join(f"DA:{n},{int(n <= hit)}\n" for n in range(1, 11)) + "end_of_record\n"
+        swift = lambda hit: json.dumps({"type": "llvm.coverage.json.export", "data": [{"files": [{"filename": python, "segments": [], "summary": {"lines": {"count": 10, "covered": hit}}}]}]})
+        lines = lambda hit: "".join(f'<line nr="{n}" mi="{int(n > hit)}" ci="{int(n <= hit)}"/>' for n in range(1, 11))
+        jacoco = lambda hit: f'<report name="a"><package name="ordering/domain"><sourcefile name="Rule.java">{lines(hit)}<counter type="LINE" missed="{10 - hit}" covered="{hit}"/></sourcefile></package></report>'
+        for lang, source, text, reports in (
+            ("python", python, "def f():\n    return 1\n", (("web/lcov.info", lcov), ("a.json", swift), ("swift/a.json", swift))),
+            ("java", java, "package ordering.domain;\n\npublic final class Rule {}\n", (("a.xml", jacoco), ("java/a.xml", jacoco))),
+        ):
+            self.setUp()
+            self.write("archcheck.toml", f'contexts = ["ordering"]\n[[root]]\npath = "src"\nlang = "{lang}"\n')
+            self.install(test='sh put.sh "$BCODE_COVERAGE"')
+            self.write(source, text)
+            for name, report in reports:
+                for hit in (10, 1):
+                    with self.subTest(name, hit=hit):
+                        self.write("put.sh", f'mkdir -p "$1/{Path(name).parent}" && cp report "$1/{name}"\n')
+                        self.write("report", report(hit))
+                        self.git("add", "-A")
+                        r = self.run_in("sh", ".githooks/run.sh", "pre-commit")
+                        self.assertEqual(hit == 10, r.returncode == 0, r.stderr + r.stdout)
+                        self.assertIn(f"전체 {hit * 10}.0%", r.stderr)
+
+    def test_an_old_check_that_is_off_is_renewed_before_it_is_turned_on(self):
+        self.install()
+        old = self.repo / ".githooks/run.sh"
+        old.write_text("\n".join(line for line in old.read_text().splitlines() if "coverage.toml" not in line))
+        self.git("config", "--unset", "core.hooksPath")
+        told = self.run_in("sh", str(SCRIPT), "notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout
+        self.assertIn(" install ", told)
+        self.assertNotIn(" on ", told)
+
     def test_a_low_share_is_not_pushed(self):
         """커밋 전 검사를 거치지 않은 커밋도 올리기 전에 막는다."""
         self.install()

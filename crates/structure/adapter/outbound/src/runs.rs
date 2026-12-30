@@ -31,7 +31,7 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
 }
 
 /// TypeScript 의 도구가 줄도 함수도 분기도 적지 않는데 모듈을 부를 때 실행되는 것. `export default load()` 와 `class A extends mixin() {}` 다.
-pub(crate) fn runs_unseen(text: &str) -> bool {
+pub(crate) fn runs_unseen(path: &str, text: &str) -> bool {
     let is_name = |c: char| c.is_alphanumeric() || "_$".contains(c);
     // `${...}` 의 속은 비워 두었으므로 부르는 것으로 본다.
     let calls = |text: &str| {
@@ -63,36 +63,61 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
             let first = what.split(|c| !is_name(c)).next().unwrap_or("");
             ["class", "abstract", "function", "async", "interface"].contains(&first) && !what.starts_with("async.")
         };
-        // 다른 값에서 읽어 오는 것(`window.location.origin`, `window["location"]`).
-        let reads = |value: &str| {
-            let by_key = value.match_indices('[').any(|(at, _)| {
-                let before = value.get(..at).unwrap_or("");
-                before.ends_with(|c| is_name(c) || c == ')' || c == ']')
-            });
-            by_key
-                || value.match_indices('.').any(|(at, _)| {
-                    let before = value.get(..at).unwrap_or("").trim_end_matches('?');
-                    let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
-                    // `1.5` 와 `...a` 의 점은 읽는 것이 아니다.
-                    before.ends_with([')', ']', '}']) || name.starts_with(|c: char| is_name(c) && !c.is_ascii_digit())
-                })
-        };
-        // `<button />` 는 화면을 만드는 함수를 부른다. 크기를 견주는 `<` 앞에는 다른 값이 있다.
-        let makes_view = |value: &str| {
-            let value = without_type_arguments(value);
-            value.match_indices('<').any(|(at, _)| {
-                let before = value.get(..at).unwrap_or("").trim_end();
-                let after = value.get(at + 1..).unwrap_or("");
-                (before.is_empty() || before.ends_with(['(', '[', '{', ',', ':', '?', '&', '|']))
-                    && after.starts_with(|c| is_name(c) || c == '>')
-            })
-        };
         let extended = statement.split('{').next().and_then(|header| header.split_once(" extends "));
-        exported.is_some_and(|value| {
-            let value = &without_casts(value);
-            !declares(value) && (calls(value) || reads(value) || makes_view(value))
-        }) || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
+        exported.is_some_and(|value| !declares(value) && !does_nothing(&without_casts(value), path))
+            || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
     })
+}
+
+/// 부를 때 하는 일이 없음이 확실한 값인가: 글자, 숫자, 이름 하나, 그것만 든 객체와 배열, 숫자끼리의 계산.
+/// 나머지는 모두 실행된다고 본다. 실행되는 모양은 끝이 없고, 잘못 물었으면 값에 이름을 붙여 도구가 재게 할 수 있다.
+fn does_nothing(value: &str, path: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || "_$".contains(c);
+    let mut value = without_type_arguments(value);
+    // `<number>1` 은 타입이다. .tsx 에서는 `<` 로 시작하는 값이 화면이다.
+    if !path.ends_with('x') {
+        while let Some((before, rest)) = value.split_once('<').filter(|(before, _)| starts_a_value(before)) {
+            let Some((_, after)) = rest.split_once('>') else { return false };
+            value = format!("{before}{after}");
+        }
+    }
+    let asks = value.char_indices().any(|(at, c)| {
+        let before = value.get(..at).unwrap_or("");
+        match c {
+            '`' => true,
+            '(' => before.trim_end().ends_with(|c| is_name(c) || ")]}>.".contains(c)),
+            '[' => before.ends_with(|c| is_name(c) || ")]\"".contains(c)),
+            _ => false,
+        }
+    });
+    !asks
+        && value.split([',', '{', '}', '[', ']']).all(|part| {
+            // `new: 1` 의 new 는 이름이다.
+            let part = match part.split_once(':') {
+                Some((key, value)) if key.trim().chars().all(|c| is_name(c) || c == '"') => value,
+                _ => part,
+            };
+            let part = part.trim();
+            let part = part.strip_prefix("...").unwrap_or(part);
+            let words = || part.split(|c| !is_name(c) && c != '.').filter(|word| !word.is_empty());
+            let is_number = |word: &str| word.trim_start_matches('.').starts_with(|c: char| c.is_ascii_digit());
+            let operates = words().any(|word| ["typeof", "new", "await", "void", "delete", "in", "instanceof"].contains(&word));
+            let reads = words().any(|word| word.contains('.') && !is_number(word));
+            let names = words().any(|word| !is_number(word) && !["true", "false", "null", "undefined"].contains(&word));
+            // `x!` 의 `!` 는 타입이다.
+            let computes = part
+                .trim_end_matches('!')
+                .contains(['!', '~', '=', '?', '&', '|', '^', '<', '>', '+', '-', '*', '/', '%']);
+            !operates && !reads && !(names && computes)
+        })
+}
+
+/// 이 글 다음에 값이 오는가. 값 뒤에 온 `/` 와 `<` 는 계산이다.
+fn starts_a_value(before: &str) -> bool {
+    let before = before.trim_end();
+    before.is_empty()
+        || before.ends_with(['(', '[', '{', '=', ',', ':', '?', '!', '&', '|', ';'])
+        || ["=>", "default", "return"].iter().any(|word| before.ends_with(word))
 }
 
 /// `as A.B[]` 와 `satisfies C` 를 뺀 글. 타입은 실행되지 않는다. 한 줄로 이은 글을 받는다.
@@ -165,10 +190,18 @@ fn python_runs(text: &str) -> bool {
     // r"""...""" 도 설명 글이다.
     let whole = kept.trim_start();
     let start = whole.trim_start_matches(['r', 'R', 'u', 'U']);
-    let described = ["\"\"\"", "'''", "\"", "'"]
-        .iter()
-        .find_map(|quote| start.strip_prefix(quote)?.split_once(quote));
-    let rest = described.map_or(whole, |(_, rest)| rest);
+    let described = ["\"\"\"", "'''", "\"", "'"].iter().find_map(|quote| {
+        let inside = start.strip_prefix(quote)?;
+        // `\"` 는 글자다.
+        let mut escaped = false;
+        let end = inside.char_indices().find(|(at, c)| {
+            let ends = !escaped && inside.get(*at..).is_some_and(|rest| rest.starts_with(quote));
+            escaped = !escaped && *c == '\\';
+            ends
+        })?;
+        inside.get(end.0 + quote.len()..)
+    });
+    let rest = described.unwrap_or(whole);
     // `...` 는 자리만 채운다. coverage.py 도 세지 않는다.
     rest.lines()
         .filter_map(|line| line.split('#').next())
@@ -222,12 +255,8 @@ fn bare(lang: Lang, text: &str) -> String {
 /// TypeScript 의 정규식 뒤의 글. 앞에 값이 있으면 나누기이고, `</a>` 와 `<a />` 는 화면이다.
 fn after_pattern<'a>(before: &str, text: &'a str) -> Option<&'a str> {
     let inside = text.strip_prefix('/')?;
-    let before = before.trim_end();
-    let starts_value = before.is_empty()
-        || before.ends_with(['(', '[', '{', '=', ',', ':', '?', '!', '&', '|', ';'])
-        || ["=>", "default", "return"].iter().any(|word| before.ends_with(word));
     let (mut in_set, mut escaped) = (false, false);
-    for (at, c) in inside.char_indices().take_while(|(_, c)| starts_value && *c != '\n') {
+    for (at, c) in inside.char_indices().take_while(|(_, c)| starts_a_value(before) && *c != '\n') {
         match c {
             _ if escaped => escaped = false,
             '\\' => escaped = true,
@@ -581,6 +610,7 @@ mod tests {
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\n...  # 아직 없다\n"),
+            (Lang::Python, "\"a \\\"b\\\" c.\"\n"),
             (Lang::Java, "interface A {\n  int PORT = Defaults.PORT;\n}\n"),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
         ];
@@ -696,11 +726,16 @@ mod tests {
             "export default (a as B) || load()\n",
             "export default /a/.exec(b)\n",
             "export default a / load() / 2\n",
+            "export default typeof window !== 'undefined'\n",
+            "import x from './x'\nexport default x < 1\n",
+            "export default { a: !x }\n",
+            "export default 'a' in b\n",
+            "export default (a) + 1\n",
             "export default a as B || load()\n",
             "export default { a: 1 as B.C, b: load() }\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
         ] {
-            assert!(runs_unseen(text), "{text}");
+            assert!(runs_unseen("a.tsx", text), "{text}");
         }
         for text in [
             "export default { a: 'load()' } as const\n",
@@ -716,7 +751,10 @@ mod tests {
             "export default null as Models.Item | null\n",
             "export default { a: [] as Models.Item[], b: null as (() => void) | null } as Models.State<string>\n",
             "export default { a: 1 } as const satisfies Models.State\n",
-            "import x from './x'\nexport default x < 1\n",
+            "export default <number>123\n",
+            "export default { a: <A.B>{}, b: -1, c: x, 'd-e': [true, null] }\n",
+            "export default 60 * 60 * 24\n",
+            "import x from './x'\nexport default x!\n",
             "export default /^foo(bar|baz)$/i\n",
             "export default { a: /[/(]a.b\\/c()/g, b: 4 / 2 }\n",
             "export class A extends React.Component {}\n",
@@ -724,7 +762,7 @@ mod tests {
             "export default function (a = 1) {}\n",
             "export default interface A { f(): void }\n",
         ] {
-            assert!(!runs_unseen(text), "{text}");
+            assert!(!runs_unseen("a.ts", text), "{text}");
         }
     }
 

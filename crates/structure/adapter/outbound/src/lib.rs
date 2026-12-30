@@ -53,8 +53,8 @@ impl CoveragePort for CoverageReports {
         runs::package(text)
     }
 
-    fn runs_unseen(&self, text: &str) -> bool {
-        runs::runs_unseen(text)
+    fn runs_unseen(&self, path: &str, text: &str) -> bool {
+        runs::runs_unseen(path, text)
     }
 
     fn modules(&self, lang: Lang, text: &str, within_tests: bool) -> Result<Vec<Module>, String> {
