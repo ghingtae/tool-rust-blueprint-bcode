@@ -249,41 +249,52 @@ fn has_function_value(code: &str) -> bool {
         let after = code.get(at + word.len()..).unwrap_or("");
         !after.starts_with(is_name) && !after.trim_start().starts_with(['(', '<'])
     });
-    made || code.match_indices('(').any(|(at, _)| {
-        let before = code.get(..at).unwrap_or("").trim_end();
-        let given = code.get(at + 1..).unwrap_or("");
-        let rest = after_close(given, '(', ')');
-        let inside = given.get(..given.len() - rest.len()).unwrap_or("").trim_end_matches(')').trim();
-        let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
-        // `@available(iOS 17, *)`, `@objc(a:)`, `#selector(a(_:))` 는 값이 아니다.
-        let owner = before.strip_suffix(name).unwrap_or("");
-        if owner.ends_with(['@', '#']) || name == "available" {
-            return false;
-        }
-        // 조건을 클로저로 감싸 받는다.
-        if ["assert", "precondition"].contains(&name) && !owner.ends_with('.') {
-            return true;
-        }
-        let selects = owner.rsplit_once("#selector(").is_some_and(|(_, since)| !since.contains(')'));
-        let named = !selects && inside.ends_with(':') && inside.chars().all(|c| is_name(c) || c == ':');
-        let takes = owner.ends_with('.') && TAKES.contains(&name);
-        named
-            || inside.split(',').enumerate().any(|(at, part)| {
-                // `by: >` 의 이름을 뗀다.
-                let (label, part) = part.split_once(':').map_or(("", part), |(label, value)| (label.trim(), value));
-                let part = part.trim();
-                // `contains(Flags.debug)` 와 `reduce(Money.zero, add)` 의 앞의 것은 함수가 아니라 값이다.
-                let takes = takes
-                    && match name {
-                        "map" | "flatMap" | "compactMap" | "mapValues" | "compactMapValues" | "filter" | "forEach" | "allSatisfy" => true,
-                        "reduce" => at > 0,
-                        _ => ["where", "by", "while", "whereSeparator"].contains(&label),
-                    };
-                let operator = !part.is_empty() && part.chars().all(|c| "+-*/<>=!&|%^~".contains(c));
-                let member = part.contains('.') && part.starts_with(char::is_uppercase) && part.chars().all(|c| is_name(c) || c == '.');
-                operator || (takes && (part.starts_with('\\') || member))
-            })
-    })
+    // `let a: (String) -> Int = \String.count`. 타입이 함수면 키 경로가 클로저가 된다.
+    let converted = code.match_indices('\\').any(|(at, _)| {
+        let declared = code.get(..at).unwrap_or("").trim_end().strip_suffix('=');
+        declared.is_some_and(|before| before.rsplit(['\n', ';', '{']).next().is_some_and(|before| before.contains("->")))
+    });
+    made || converted
+        || code.match_indices('(').any(|(at, _)| {
+            let before = code.get(..at).unwrap_or("").trim_end();
+            let given = code.get(at + 1..).unwrap_or("");
+            let rest = after_close(given, '(', ')');
+            let inside = given.get(..given.len() - rest.len()).unwrap_or("").trim_end_matches(')').trim();
+            let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
+            // `@available(iOS 17, *)`, `@objc(a:)`, `#selector(a(_:))` 는 값이 아니다.
+            let owner = before.strip_suffix(name).unwrap_or("");
+            if owner.ends_with(['@', '#']) || name == "available" {
+                return false;
+            }
+            // 조건을 클로저로 감싸 받는다. 같은 이름의 메서드와 선언은 아니다.
+            let built_in = owner.ends_with("Swift.") || !(owner.ends_with('.') || owner.trim_end().ends_with("func"));
+            if built_in && ["assert", "precondition"].contains(&name) {
+                return true;
+            }
+            let selects = owner.rsplit_once("#selector(").is_some_and(|(_, since)| !since.contains(')'));
+            let named = !selects && inside.ends_with(':') && inside.chars().all(|c| is_name(c) || c == ':');
+            let takes = owner.ends_with('.') && TAKES.contains(&name);
+            named
+                || inside.split(',').enumerate().any(|(at, part)| {
+                    // `by: >` 의 이름을 뗀다.
+                    let (label, part) = part.split_once(':').map_or(("", part), |(label, value)| (label.trim(), value));
+                    let part = part.trim().trim_start_matches('(');
+                    // 함수를 받는 이름이면 어느 함수든 키 경로가 클로저가 된다(`Dictionary(grouping: a, by: \.count)`).
+                    let by_name = ["where", "by", "while", "whereSeparator"].contains(&label);
+                    // `contains(Flags.debug)` 와 `reduce(Money.zero, add)` 의 앞의 것은 함수가 아니라 값이다.
+                    let takes = takes
+                        && match name {
+                            "map" | "flatMap" | "compactMap" | "mapValues" | "compactMapValues" | "filter" | "forEach" | "allSatisfy" => {
+                                true
+                            }
+                            "reduce" => at > 0,
+                            _ => by_name,
+                        };
+                    let operator = !part.is_empty() && part.chars().all(|c| "+-*/<>=!&|%^~".contains(c));
+                    let member = part.contains('.') && part.starts_with(char::is_uppercase) && part.chars().all(|c| is_name(c) || c == '.');
+                    operator || (part.starts_with('\\') && (takes || by_name)) || (takes && member)
+                })
+        })
 }
 
 /// `package com.shop.ordering;` 의 이름. 적지 않았으면 빈 글이다.
@@ -521,7 +532,9 @@ fn statements(code: &str) -> Vec<String> {
         let calls_it = line.starts_with(['(', '[', '`'])
             && found
                 .last()
-                .and_then(|last| last.trim().strip_prefix("export default "))
+                .and_then(|last| last.trim().strip_prefix("export default"))
+                .filter(|what| what.starts_with(char::is_whitespace))
+                .map(str::trim_start)
                 .is_some_and(|what| {
                     !["interface", "class", "abstract", "function", "async"]
                         .contains(&what.split([' ', '(', '{', '*', '<']).next().unwrap_or(""))
@@ -796,7 +809,15 @@ fn gives_one_value(rest: &str) -> bool {
     let inside = body.strip_prefix('(').and_then(|inside| inside.strip_suffix(')'));
     let value = inside.unwrap_or(body).trim();
     let number = value.strip_prefix('-').unwrap_or(value);
-    let is_number = number.starts_with(|c: char| c.is_ascii_digit()) && number.chars().all(|c| is_name(c) || c == '.');
+    // `1e-6` 은 수 하나이고 `0xe-1` 은 뺄셈이다. `0..10` 은 범위다.
+    let number = if number.starts_with("0x") {
+        number.to_owned()
+    } else {
+        number.to_lowercase().replacen("e-", "e", 1).replacen("e+", "e", 1)
+    };
+    let is_number = number.starts_with(|c: char| c.is_ascii_digit())
+        && number.chars().all(|c| is_name(c) || c == '.')
+        && number.matches('.').count() < 2;
     let is_path = value.chars().all(|c| is_name(c) || c == ':') && (!value.is_empty() || inside.is_some());
     // 글자의 안은 이미 비웠다. `b"a"` 는 `b""` 다.
     let is_text = ["", "b", "r", "br", "c"]
@@ -862,6 +883,14 @@ mod tests {
             (Lang::Rust, "pub static L: fn() -> i8 = || -1;\n"),
             (Lang::Rust, "pub static L: fn() = || ();\n"),
             (Lang::Rust, "pub static L: fn() -> f64 = || 1.5;\n"),
+            (Lang::Rust, "pub static L: fn() -> f64 = || 1e-6;\n"),
+            (Lang::Rust, "pub static L: fn() -> f64 = || -2.5E+6;\n"),
+            (Lang::Swift, "protocol P { func assert(_ b: Bool) }\n"),
+            (Lang::Swift, "enum T { static let a = \\String.count }\n"),
+            (Lang::Swift, "enum T { static let a: KeyPath<String, Int> = \\.count }\n"),
+            (Lang::Swift, "enum T { static let a = [\\String.count] }\n"),
+            (Lang::Swift, "enum T { static let a = \"ab\"[keyPath: \\.count] }\n"),
+            (Lang::Swift, "enum T { static let a = Field(\\String.count) }\n"),
             (Lang::Rust, "pub static L: fn() -> u8 = || (1);\n"),
             (Lang::Rust, "pub static L: fn() -> u8 = || b'a';\n"),
             (Lang::Rust, "pub static L: fn() -> char = || 'a';\n"),
@@ -959,6 +988,16 @@ mod tests {
             (Lang::Rust, "pub static L: LazyLock<Vec<u8>> = LazyLock::new(|| vec![1]);\n"),
             (Lang::Rust, "pub static L: LazyLock<u8> = LazyLock::new(|| { 1 });\n"),
             (Lang::Rust, "pub static L: fn(&(u8, u8)) -> u8 = |a| a.0;\n"),
+            (Lang::Rust, "pub static L: fn() -> Range<u8> = || 0..10;\n"),
+            (Lang::Rust, "pub static L: fn() -> RangeFrom<u8> = || 0..;\n"),
+            (Lang::Rust, "pub static L: fn() -> u8 = || 0xe-1;\n"),
+            (Lang::Swift, "enum T { static let a: Void = Swift.precondition(1 < 2) }\n"),
+            (
+                Lang::Swift,
+                "enum T { static let a = Dictionary(grouping: [\"a\"], by: \\String.count) }\n",
+            ),
+            (Lang::Swift, "enum T { static let a = [\"a\"].prefix(while: (\\.isEmpty)) }\n"),
+            (Lang::Swift, "enum T { static let a: (String) -> Int = \\String.count }\n"),
             (Lang::Rust, "pub static L: fn() -> (u8, u8) = || (1, 2);\n"),
             (Lang::Rust, "pub static L: fn() -> Option<u8> = || Some(1);\n"),
             (Lang::Rust, "pub static L: fn() -> &'static u8 = || &1;\n"),
@@ -1102,6 +1141,8 @@ mod tests {
             "export default x\n  .load()\n",
             "export default css`padding: 12px;`\n",
             "export default css\n`padding: 12px;`\n",
+            "export default\ncss\n`padding: 12px;`\n",
+            "export default\tcss\n`padding: 12px;`\n",
             "export default css `padding: 12px;`\n",
             "export default styled.div\n`padding: 12px;`\n",
             "export default { url: window.location.origin + '/api' }\n",

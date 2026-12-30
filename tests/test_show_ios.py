@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import shlex
 import shutil
 import subprocess
@@ -99,6 +100,7 @@ for given in "$@"; do
   line="$line${line:+ }$given"
 done
 echo "$line" >> "$FAKE/builds"
+env > "$FAKE/environment"
 case "$*" in
   *-showBuildSettings*)
     # 설정을 다시 읽는 사이 다른 실행이 같은 자리에 빌드한다.
@@ -273,6 +275,9 @@ class ShowIos(unittest.TestCase):
             "$(configuration) $(app) $(scheme) $(log)": "mine-1 mine-2 mine-3 mine-4",
             "$(CONFIGURATION:default=b)": "Staging",
             "$(CONFIGURATION:default=a/b:upper)": "STAGING",
+            # $$ 는 글자라 다음의 괄호를 열지 않는다.
+            "$(NOT_SET:default=$$(NAME:lower))": "$(NAME)",
+            "$(CDPATH:default=prod)": "prod",
             "$(CONFIGURATION:default=$(URL):upper)": "STAGING",
             "$CONFIGURATION/$CONFIGURATION앱:lower": "Staging/Staging앱:lower",
             "$NOT_SET $CONFIGURATION.x $1 cost$": "$NOT_SET $CONFIGURATION.x $1 cost$",
@@ -297,12 +302,51 @@ class ShowIos(unittest.TestCase):
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual({"SIMCTL_CHILD_A": filled}, json.loads((self.home / "launched").read_text())[1])
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
-        (self.schemes / "App.xcscheme").write_text(run.format("$(NAME:dir)"))
-        (self.home / "log").write_text("")
-        r = self.ios("open", str(self.project), "App")
+        for value in ("$(NAME:dir)", "$(NAME:default=foo:file)", "$(NAME:default=foo:relativeto=/a)", "$(NAME:default=foo:quote)", "$(NAME:default=foo:standardizepath)", "$(NAME:default=a:base)", "$(NAME:default=a:suffix)"):
+            with self.subTest(value):
+                (self.schemes / "App.xcscheme").write_text(run.format(value))
+                (self.home / "log").write_text("")
+                r = self.ios("open", str(self.project), "App")
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("바꿀 줄 모른다", r.stderr)
+                self.assertNotIn("simctl launch", self.log())
+
+    def test_xcodebuild_gets_the_environment_as_it_was(self):
+        """빌드 설정도 셸의 환경 변수를 읽는다. 스크립트가 안에서 쓰는 변수가 그것을 바꾸지 않는다."""
+        text = re.sub("'[^']*'", "''", SCRIPT.read_text(encoding="utf-8"))
+        used = set(re.findall(r"(?:^|[\s;(])([A-Za-z_]+)=", text)) - {"CDPATH", "IFS"}
+        self.assertGreater(len(used), 20)
+        theirs = {name.replace("show_", ""): "부른 쪽" for name in used} | {"CDPATH": "/부른/쪽"}
+        r = self.ios("open", str(self.project), "App", **theirs)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("", r.stderr)
+        got = dict(line.split("=", 1) for line in (self.home / "environment").read_text().splitlines() if "=" in line)
+        self.assertEqual([], [name for name in theirs if got.get(name) != theirs[name]])
+
+    def test_the_folder_given_is_the_one_opened(self):
+        """CDPATH 가 있으면 cd 는 다른 자리의 같은 이름으로 가고, 간 자리를 출력한다."""
+        (self.home / "다른 자리/내 앱").mkdir(parents=True)
+        env = os.environ | {"FAKE": str(self.home), "PATH": f"{self.home}/bin:{os.environ['PATH']}", "CDPATH": str(self.home / "다른 자리")}
+        r = subprocess.run(["sh", str(SCRIPT), "open", self.project.name, "App"], cwd=self.home, env=env, capture_output=True, text=True)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(r.stdout.startswith("기기 NEW\n"), r.stdout)
+
+    def test_nothing_is_left_when_the_build_fails(self):
+        """임시 폴더에는 앱의 실행 설정이 들어 있다."""
+        left = self.home / "tmp"
+        left.mkdir()
+        # macOS 의 mktemp 는 TMPDIR 을 따르지 않는다.
+        fake = self.home / "bin/mktemp"
+        fake.write_text(f'#!/bin/sh\nexec "{shutil.which("mktemp")}" "$@" "$FAKE/tmp/XXXXXX"\n')
+        fake.chmod(0o755)
+        r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("바꿀 줄 모른다", r.stderr)
-        self.assertNotIn("simctl launch", self.log())
+        self.assertEqual(1, len(list(left.iterdir())), "알려 준 빌드 기록만 남는다")
+        self.assertEqual([], [one for one in left.iterdir() if one.is_dir()])
+
+    def test_a_trace_does_not_show_the_environment(self):
+        r = subprocess.run(["sh", "-x", str(SCRIPT)], env={"PATH": os.environ["PATH"], "TOKEN": "example-token"}, capture_output=True, text=True)
+        self.assertFalse("example-token" in r.stdout + r.stderr, "환경 변수의 값이 나왔다")
 
     def test_the_app_gets_the_values_it_was_built_with(self):
         """스킴의 Pre-action 이 빌드하면서 서버를 바꾼다."""

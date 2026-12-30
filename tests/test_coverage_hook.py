@@ -287,7 +287,7 @@ class CoverageHook(unittest.TestCase):
     def test_a_command_written_on_one_line_is_read_to_its_end(self):
         self.install(test="true")
         commands = self.repo / ".githooks/commands.sh"
-        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('  run_tests() {\n    true\n  }\n  build() {\n    echo "$BCODE_COVERAGE"\n  }', False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True), ('run_tests ( ) {\n  echo "$BCODE_COVERAGE"\n}', True), ('  run_tests() { cp a "$BCODE_COVERAGE/"; }', True)):
+        for written, on in (("run_tests() { :; }", False), ("run_tests() { :; } # 아직 없다", False), ('  run_tests() {\n    true\n  }\n  build() {\n    echo "$BCODE_COVERAGE"\n  }', False), ('run_tests () {\n  echo "$BCODE_COVERAGE"\n}', True), ('run_tests ( ) {\n  echo "$BCODE_COVERAGE"\n}', True), ('  run_tests() { cp a "$BCODE_COVERAGE/"; }', True), ("run_tests ( ) (\n  true\n)", False), ("run_tests ( ) { :; };", False), ("run_tests()\n{\n  true\n}", False), ('run_tests() (\n  echo "$BCODE_COVERAGE"\n)', True)):
             with self.subTest(written):
                 # 앞에서 만든 기준이 남아 있으면 install 이 다시 보지 않는다.
                 self.rule.unlink(missing_ok=True)

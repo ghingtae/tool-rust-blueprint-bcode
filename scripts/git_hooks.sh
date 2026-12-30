@@ -194,9 +194,17 @@ makes_report() {
   sed -e 's/^#.*//' -e 's/[[:space:]]#.*//' "$1" |
     awk '
       # 들여 쓴 선언도 있다. 여는 줄과 같은 칸의 } 에서 끝난다.
-      !on && /^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)/ { on = 1; match($0, /^[[:space:]]*/); close_at = substr($0, 1, RLENGTH) "}" }
+      # 몸통은 { } 나 ( ) 로 묶는다. 한 줄에 닫으면 그 줄이 끝이다.
+      !on && /^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)/ {
+        on = 1; match($0, /^[[:space:]]*/); indent = substr($0, 1, RLENGTH)
+        body = $0; sub(/^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)[[:space:]]*/, "", body)
+        close_at = indent (substr(body, 1, 1) == "(" ? ")" : "}")
+        print
+        if (body ~ /^.+[})][;[:space:]]*$/) exit
+        next
+      }
       on { print }
-      on && (index($0, close_at) == 1 || /^[[:space:]]*run_tests.*}[[:space:]]*$/) { exit }' | grep -q BCODE_COVERAGE
+      on && index($0, close_at) == 1 { exit }' | grep -q BCODE_COVERAGE
 }
 
 # 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.

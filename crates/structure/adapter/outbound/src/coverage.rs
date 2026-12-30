@@ -61,27 +61,32 @@ impl<'a> Record<'a> {
         let (kind, data) = line.split_once(':').unwrap_or((line, ""));
         let mut parts = data.split(',');
         match kind {
-            "FN" => {
-                if let (Some(at), Some(name)) = (number(parts.next()), parts.next_back()) {
+            "FN" => match (number(parts.next()), parts.next_back()) {
+                (Some(at), Some(name)) if !name.is_empty() => {
                     self.functions.insert(name, at);
                     self.starts.entry(at).or_default();
-                } else {
-                    self.unread = Some(line);
                 }
-            }
+                _ => self.unread = Some(line),
+            },
             "FNDA" => {
-                let called = number(parts.next()).is_some_and(|times| times > 0);
-                if let Some(at) = parts.next().and_then(|name| self.functions.get(name)) {
-                    *self.starts.entry(*at).or_default() |= called;
-                }
-            }
-            "BRDA" => {
-                if let Some(at) = number(parts.next()) {
-                    *self.starts.entry(at).or_default() |= number(parts.next_back()).is_some_and(|times| times > 0);
-                } else {
+                let Some(times) = number(parts.next()) else {
                     self.unread = Some(line);
+                    return;
+                };
+                if let Some(at) = parts.next().and_then(|name| self.functions.get(name)) {
+                    *self.starts.entry(*at).or_default() |= times > 0;
                 }
             }
+            // 줄, 묶음, 가지, 횟수. 부르지 않은 함수의 가지는 횟수가 `-` 다.
+            "BRDA" => match (number(parts.next()), data.split(',').count() > 3, parts.next_back()) {
+                (Some(at), true, Some("-")) => {
+                    self.starts.entry(at).or_default();
+                }
+                (Some(at), true, times) if number(times).is_some() => {
+                    *self.starts.entry(at).or_default() |= number(times) != Some(0);
+                }
+                _ => self.unread = Some(line),
+            },
             _ => {}
         }
     }
@@ -294,7 +299,16 @@ mod tests {
             assert_eq!(Lines { covered, total }, found[0].hits.lines(), "{text}");
         }
         // 줄이 0 이면 함수와 분기가 결과가 된다. 읽지 못하고 넘기면 재지 않은 파일이 빠진다.
-        for broken in ["FN:f\n", "BRDA:a,0,0,1\n", "FN:\n"] {
+        for broken in [
+            "FN:f\n",
+            "FN:\n",
+            "FN:1\n",
+            "FN:1,\n",
+            "FN:1,f\nFNDA:a,f\n",
+            "BRDA:a,0,0,1\n",
+            "BRDA:1,0,1\n",
+            "BRDA:1,0,0,a\n",
+        ] {
             assert!(report(&format!("SF:a.ts\n{broken}LF:0\nend_of_record\n")).is_err(), "{broken}");
             assert!(report(&format!("SF:a.ts\n{broken}DA:1,1\nend_of_record\n")).is_ok(), "{broken}");
         }
