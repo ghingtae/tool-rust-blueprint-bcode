@@ -53,7 +53,8 @@ pub(crate) fn sheet(plan: &Plan, timeline: &Timeline, table: &Table) -> Result<P
     let last = days.rows(&mut page, plan, table)?;
     days.bars(&mut page, last)?;
     page.when((TOP, 4), (last, 4), &format!("AND(ISNUMBER(D{TOP}),D{TOP}>0)"), bad())?;
-    page.sheet.insert_chart_with_offset(1, LEFT as u16 + 2, &chart(timeline), 0, 3)?;
+    page.sheet
+        .insert_chart_with_offset(1, LEFT as u16 + 2, &chart(plan, timeline), 0, 3)?;
     Ok(page)
 }
 
@@ -306,7 +307,7 @@ pub(crate) fn progress(plan: &Plan, timeline: &Timeline, table: &Table) -> Resul
 }
 
 /// 계획과 실제의 누적 진척률.
-fn chart(timeline: &Timeline) -> Chart {
+fn chart(plan: &Plan, timeline: &Timeline) -> Chart {
     let mut chart = Chart::new_line();
     chart.set_name("진척 그래프").set_width(693).set_height(278);
     chart
@@ -314,10 +315,14 @@ fn chart(timeline: &Timeline) -> Chart {
         .set_name("계획 대비 실제 진척률")
         .set_font(ChartFont::new().set_size(11).set_bold());
     let last = timeline.steps.len() as u32;
-    for (col, color, dash) in [(2, GRAY, ChartLineDashType::Dash), (3, NAVY, ChartLineDashType::Solid)] {
+    let begun = timeline.steps.iter().filter(|day| **day <= plan.today).count();
+    for (col, color, dash, points) in [
+        (2, GRAY, ChartLineDashType::Dash, timeline.steps.len()),
+        (3, NAVY, ChartLineDashType::Solid, begun),
+    ] {
         let mut marker = ChartMarker::new();
-        // 점이 하나면 선이 없다. 하루에 끝나는 계획도 보이게 점을 찍는다.
-        if last == 1 {
+        // 점이 하나면 선이 없다. 하루에 끝나는 계획과 첫날의 실제도 보이게 점을 찍는다.
+        if points <= 1 {
             marker
                 .set_type(ChartMarkerType::Circle)
                 .set_size(7)

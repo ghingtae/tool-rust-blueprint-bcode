@@ -3,6 +3,7 @@
 import datetime
 import functools
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -11,6 +12,7 @@ import unittest
 import xml.etree.ElementTree as ElementTree
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1] / "skills/wbs"
 BCODE = SKILL.parents[1] / "bin/bcode"
@@ -310,6 +312,10 @@ class WbsXlsx(unittest.TestCase):
         self.assertIn("없음", book.sheets["요구사항_대응"].values())
         rules = [rule.find(MAIN + "formula").text for rule in book.trees["요구사항_대응"].iter(MAIN + "cfRule")]
         self.assertIn('D2="없음"', rules)
+        red = next(rule for rule in book.trees["요구사항_대응"].iter(MAIN + "cfRule") if rule.find(MAIN + "formula").text == 'D2="없음"')
+        styles = ElementTree.fromstring(book.parts["xl/styles.xml"])
+        color = styles.find(f"{MAIN}dxfs")[int(red.get("dxfId"))].find(f"{MAIN}font/{MAIN}color").get("rgb")
+        self.assertEqual("FFC0392B", color)
 
     def test_markdown_ends_a_part_where_a_reader_sees_it_end(self):
         """작업이 말없이 빠지거나 범위 밖으로 가는 모양들이다."""
@@ -391,6 +397,24 @@ class WbsXlsx(unittest.TestCase):
         plan = {"off": {"weekdays": []}, "tasks": {"T1": {"start": at(0), "end": at(2), "done": at(2), "days": 1}, "T2": {"start": at(3), "end": at(120), "days": 3}}}
         cells = self.make(plan=plan).sheets["진척계산"]
         self.assertEqual("0.25", cells["D2"], "그 주의 수요일에 끝낸 것도 센다")
+
+    def test_a_week_does_not_count_the_next_one(self):
+        today = datetime.date.today()
+        begun = today - datetime.timedelta(days=today.weekday() + 14)
+        at = lambda days: (begun + datetime.timedelta(days=days)).isoformat()
+        sunday = serial((begun - today).days + 6)
+        plan = {"off": {"weekdays": []}, "tasks": {"T1": {"start": at(0), "end": at(7), "done": at(7), "days": 1}, "T2": {"start": at(8), "end": at(120), "days": 3}}}
+        cells = self.make(plan=plan).sheets["진척계산"]
+        self.assertEqual([(str(sunday), "0", "0"), (str(sunday + 7), "0.25", "0.25")], [tuple(cells[f"{col}{row}"] for col in "ACD") for row in (2, 3)])
+
+    def test_the_first_day_is_drawn_as_a_point(self):
+        """하루치만 있으면 선이 없다. 계획은 여러 날이라 선이 있다."""
+        plan = {"off": {"weekdays": []}, "tasks": {"T1": {"start": on(0), "end": on(0), "done": on(0)}, "T2": {"start": on(1), "end": on(5)}}}
+        chart = self.make(plan=plan).parts["xl/charts/chart1.xml"]
+        self.assertEqual(["none", "circle"], re.findall('<c:symbol val="(.*?)"/>', chart))
+        self.out.unlink()
+        plan["tasks"]["T1"] = {"start": on(-1), "end": on(-1), "done": on(-1)}
+        self.assertNotIn("circle", self.make(plan=plan).parts["xl/charts/chart1.xml"], "이틀째부터는 선이 있다")
 
     def test_the_state_that_was_wiped_is_told(self):
         book = self.make(plan=schedule())
@@ -690,6 +714,13 @@ class WbsXlsx(unittest.TestCase):
     def test_a_text_that_does_not_fit_is_told(self):
         self.refused("32,767자까지다", TASKS.replace("정액, 정률의", "가" * 32768))
 
+    def test_a_stored_text_is_not_longer_than_a_cell(self):
+        long = "#" + "a" * 32766
+        book = self.make(TASKS.replace("쿠폰 적용 API", long), schedule())
+        self.assertTrue(long in book.sheets["일정표"].values())
+        self.out.unlink()
+        self.refused("32,767자까지다", TASKS.replace("쿠폰 적용 API", "1" * 32767), schedule())
+
     def test_a_tiny_task_that_is_left_is_not_forgotten(self):
         plan = schedule()
         plan["tasks"]["T1"]["days"], plan["tasks"]["T2"]["days"] = 1000, 0.01
@@ -705,6 +736,14 @@ class WbsXlsx(unittest.TestCase):
         self.assertIn("다 쓰지 못했다", done.stderr)
         self.assertIn(f"덜 찬 채 남은 {self.out.name} 를 지우고", done.stderr)
         self.assertEqual("", done.stdout)
+        self.assertGreater(self.out.stat().st_size, 0)
+
+    def test_a_clock_that_failed_is_not_believed(self):
+        fake = self.home / "date"
+        fake.write_text("#!/bin/sh\necho 2027-01-01\nexit 1\n", encoding="utf-8")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{self.home}:{os.environ['PATH']}"):
+            self.refused("오늘 날짜를 알지 못했다", plan=schedule())
 
     def test_a_book_that_exists_is_kept(self):
         self.out.write_text("사람이 적은 것", encoding="utf-8")

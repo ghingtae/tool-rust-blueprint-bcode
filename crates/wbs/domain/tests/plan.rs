@@ -276,6 +276,20 @@ mod tests {
             ("상태 '거의 끝'", with("T2", |task| task.status = text("거의 끝"))),
             ("T2 의 impact 와 response", with("T2", |task| task.impact = "T1".to_owned())),
             ("X1 의 영향 작업(impact) T9", with("X1", |task| task.impact = "결제, T9".to_owned())),
+            ("X1 의 영향 작업(impact) T9", with("X1", |task| task.impact = "T9(구현)".to_owned())),
+            ("X1 의 영향 작업(impact) T9", with("X1", |task| task.impact = "T1/T9".to_owned())),
+            (
+                "요구사항 'PAY-01' 이 두 번 나온다",
+                with_more(Given {
+                    requirements: ["PAY-01", " PAY-01"]
+                        .map(|item| GivenRequirement {
+                            item: item.to_owned(),
+                            ..GivenRequirement::default()
+                        })
+                        .into(),
+                    ..Given::default()
+                }),
+            ),
             (
                 "위험 R1 의 영향 작업(impact) T9",
                 with_more(Given {

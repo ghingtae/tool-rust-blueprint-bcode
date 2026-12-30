@@ -79,6 +79,14 @@ impl Words {
         self.0.extend_from_slice(&more.0);
     }
 
+    /// 맨 앞의 번호. 'T2' 만 있거나 'T2:개발', 'T2는 나중에' 처럼 붙여 적었어도 번호다.
+    pub fn leading_id(&self) -> Option<Id> {
+        let letters = trimmed(&self.0);
+        let (id, length) = id_at(letters)?;
+        let goes_on = skip(letters, length).first().is_some_and(|one| one.shown.is_ascii_alphanumeric());
+        (!goes_on).then_some(id)
+    }
+
     pub(crate) fn after_id(&self) -> Option<(Id, Self)> {
         let letters = trimmed(&self.0);
         let (id, length) = id_at(letters)?;
@@ -95,6 +103,14 @@ impl Words {
 
 fn shown(letters: &[Letter]) -> String {
     letters.iter().map(|letter| letter.shown).collect::<String>().trim().to_owned()
+}
+
+/// 끝에 남은 문장 부호를 뺀 글. 코드로 적은 `docker build .` 의 마침표는 명령의 것이라 둔다.
+fn shown_without(letters: &[Letter], marks: &[char]) -> String {
+    let left = letters
+        .iter()
+        .rposition(|one| plain(one).is_none_or(|c| !c.is_whitespace() && !marks.contains(&c)));
+    shown(take(letters, left.map_or(0, |last| last + 1)))
 }
 
 /// 인용하지 않은 글자. 인용한 것은 무엇과도 같지 않다.
@@ -144,10 +160,36 @@ fn has_id(letters: &[Letter]) -> bool {
     })
 }
 
-/// 문장이 끝나거나 조건이 시작하는 곳까지.
+/// 문장이 끝나거나 조건이 시작하는 곳까지. '1.2' 의 점과 괄호 안의 점은 문장의 끝이 아니다.
 fn sentence(letters: &[Letter]) -> &[Letter] {
-    let end = (0..letters.len()).find(|&at| letters.get(at).and_then(plain) == Some('.') || begins(skip(letters, at), UNTIL));
-    take(letters, end.unwrap_or(letters.len()))
+    let digit = |at: Option<usize>| at.and_then(|at| letters.get(at)).is_some_and(|one| one.shown.is_ascii_digit());
+    let mut at = 0;
+    while let Some(one) = letters.get(at) {
+        let within = digit(at.checked_sub(1)) && digit(Some(at + 1));
+        if (plain(one) == Some('.') && !within) || begins(skip(letters, at), UNTIL) {
+            break;
+        }
+        let closed = if plain(one) == Some('(') {
+            skip(letters, at).iter().position(|one| plain(one) == Some(')'))
+        } else {
+            None
+        };
+        at += closed.unwrap_or(1);
+    }
+    take(letters, at)
+}
+
+/// '선행: 결제 심사', '선행 t1', '선행 X-02' 는 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
+fn means_to_wait(told: &[Letter]) -> bool {
+    let written = shown(sentence(told));
+    if let Some(rest) = written.strip_prefix(':') {
+        return !["", "없음", "-"].contains(&rest.trim());
+    }
+    let written = written.strip_prefix("작업").unwrap_or(&written).trim_start();
+    let number = written
+        .strip_prefix(['T', 't', 'X', 'x'])
+        .map(|rest| rest.trim_start_matches(['-', '_', ' ', '#']));
+    number.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// 번호와 잇는 말만 있으면 그 번호들이다. 다른 말이 섞였으면 `None` 이다.
@@ -197,7 +239,7 @@ impl Sentence {
             let next = starts(&rest, WAITS_FOR).find(|&at| at >= from);
             let Some(at) = next else { break };
             let told = skip(&rest, at + WAITS_FOR.chars().count());
-            if !has_id(sentence(told)) {
+            if !has_id(sentence(told)) && !means_to_wait(told) {
                 // '선행 연구' 처럼 번호가 없으면 여느 말이다.
                 from = at + 1;
                 continue;
@@ -225,17 +267,12 @@ impl Sentence {
             rest.drain(from..end);
         }
         let until = starts(&rest, UNTIL).next();
-        let name = shown(take(&rest, until.unwrap_or(rest.len())));
-        let name = name.trim_end_matches([' ', '.', '(']).to_owned();
+        let name = shown_without(take(&rest, until.unwrap_or(rest.len())), &['.', '(']);
         if name.is_empty() {
             return refuse!("{id} 의 이름이 없다");
         }
-        let until = until.map_or_else(String::new, |at| shown(skip(&rest, at + UNTIL.chars().count())));
-        Ok(Self {
-            name,
-            until: until.trim_end_matches([' ', '.']).to_owned(),
-            after,
-        })
+        let until = until.map_or_else(String::new, |at| shown_without(skip(&rest, at + UNTIL.chars().count()), &['.']));
+        Ok(Self { name, until, after })
     }
 }
 
@@ -301,6 +338,16 @@ mod tests {
             ("`선행 T9` 막기. 끝: `선행 T9` 를 막는다", "선행 T9 막기", "선행 T9 를 막는다", ""),
             ("`끝: ` 을 읽기. 끝: `끝: 가` 를 읽는다", "끝: 을 읽기", "끝: 가 를 읽는다", ""),
             ("쿠폰 계산. 끝:된다", "쿠폰 계산", "된다", ""),
+            ("빌드. 끝: `docker build .`. 선행 T1", "빌드", "docker build .", "T1"),
+            ("`foo(` (선행 T1). 끝: `.`", "foo(", ".", "T1"),
+            (
+                "쿠폰 계산. 선행: T1 (남은 일: API v1.2 점검. 배포)",
+                "쿠폰 계산. (남은 일: API v1.2 점검. 배포)",
+                "",
+                "T1",
+            ),
+            ("쿠폰 계산. 끝: 된다. 선행: 없음", "쿠폰 계산", "된다. 선행: 없음", ""),
+            ("선행 2027 연구. 끝: 글이 있다", "선행 2027 연구", "글이 있다", ""),
         ] {
             assert_eq!(Ok((name.to_owned(), until.to_owned(), after.to_owned())), read(text), "{text}");
         }
@@ -322,6 +369,12 @@ mod tests {
             "선행 T1 (결제) 와 X1",
             "선행 T1 (결제",
             "선행 `주문` 과 T1",
+            "선행: t1",
+            "선행 T-1",
+            "선행 작업 X-02",
+            "선행 `x 2`",
+            "선행: 결제 심사",
+            "선행 T1.2, T9",
         ] {
             let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));
             assert!(

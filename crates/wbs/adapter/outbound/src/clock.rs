@@ -24,6 +24,9 @@ impl ClockPort for LocalClock {
             date
         };
         let said = command.output().map_err(|why| format!("오늘 날짜를 알지 못했다: {why}"))?;
+        if !said.status.success() {
+            return Err(format!("오늘 날짜를 알지 못했다: {}", said.status));
+        }
         let text = String::from_utf8_lossy(&said.stdout);
         Day::parse(text.trim()).ok_or_else(|| format!("오늘 날짜를 알지 못했다: '{}'", text.trim()))
     }

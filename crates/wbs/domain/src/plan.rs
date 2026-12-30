@@ -255,7 +255,9 @@ fn items(text: &str) -> impl Iterator<Item = &str> {
 
 /// 없는 작업을 가리키면 '범위 밖'으로 옮긴 작업일 수 있다. 표에 남으면 있는 일로 보인다.
 fn only_known(name: &str, impact: &str, known: &BTreeSet<String>) -> Result<(), Refused> {
-    match items(impact).find(|one| Id::parse(one).is_some() && !known.contains(*one)) {
+    // 'T9(구현)', 'T10/T11' 에서도 번호를 찾는다.
+    let mut words = impact.split(|c: char| !c.is_ascii_alphanumeric());
+    match words.find(|one| Id::parse(one).is_some() && !known.contains(*one)) {
         Some(one) => refuse!("{name} 의 영향 작업(impact) {one} 가 할 일 목록에 없다"),
         None => Ok(()),
     }
@@ -411,9 +413,12 @@ fn named(text: &str, known: &BTreeSet<String>) -> Vec<String> {
 
 /// 작업과 요구사항 어느 쪽에 적었든 두 시트가 같게 보이게 잇는다.
 fn answer(given: Vec<GivenRequirement>, groups: &mut [PlannedGroup]) -> Result<Vec<Requirement>, Refused> {
-    let mut found = Vec::new();
+    let mut found: Vec<Requirement> = Vec::new();
     for one in given {
         let item = one.item.trim().to_owned();
+        if found.iter().any(|had| had.item == item) {
+            return refuse!("요구사항 '{item}' 이 두 번 나온다. 하나로 합친다");
+        }
         if item.is_empty() {
             return refuse!("요구사항에 이름(item)이 없다. 작업과 이을 수 있게 PAY-01 처럼 적는다: {}", one.text);
         }

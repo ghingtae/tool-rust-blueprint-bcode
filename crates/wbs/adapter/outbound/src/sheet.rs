@@ -86,6 +86,22 @@ pub(crate) enum Cell {
     Formula(String, Box<Cell>),
 }
 
+/// 라이브러리가 글로 저장하지 않는 낱말.
+const NOT_WORDS: [&str; 10] = [
+    "TRUE",
+    "FALSE",
+    "#DIV/0!",
+    "#N/A",
+    "#NAME?",
+    "#NULL!",
+    "#NUM!",
+    "#REF!",
+    "#VALUE!",
+    "#GETTING_DATA",
+];
+/// 엑셀의 한 칸에 들어가는 글자 수.
+const LONGEST: usize = 32_767;
+
 impl Cell {
     pub fn text(text: &str) -> Self {
         if text.is_empty() {
@@ -104,9 +120,7 @@ impl Cell {
         match self {
             Self::Empty => String::new(),
             // 라이브러리는 저장값의 글만 보고 수, 참거짓, 오류를 가른다. 사람이 이름을 "100" 이나 "#N/A" 로 적었어도 글로 남게 끝에 빈칸을 붙인다.
-            Self::Text(text) if text.parse::<f64>().is_ok() || text == "TRUE" || text == "FALSE" || text.starts_with('#') => {
-                format!("{text} ")
-            }
+            Self::Text(text) if text.parse::<f64>().is_ok() || NOT_WORDS.contains(&text.as_str()) => format!("{text} "),
             Self::Text(text) => text.clone(),
             Self::Number(number) => number.to_string(),
             Self::Day(day) => day.serial().to_string(),
@@ -210,7 +224,12 @@ impl Page {
             Cell::Number(number) => self.sheet.write_number_with_format(down, across, *number, format)?,
             Cell::Day(day) => self.sheet.write_number_with_format(down, across, day.serial(), format)?,
             Cell::Formula(formula, now) => {
-                let formula = Formula::new(formula).set_result(now.stored());
+                let stored = now.stored();
+                // 라이브러리는 여느 글의 길이만 보고 수식의 저장값은 보지 않는다.
+                if stored.chars().count() > LONGEST {
+                    return Err(XlsxError::MaxStringLengthExceeded);
+                }
+                let formula = Formula::new(formula).set_result(stored);
                 self.sheet.write_formula_with_format(down, across, formula, format)?
             }
         };
@@ -321,11 +340,17 @@ mod tests {
             assert_eq!(format!("{text} "), Cell::text(text).stored());
         }
         assert_eq!(
-            ["", "쿠폰", "0.25", "#N/A"],
-            [Cell::Empty, Cell::text("쿠폰"), Cell::Number(0.25), Cell::Nothing]
-                .map(|cell| cell.stored())
-                .each_ref()
-                .map(String::as_str)
+            ["", "쿠폰", "#12 이슈", "0.25", "#N/A"],
+            [
+                Cell::Empty,
+                Cell::text("쿠폰"),
+                Cell::text("#12 이슈"),
+                Cell::Number(0.25),
+                Cell::Nothing
+            ]
+            .map(|cell| cell.stored())
+            .each_ref()
+            .map(String::as_str)
         );
     }
 }
