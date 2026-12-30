@@ -45,7 +45,7 @@ elif args[1:] == ["bootstatus", "NEW"]:
     if not os.path.exists(home + "/booted"):
         sys.exit("not booting")
     open(home + "/booted", "w").write("켜짐")
-    if os.environ.get("OTHER"):
+    if os.environ.get("OTHER") == "켜는 사이":
         # 기기가 켜지는 사이 다른 실행이 같은 자리에 빌드한다.
         import plistlib
         plistlib.dump({"CFBundleIdentifier": "org.Other"}, open(home + "/build path/Main/Main.app/Info.plist", "wb"))
@@ -69,11 +69,15 @@ elif args[:3] == ["xcresulttool", "export", "attachments"]:
     names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + ".png" for n in "12"]
     for n, name in enumerate(names):
         open(f"{out}/{n}.png", "w").write(str(n))
+    # 로그도 첨부로 남는다.
+    open(f"{out}/log.txt", "w").write("로그")
+    log = {"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}
     shots = [{"exportedFileName": f"{n}.png", "suggestedHumanReadableName": name} for n, name in enumerate(names)]
     if os.environ.get("EMPTY"):
         shots = []
     if os.environ.get("CASE"):
         shots[1]["suggestedHumanReadableName"] = names[1].replace("Home", "home")
+    shots.append(log)
     # 한 테스트가 여러 장을 남기기도 한다.
     tests = [{"attachments": shots}] if os.environ.get("ONE_TEST") else [{"attachments": [shot]} for shot in shots]
     json.dump(tests, open(out + "/manifest.json", "w"))
@@ -92,7 +96,10 @@ for given in "$@"; do
 done
 echo "$line" >> "$FAKE/builds"
 case "$*" in
-  *-showBuildSettings*) cat "$FAKE/settings"; [ -z "$BROKEN_SETTINGS" ] || exit 65 ;;
+  *-showBuildSettings*)
+    # 설정을 다시 읽는 사이 다른 실행이 같은 자리에 빌드한다.
+    if [ "$OTHER" = "읽는 사이" ] && [ -e "$FAKE/build path/Main" ]; then cp "$FAKE/made/Other/Other.app/Info.plist" "$FAKE/build path/Main/Main.app/Info.plist"; fi
+    cat "$FAKE/settings"; [ -z "$BROKEN_SETTINGS" ] || exit 65 ;;
   *"Tools.xcworkspace -list"*) echo '{"workspace": {"schemes": ["Tools"]}}' ;;
   *"Other.xcodeproj -list"*) echo '{"project": {"schemes": ["Other"]}}' ;;
   *-list*) echo '{"project": {"schemes": ["App", "Both"]}}' ;;
@@ -184,7 +191,7 @@ class ShowIos(unittest.TestCase):
         self.assertIn("simctl io NEW screenshot", self.log())
         self.assertNotEqual(0, self.ios("shot", "NEW", str(shown), FAIL="io").returncode)
         self.assertNotEqual(0, self.ios("close", "NEW", FAIL="delete").returncode, "지우지 못한 것을 지웠다고 하지 않는다")
-        self.assertEqual(0, self.ios("close", "NEW").returncode)
+        self.assertEqual(0, self.ios("close", "NEW", FAIL="shutdown").returncode, "이미 꺼진 기기도 지운다")
         self.assertEqual(["THEIRS"], self.devices())
         touched = [line.split()[1:3] for line in self.log().splitlines() if line.split()[1] not in ("list", "create")]
         self.assertEqual({"NEW"}, {device for _, device in touched}, "켜고 끄는 것까지 만든 기기에만 한다")
@@ -236,7 +243,7 @@ class ShowIos(unittest.TestCase):
 
     def test_the_values_of_the_scheme_are_filled_as_xcode_fills_them(self):
         made = json.loads((self.home / "settings").read_text())
-        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c"}
+        made[0]["buildSettings"] |= {"API_Staging": "https://a", "NAME": "a b.c", "DIGIT": "1a.앱"}
         (self.home / "settings").write_text(json.dumps(made))
         run = '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable><EnvironmentVariables><EnvironmentVariable key="A" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
         for value, filled in {
@@ -245,7 +252,9 @@ class ShowIos(unittest.TestCase):
             "$(API_$(CONFIGURATION))": "https://a",
             "$(NOT_SET:default=http://b)": "http://b",
             "$(CONFIGURATION:default=b)": "Staging",
-            "$(NAME:rfc1034identifier) $(NAME:identifier:upper)": "a-b.c A_B_C",
+            # 진짜 xcodebuild -showBuildSettings 로 본 값이다.
+            "$(NAME:rfc1034identifier) $(NAME:identifier:upper)": "a-b-c A_B_C",
+            "$(DIGIT:rfc1034identifier) $(DIGIT:identifier) $(DIGIT:c99extidentifier)": "-a-- _a__ _a_앱",
             "$5 (a)": "$5 (a)",
         }.items():
             with self.subTest(value):
@@ -280,7 +289,7 @@ class ShowIos(unittest.TestCase):
     def test_a_folder_that_is_left_is_told(self):
         (self.home / "bin/rm").write_text("#!/bin/sh\nexit 1\n")
         (self.home / "bin/rm").chmod(0o755)
-        self.assertIn("임시 폴더를 지우지 못했다", self.ios("open", str(self.project), "App").stderr)
+        self.assertIn("임시 폴더를 지우지 못했다", self.ios("open", str(self.project), "App", TMPDIR=str(self.home)).stderr)
 
     def test_a_setting_left_in_the_shell_is_not_given_to_the_app(self):
         (self.schemes / "App.xcscheme").write_text(
@@ -292,9 +301,10 @@ class ShowIos(unittest.TestCase):
     def test_the_settings_are_read_for_the_app_that_is_built(self):
         r = self.ios("open", str(self.project), "App", "--", "CODE_SIGNING_ALLOWED=NO", "A=b c")
         self.assertEqual(0, r.returncode, r.stderr)
-        asked, built, _ = (self.home / "builds").read_text().splitlines()[-3:]
+        asked, built, again = (self.home / "builds").read_text().splitlines()[-3:]
         self.assertEqual("CODE_SIGNING_ALLOWED=NO 'A=b c' -project App.xcodeproj -scheme App -destination id=NEW build", built)
         self.assertEqual(built.removesuffix("build") + "-showBuildSettings -json", asked)
+        self.assertEqual(asked, again, "빌드한 뒤에도 같은 인자로 읽는다")
 
     def test_the_window_shows_the_device_it_made(self):
         for app, shown in (("Developer/Applications/Simulator.app", "--args -CurrentDeviceUDID NEW"), ("Applications/DeviceHub.app", "devices://device/open?id=NEW")):
@@ -369,12 +379,46 @@ class ShowIos(unittest.TestCase):
         self.assertNotIn("install", self.log())
 
     def test_an_app_built_by_another_run_meanwhile_is_not_installed(self):
-        r = self.ios("open", str(self.project), "App", OTHER="1")
-        self.assertIn("앱 org.Main\n", r.stdout, r.stderr)
-        self.assertEqual("org.Main", (self.home / "installed").read_text())
+        self.builds("Other")
+        self.builds("Main")
+        for when in ("켜는 사이", "읽는 사이"):
+            with self.subTest(when):
+                shutil.rmtree(self.home / "build path")
+                (self.home / "build path").mkdir()
+                r = self.ios("open", str(self.project), "App", OTHER=when)
+                self.assertIn("앱 org.Main\n", r.stdout, r.stderr)
+                self.assertEqual("org.Main", (self.home / "installed").read_text())
+                (self.home / "devices").write_text(json.dumps([self.theirs]))
+
+    def test_a_scheme_that_cannot_be_read_is_not_taken_for_none(self):
+        scheme = self.schemes / "App.xcscheme"
+        scheme.symlink_to("없는 파일")
+        self.assertIn("링크가 끊어졌다", self.ios("open", str(self.project), "App").stderr)
+        scheme.unlink()
+        self.schemes.chmod(0)
+        self.addCleanup(self.schemes.chmod, 0o755)
+        self.assertIn("스킴을 읽지 못했다", self.ios("open", str(self.project), "App").stderr)
+        self.assertNotIn("simctl install", self.log())
+
+    def test_what_the_scheme_does_around_the_build_is_seen(self):
+        scheme = '<Scheme><BuildAction>{}</BuildAction><LaunchAction>{}<BuildableProductRunnable><BuildableReference BlueprintName="Main"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        action = "<{0}><ExecutionAction><ActionContent scriptText='{1}'/></ExecutionAction></{0}>"
+        (self.schemes / "App.xcscheme").write_text(scheme.format(action.format("PostActions", "cp Prod.xcconfig Now.xcconfig"), ""))
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("Post-action", r.stderr)
+        self.assertNotIn("simctl install", self.log())
+        (self.schemes / "App.xcscheme").write_text(scheme.format(action.format("PostActions", "say done"), action.format("PreActions", "cp a b")))
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("Pre-action 이 있는데 돌리지 않는다", r.stderr)
+
+    def test_a_device_that_was_not_made_is_a_failure(self):
+        self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL="create").returncode)
+        self.assertEqual(["THEIRS"], self.devices())
 
     def test_a_build_that_fails_says_why_and_leaves_nothing(self):
-        r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
+        r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1", TMPDIR=str(self.home))
         self.assertNotEqual(0, r.returncode)
         self.assertIn("error: 틀렸다", r.stderr)
         self.assertIn("error: 틀렸다", Path(r.stderr.split("모든 글은 ")[1].split(" 에 있다")[0]).read_text())

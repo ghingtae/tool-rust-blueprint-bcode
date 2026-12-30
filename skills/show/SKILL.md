@@ -26,7 +26,7 @@ sh "<bcode>/skills/show/scripts/ios.sh" open <프로젝트 폴더> <스킴> ["iP
 sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
 ```
 
-`open` 은 빌드하고, 쓰고 버리는 시뮬레이터를 새로 만들어 앱을 켜고, 사용자가 볼 창을 띄운다. 사용자가 켜 둔 시뮬레이터에는 설치하지 않는다. 새 기기라 앱의 자료와 로그인은 비어 있다. 끝에 `창 띄우지 못했다`가 나오면 사용자에게 직접 눌러 보라고 하지 않는다. 종류를 주지 않으면 가장 새 iOS 의 아이폰을 쓴다. 빌드 설정(Debug, Staging)은 스킴의 Run 을 따르고, 끝에 `빌드 설정 <이름>` 으로 나온다. 스킴의 Run 에 켜 둔 실행 인자와 환경 변수도 함께 준다. 서명처럼 빌드에 줄 설정은 `--` 뒤에 적고, 아래의 테스트 명령에도 똑같이 준다. 스킴의 이름은 `xcodebuild -list` 로 본다. 처음에는 1~2분 걸린다.
+`open` 은 빌드하고, 쓰고 버리는 시뮬레이터를 새로 만들어 앱을 켜고, 사용자가 볼 창을 띄운다. 사용자가 켜 둔 시뮬레이터에는 설치하지 않는다. 새 기기라 앱의 자료와 로그인은 비어 있다. 끝에 `창 띄우지 못했다`가 나오면 사용자에게 직접 눌러 보라고 하지 않는다. 종류를 주지 않으면 가장 새 iOS 의 아이폰을 쓴다. 빌드 설정(Debug, Staging)은 스킴의 Run 을 따르고, 끝에 `빌드 설정 <이름>` 으로 나온다. 스킴의 Run 에 켜 둔 실행 인자와 환경 변수도 함께 준다. Run 의 Pre-action 은 돌리지 못하고, 있으면 있다고 알린다. 그것이 서버를 고르면 앱을 누르지 않고 사용자에게 말한다. 서명처럼 빌드에 줄 설정은 `--` 뒤에 적고, 아래의 테스트 명령에도 똑같이 준다. 스킴의 이름은 `xcodebuild -list` 로 본다. 처음에는 1~2분 걸린다.
 
 `simctl` 은 화면을 누르지 못한다. 누르는 방법은 위에서부터 되는 것을 쓴다.
 
@@ -42,6 +42,7 @@ sh "<bcode>/skills/show/scripts/ios.sh" shot <기기 id> <파일.png>
    xcodebuild test <open 이 낸 프로젝트> -scheme <스킴> -configuration <open 이 낸 빌드 설정> -destination 'id=<기기 id>' -only-testing:<타깃/클래스/메서드> -resultBundlePath <새 폴더>/ui.xcresult
    sh "<bcode>/skills/show/scripts/ios.sh" shots <새 폴더>/ui.xcresult <아직 없는 그림 폴더>
    ```
+   누르기 전에 UI 테스트가 켜는 앱이 `open` 이 낸 `앱 <번들 id>` 와 같은지 본다. 운영용 앱을 켜는 테스트일 수 있다. 위의 테스트 명령에서 `test` 와 그 뒤의 `-only-testing`, `-resultBundlePath` 를 빼고 `-showBuildSettings build-for-testing` 을 붙여 돌린다. UI 테스트 타깃의 `TEST_TARGET_NAME` 이 켜는 타깃이고, 그 타깃의 `PRODUCT_BUNDLE_IDENTIFIER` 를 견준다. 테스트가 `XCUIApplication(bundleIdentifier:)` 로 켜면 거기에 적힌 것을 본다. 다르면 돌리지 않는다.
    UI 테스트가 켜는 앱에는 스킴의 실행 인자와 환경 변수가 가지 않는다. `open` 이 `실행 설정` 을 냈으면 테스트에서 `app.launchArguments` 와 `app.launchEnvironment` 에 같은 것을 준다. 시험 서버를 고르는 값이 빠지면 진짜 서버를 누르게 된다.
    스킴의 Test 가 Run 과 다른 빌드 설정을 쓰면 `-configuration` 없이는 다른 서버에 붙은 다른 앱을 보게 된다. `-project`, `-workspace`, `-configuration` 은 두 번 주면 실패한다. `--` 뒤에 이미 적은 것은 한 번만 쓴다. 그 설정으로 테스트를 빌드할 수 없으면 `-configuration` 을 빼고 돌리지 않는다. 진짜 서버에 붙은 앱을 누를 수 있다. 까닭을 답에 적고 아래의 다른 방법을 쓴다.
 2. **바로 여는 주소.** 앱이 딥링크를 받으면 `xcrun simctl openurl <기기 id> <주소>` 로 그 화면을 연다.

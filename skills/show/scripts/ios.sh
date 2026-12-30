@@ -115,8 +115,17 @@ def target_of(product, near):
 def schemes_in(place):
     for folder in (place / "xcshareddata", place / "xcuserdata" / (getpass.getuser() + ".xcuserdatad")):
         file = folder / "xcschemes" / (scheme + ".xcscheme")
-        if file.exists():
-            yield xml.parse(file), place.parent
+        # 읽지 못한 스킴을 없는 것으로 보면, 시험 서버를 고르는 실행 설정 없이 앱을 켠다.
+        for part in (folder, file.parent, file):
+            if part.is_symlink() and not os.path.exists(part):
+                sys.exit("show: 스킴의 링크가 끊어졌다: " + str(part))
+        try:
+            os.stat(file)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as why:
+            sys.exit("show: 스킴을 읽지 못했다: " + str(why))
+        yield xml.parse(file), place.parent
 
 def nested(place):
     """프로젝트 안에 넣은 다른 프로젝트. Xcode 는 그 스킴도 이 프로젝트의 것으로 보인다."""
@@ -147,6 +156,11 @@ while places and not schemes:
 settings = lambda file: "".join(xml.canonicalize(xml.tostring(run, "unicode"), strip_text=True) for run in file.findall("./LaunchAction"))
 if len({settings(file) for file, _ in schemes}) > 1:
     sys.exit("show: 이름이 " + scheme + " 인 스킴이 여럿이고 Run 의 설정이 서로 다르다. 하나의 이름을 바꾼다")
+# 빌드한 뒤에 되돌리면 빌드에 쓴 설정을 알 수 없다. 전에 만든 운영용 앱을 켤 수 있다.
+if any("xcconfig" in action.get("scriptText", "") for file, _ in schemes for action in file.findall("./BuildAction/PostActions//ActionContent")):
+    sys.exit("show: 스킴의 Build Post-action 이 xcconfig 를 바꾼다. 무엇으로 빌드했는지 알 수 없으니 그 동작을 뺀 스킴으로 켠다")
+if any(file.find("./LaunchAction/PreActions//ActionContent") is not None for file, _ in schemes):
+    print("show: 스킴의 Run 에 Pre-action 이 있는데 돌리지 않는다. 서버를 고르는 것이면 그 앱은 다른 서버에 붙는다", file=sys.stderr)
 if apps:
     run = set()
     for file, near in schemes:
@@ -186,9 +200,9 @@ def value_of(found):
         known = {
             "lower": str.lower,
             "upper": str.upper,
-            "identifier": lambda text: re.sub(r"\W", "_", text),
-            "c99extidentifier": lambda text: re.sub(r"\W", "_", text),
-            "rfc1034identifier": lambda text: re.sub(r"[^A-Za-z0-9.-]", "-", text),
+            "identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9_]", "_", text),
+            "c99extidentifier": lambda text: re.sub(r"^[0-9]|\W", "_", text),
+            "rfc1034identifier": lambda text: re.sub(r"^[0-9]|[^A-Za-z0-9-]", "-", text),
         }
         if change not in known:
             sys.exit("show: 스킴의 실행 설정에 있는 " + found[0] + " 의 " + change + " 를 바꿀 줄 모른다")
@@ -332,11 +346,19 @@ open_app() {
     cp "$log" "$kept"
     die "빌드가 실패했다. 모든 글은 $kept 에 있다"
   fi
+  # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 설정을 다시 읽고 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
+  built="$app"
+  mkdir "$work/app"
+  [ ! -d "$built" ] || cp -RP "$built" "$work/app/" || die "만든 앱을 읽지 못했다: $built"
   # 빌드가 설정을 바꾸기도 한다(스킴의 Pre-action). 앞서 읽은 값을 주면 시험용 앱이 진짜 서버에 붙을 수 있다.
   read_settings "$@"
-  # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
-  cp -RP "$app" "$work/" || die "만든 앱을 읽지 못했다: $app"
-  app="$work/$(basename "$app")"
+  if [ "$app" != "$built" ] || [ ! -d "$work/app/$(basename "$app")" ]; then
+    # 앞서 옮긴 것은 이번에 만든 앱이 아니다.
+    clear_away "$work/app"
+    mkdir "$work/app"
+    cp -RP "$app" "$work/app/" || die "만든 앱을 읽지 못했다: $app"
+  fi
+  app="$work/app/$(basename "$app")"
   xcrun simctl boot "$device"
   xcrun simctl bootstatus "$device" >/dev/null
   # 설정에 적힌 번들 id 는 만들어진 앱의 것과 다르기도 하다.
