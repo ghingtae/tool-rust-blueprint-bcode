@@ -63,24 +63,72 @@ pub(crate) fn runs_unseen(text: &str) -> bool {
             let first = what.split(|c| !is_name(c)).next().unwrap_or("");
             ["class", "abstract", "function", "async", "interface"].contains(&first) && !what.starts_with("async.")
         };
-        // 다른 값에서 읽어 오는 것(`window.location.origin`). 뒤에 붙은 `as A.B` 는 타입이다.
+        // 다른 값에서 읽어 오는 것(`window.location.origin`, `window["location"]`).
         let reads = |value: &str| {
-            let is_type = |tail: &str| ["as ", "satisfies "].iter().any(|word| tail.trim_start().starts_with(word));
-            let value = value
-                .rsplit_once('}')
-                .filter(|(_, tail)| is_type(tail))
-                .map_or(value, |(value, _)| value);
-            value.match_indices('.').any(|(at, _)| {
-                let before = value.get(..at).unwrap_or("").trim_end_matches('?');
-                let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
-                // `1.5` 와 `...a` 의 점은 읽는 것이 아니다.
-                before.ends_with([')', ']', '}']) || name.starts_with(|c: char| is_name(c) && !c.is_ascii_digit())
+            let by_key = value.match_indices('[').any(|(at, _)| {
+                let before = value.get(..at).unwrap_or("");
+                before.ends_with(|c| is_name(c) || c == ')' || c == ']')
+            });
+            by_key
+                || value.match_indices('.').any(|(at, _)| {
+                    let before = value.get(..at).unwrap_or("").trim_end_matches('?');
+                    let name = before.rsplit(|c| !is_name(c)).next().unwrap_or("");
+                    // `1.5` 와 `...a` 의 점은 읽는 것이 아니다.
+                    before.ends_with([')', ']', '}']) || name.starts_with(|c: char| is_name(c) && !c.is_ascii_digit())
+                })
+        };
+        // `<button />` 는 화면을 만드는 함수를 부른다. 크기를 견주는 `<` 앞에는 다른 값이 있다.
+        let makes_view = |value: &str| {
+            let value = without_type_arguments(value);
+            value.match_indices('<').any(|(at, _)| {
+                let before = value.get(..at).unwrap_or("").trim_end();
+                let after = value.get(at + 1..).unwrap_or("");
+                (before.is_empty() || before.ends_with(['(', '[', '{', ',', ':', '?', '&', '|']))
+                    && after.starts_with(|c| is_name(c) || c == '>')
             })
         };
         let extended = statement.split('{').next().and_then(|header| header.split_once(" extends "));
-        exported.is_some_and(|value| !declares(value) && (calls(value) || reads(value)))
-            || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
+        exported.is_some_and(|value| {
+            let value = &without_casts(value);
+            !declares(value) && (calls(value) || reads(value) || makes_view(value))
+        }) || (statement.contains("class") && extended.is_some_and(|(_, parent)| calls(parent)))
     })
+}
+
+/// `as A.B[]` 와 `satisfies C` 를 뺀 글. 타입은 실행되지 않는다. 한 줄로 이은 글을 받는다.
+fn without_casts(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let cast = [" as ", " satisfies "].iter().find_map(|word| rest.strip_prefix(word));
+        // `{ as : 1 }` 은 이름이다.
+        if let Some(kind) = cast.filter(|kind| !kind.starts_with([':', ','])) {
+            rest = after_type(kind);
+            continue;
+        }
+        out.push(c);
+        rest = rest.get(c.len_utf8()..).unwrap_or("");
+    }
+    out
+}
+
+/// 타입이 끝난 뒤의 글. 타입은 괄호 밖의 `,`, 닫는 괄호, 값을 잇는 기호에서 끝난다.
+fn after_type(text: &str) -> &str {
+    let (mut depth, mut before) = (0_i32, ' ');
+    for (at, c) in text.char_indices() {
+        let rest = text.get(at..).unwrap_or("");
+        let ends = c == ','
+            || [")", "]", "}", "||", "&&", "??", " ? ", " : ", "==", "!=", " as ", " satisfies "]
+                .iter()
+                .any(|end| rest.starts_with(end));
+        if depth == 0 && ends {
+            return rest;
+        }
+        depth += i32::from("([{<".contains(c));
+        depth -= i32::from(")]}".contains(c) || (c == '>' && before != '='));
+        before = c;
+    }
+    ""
 }
 
 /// 타입 인자(`A<new () => B>`)를 뺀 글. 이름에 붙은 `<` 만 본다. 크기를 견주는 `<` 는 앞을 띄운다.
@@ -121,7 +169,10 @@ fn python_runs(text: &str) -> bool {
         .iter()
         .find_map(|quote| start.strip_prefix(quote)?.split_once(quote));
     let rest = described.map_or(whole, |(_, rest)| rest);
-    rest.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#'))
+    // `...` 는 자리만 채운다. coverage.py 도 세지 않는다.
+    rest.lines()
+        .filter_map(|line| line.split('#').next())
+        .any(|line| !["", "..."].contains(&line.trim()))
 }
 
 /// 설명을 빼고 문자열의 속을 비운 글. 줄의 번호는 그대로다. 닫히지 않은 것은 설명이나 문자열이 아닐 수 있어 남긴다.
@@ -399,6 +450,8 @@ fn is_called_field(statement: &str) -> bool {
             .is_some_and(|before| before.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == '_'))
     });
     // `java.io.File.separator` 는 부를 때 읽는 값이다. 상수는 대문자로 적는다(`Integer.MAX_VALUE`).
+    // 대문자인데 부를 때 정해지는 것(`Defaults.PORT`)은 이 파일만 봐서는 상수와 가릴 수 없다. 상수로 본다.
+    // JaCoCo 는 부르지 않은 클래스도 실행할 것이 있으면 적으므로, 보고서에 없으면 거의 언제나 상수다.
     let reads = value.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').any(|name| {
         let last = name.rsplit_once('.').map(|(_, last)| last);
         name.starts_with(char::is_alphabetic) && last.is_some_and(|last| last.starts_with(char::is_lowercase))
@@ -496,6 +549,8 @@ mod tests {
             (Lang::Swift, "#if os(iOS) && DEBUG\n  let a = 1\n#else\n  let a = 2\n#endif\n"),
             (Lang::Python, ""),
             (Lang::Rust, "pub const A: u8 = B | C;\n"),
+            (Lang::Python, "\"\"\"설명\"\"\"\n...  # 아직 없다\n"),
+            (Lang::Java, "interface A {\n  int PORT = Defaults.PORT;\n}\n"),
             (Lang::TypeScript, "import'./a'\nimport{A}from'./a'\nexport{A}\nexport*from'./b'\n"),
         ];
         for (lang, text) in only_types {
@@ -568,6 +623,7 @@ mod tests {
             (Lang::Java, "interface A {\n  int NOW = now ();\n}\n"),
             (Lang::Java, "interface A {\n  String SEP = java.io.File.separator;\n}\n"),
             (Lang::Python, "\"\"\"설명\"\"\"\nx = 1\n"),
+            (Lang::Python, "...\nx = 1\n"),
             (Lang::Python, "run()\n"),
             (Lang::Python, "\"a\".join(load())\n"),
         ];
@@ -600,6 +656,15 @@ mod tests {
             "export default functions.one()\n",
             "export default { a: new Map }\n",
             "const a = { b: 1 }\nexport class A extends mix() {}\n",
+            "export default <button>Submit</button>\n",
+            "export default (\n  <>\n    a\n  </>\n)\n",
+            "export default <button>\n  Submit\n</button>\n",
+            "export default { a: <Icon /> }\n",
+            "export default window[\"location\"]\n",
+            "export default (window as any).location\n",
+            "export default (a as B) || load()\n",
+            "export default a as B || load()\n",
+            "export default { a: 1 as B.C, b: load() }\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
         ] {
             assert!(runs_unseen(text), "{text}");
@@ -614,6 +679,11 @@ mod tests {
             "export default `a()`\n",
             "export default { new: 'a', await: 'b', rate: 1.5, ...rest } as const\n",
             "export default { a: 1 } satisfies Config.Options\n",
+            "export default [] as Models.Item[]\n",
+            "export default null as Models.Item | null\n",
+            "export default { a: [] as Models.Item[], b: null as (() => void) | null } as Models.State<string>\n",
+            "export default { a: 1 } as const satisfies Models.State\n",
+            "import x from './x'\nexport default x < 1\n",
             "export class A extends React.Component {}\n",
             "import x from './x'\nexport default x\n",
             "export default function (a = 1) {}\n",
