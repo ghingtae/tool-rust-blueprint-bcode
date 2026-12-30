@@ -1,0 +1,230 @@
+//! Rust 소스 안에서 테스트에만 들어가는 것을 찾는다. 글의 모양으로 짐작하면 `});` 로 끝나는 선언이나 겹친 모듈에서 제품 코드까지 빼게 되어, 구문 트리로 읽는다.
+
+use std::ops::RangeInclusive;
+
+use quote::ToTokens;
+use structure_application::port::TestModule;
+use syn::ext::IdentExt;
+use syn::parse::{ParseStream, Parser};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Attribute, Expr, ExprLit, Lit, Meta, Token};
+
+/// 테스트에만 들어가는 줄과, 테스트에서만 부르는 다른 파일.
+#[derive(Default)]
+pub(crate) struct Tests {
+    pub(crate) lines: Vec<RangeInclusive<u64>>,
+    pub(crate) modules: Vec<TestModule>,
+}
+
+pub(crate) fn read(text: &str) -> Result<Tests, String> {
+    let file = syn::parse_file(text).map_err(|e| format!("{}번째 줄의 Rust 구문을 읽지 못했다: {e}", e.span().start().line))?;
+    let mut finder = Finder::default();
+    if file.attrs.iter().any(only_in_tests) {
+        finder.found.lines.push(1..=u64::MAX);
+        finder.in_test = true;
+    }
+    finder.visit_file(&file);
+    Ok(finder.found)
+}
+
+#[derive(Default)]
+struct Finder {
+    found: Tests,
+    in_test: bool,
+    /// 지금 읽는 것을 감싼 모듈의 폴더(`mod a { mod b { ... } }` 면 a, b).
+    folders: Vec<String>,
+}
+
+impl Finder {
+    /// 테스트에만 붙는 표시가 있으면 줄을 적고, 그 안을 읽는 동안 테스트로 본다.
+    fn within(&mut self, attributes: &[Attribute], node: &impl ToTokens, walk: impl FnOnce(&mut Self)) {
+        let before = self.in_test;
+        if !before && attributes.iter().any(only_in_tests) {
+            let span = node.span();
+            let line = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
+            self.found.lines.push(line(span.start().line)..=line(span.end().line));
+            self.in_test = true;
+        }
+        walk(self);
+        self.in_test = before;
+    }
+}
+
+impl<'ast> Visit<'ast> for Finder {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        // `mod a { #![cfg(test)] }` 의 표시는 안에 있다.
+        let attributes = match item {
+            syn::Item::Mod(module) => module.attrs.clone(),
+            _ => outer(item),
+        };
+        self.within(&attributes, item, |finder| visit::visit_item(finder, item));
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        self.within(&outer(item), item, |finder| visit::visit_impl_item(finder, item));
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        self.within(&outer(item), item, |finder| visit::visit_trait_item(finder, item));
+    }
+
+    fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
+        self.within(&outer(statement), statement, |finder| visit::visit_stmt(finder, statement));
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.within(&arm.attrs, arm, |finder| visit::visit_arm(finder, arm));
+    }
+
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        self.within(&field.attrs, field, |finder| visit::visit_field_value(finder, field));
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let told = module.attrs.iter().find_map(path);
+        let name = || module.ident.unraw().to_string();
+        if module.content.is_some() {
+            self.folders.push(told.unwrap_or_else(name));
+            visit::visit_item_mod(self, module);
+            self.folders.pop();
+        } else if self.in_test {
+            let folder: String = self.folders.iter().map(|name| format!("{name}/")).collect();
+            self.found.modules.push(match told {
+                // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
+                Some(path) if folder.is_empty() => TestModule::At(path),
+                Some(path) => TestModule::Named(format!("{folder}{}", path.trim_end_matches(".rs"))),
+                None => TestModule::Named(format!("{folder}{}", name())),
+            });
+        }
+    }
+}
+
+/// 앞에 붙은 표시. 종류마다 다른 곳에 있어 글자에서 읽는다.
+fn outer(node: &impl ToTokens) -> Vec<Attribute> {
+    let first = |input: ParseStream| {
+        let attributes = Attribute::parse_outer(input)?;
+        input.parse::<proc_macro2::TokenStream>()?;
+        Ok(attributes)
+    };
+    first.parse2(node.to_token_stream()).unwrap_or_default()
+}
+
+fn path(attribute: &Attribute) -> Option<String> {
+    match &attribute.meta {
+        Meta::NameValue(told) if told.path.is_ident("path") => match &told.value {
+            Expr::Lit(ExprLit { lit: Lit::Str(path), .. }) => Some(path.value()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `#[cfg(test)]` 와 `#[test]`. `#[tokio::test]` 처럼 도구마다 이름이 있다.
+fn only_in_tests(attribute: &Attribute) -> bool {
+    if attribute.path().is_ident("cfg") {
+        return attribute.parse_args::<Meta>().is_ok_and(|when| needs_test(&when));
+    }
+    let name = attribute.path().segments.last().map(|segment| segment.ident.to_string());
+    name.is_some_and(|name| ["test", "rstest", "test_case"].contains(&name.as_str()))
+}
+
+/// 이 조건이 참이면 언제나 테스트인가. `all(unix, test)` 는 그렇고, `any(unix, test)` 는 제품에도 들어간다.
+fn needs_test(when: &Meta) -> bool {
+    let Meta::List(list) = when else {
+        return matches!(when, Meta::Path(path) if path.is_ident("test"));
+    };
+    let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    if list.path.is_ident("all") {
+        parts.iter().any(needs_test)
+    } else {
+        list.path.is_ident("any") && !parts.is_empty() && parts.iter().all(needs_test)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(text: &str) -> Vec<RangeInclusive<u64>> {
+        read(text).unwrap_or_else(|why| panic!("{why}\n{text}")).lines
+    }
+
+    fn modules(text: &str) -> Vec<TestModule> {
+        read(text).unwrap_or_else(|why| panic!("{why}\n{text}")).modules
+    }
+
+    #[test]
+    fn tests_written_beside_the_code_are_found_by_line() {
+        let text = "fn a() {}\n#[cfg(test)]\nuse x;\nfn b() {}\nimpl A {\n    #[cfg(test)]\n    fn c() {\n        if x {\n        }\n    }\n    fn d() {}\n}\n#[cfg(test)]\n#[allow(x)]\nmod tests {\n    fn e() {}\n}\nfn f() {}\n";
+        assert_eq!(vec![2..=3, 6..=10, 13..=17], lines(text));
+        let text = "#[cfg(test)]\nmod tests; // 설명\nfn a() {\n}\n#[test]\nfn b() {\n} // b\n#[tokio::test(flavor = \"x\")]\nasync fn c() {\n}\nfn d() {}\n#[cfg(not(test))]\nfn e() {}\n";
+        assert_eq!(vec![1..=2, 5..=7, 8..=10], lines(text));
+        assert_eq!(vec![TestModule::Named("tests".to_owned())], modules(text));
+        let text = "#[cfg(all(unix, test))]\nmod a {\n}\n#[cfg(any(test, unix))]\nmod b {\n}\n#[cfg(feature = \"test\")]\nmod c {\n}\n";
+        assert_eq!(vec![1..=3], lines(text));
+        let text = "#[cfg(test)]\nuse std::{\n    a,\n};\nfn b() {\n}\n#[cfg(all(test, not(windows)))]\nmod c {\n}\n#[cfg(not(test))]\nfn d() {\n}\n#[cfg(all(unix, any(test, windows)))]\nfn e() {\n}\n";
+        assert_eq!(vec![1..=4, 7..=9], lines(text));
+        let text = "#[cfg(all(\n    test,\n    any(unix, windows),\n))]\nmod a {\n}\n#[cfg(any(\n    test,\n    unix,\n))]\nfn b() {\n}\n#[allow(\n    x,\n)]\nfn c() {\n}\n";
+        assert_eq!(vec![1..=6], lines(text));
+    }
+
+    #[test]
+    fn a_brace_in_a_string_does_not_end_the_tests() {
+        for inside in [
+            "    let a = r#\"\n{\n  \"b\": 1\n}\n\"#;",
+            "    let a = \"\n{\n\\\"\n}\n\";",
+            "    /*\n{\n\n}\n */",
+            "    let a = br##\"\n\"#\n{\n}\n\"##;",
+            "    let a = ['\"', '{', '\\''];\n    let b: &'static str = \"\n}\n\";\n",
+        ] {
+            let text = format!("#[cfg(test)]\nmod tests {{\n    fn a() {{\n{inside}\n    }}\n}}\nfn b() {{}}\n");
+            let last = u64::try_from(text.lines().count()).unwrap() - 1;
+            assert_eq!(vec![1..=last], lines(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_all_test_and_the_files_it_names_are_found() {
+        let all = 1..=u64::MAX;
+        for text in [
+            "//! 설명\n#![cfg(test)]\nmod inner;\nfn a() {}\n",
+            "#![cfg(all(\n    test,\n    unix,\n))]\nmod inner;\n",
+        ] {
+            assert_eq!(vec![all.clone()], lines(text));
+            assert_eq!(vec![TestModule::Named("inner".to_owned())], modules(text));
+        }
+        assert!(lines("#![cfg(unix)]\nfn a() {}\n// #![cfg(test)]\n").is_empty());
+        let text = "#[cfg(test)]\n#[path = \"fake.rs\"]\nmod store;\n#[cfg(not(test))]\nmod store;\n";
+        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], modules(text));
+        let text = "#[cfg(test)]\nmod checks {\n    mod fixture;\n    mod deep {\n        pub mod more;\n    }\n    #[path = \"b.rs\"]\n    mod a;\n    fn f() {}\n}\nmod product;\n";
+        let named = ["checks/fixture", "checks/deep/more", "checks/b"].map(|name| TestModule::Named(name.to_owned()));
+        assert_eq!(Vec::from(named), modules(text));
+        let text = "#[path = \"fake.rs\"]\n#[cfg(test)]\nmod store;\n";
+        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], modules(text));
+    }
+
+    #[test]
+    fn code_after_a_test_value_is_not_a_test() {
+        let text = "#[cfg(test)]\nstatic A: LazyLock<u8> = LazyLock::new(|| {\n    1\n});\npub fn b() {\n}\n";
+        assert_eq!(vec![1..=4], lines(text));
+        let text = "fn a() -> A {\n    #[cfg(test)]\n    let b = {\n        1\n    };\n    match b {\n        #[cfg(test)]\n        1 => {}\n        _ => {}\n    }\n    A {\n        #[cfg(test)]\n        c: 1,\n        d: 2,\n    }\n}\n";
+        assert_eq!(vec![2..=5, 7..=8, 12..=13], lines(text));
+    }
+
+    #[test]
+    fn a_test_module_inside_a_product_module_keeps_its_folder() {
+        let text = "mod foo {\n    #[cfg(test)]\n    mod support;\n    mod product;\n}\npub mod support;\nmod r#type {\n    #![cfg(test)]\n    mod inner;\n}\n";
+        let named = ["foo/support", "type/inner"].map(|name| TestModule::Named(name.to_owned()));
+        assert_eq!(Vec::from(named), modules(text));
+    }
+
+    #[test]
+    fn broken_code_is_not_read_as_code_without_tests() {
+        let why = read("fn a() {}\nfn b( {}\n").err().unwrap();
+        assert!(why.starts_with("2번째 줄"), "{why}");
+    }
+}

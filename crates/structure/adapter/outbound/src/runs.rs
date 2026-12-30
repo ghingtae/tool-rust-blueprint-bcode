@@ -1,10 +1,7 @@
 //! 보고서에 없는 파일에 실행할 코드가 있는가. 구문을 다 읽지 않고, 설명과 문자열을 뺀 글에서 어림한다.
 //! 타입 선언뿐임이 확실할 때만 거짓이다. 재지 않은 것을 통과시키는 것보다 묻는 것이 낫다.
 
-use std::ops::RangeInclusive;
-
 use core_types::Lang;
-use structure_application::port::TestModule;
 
 pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
     if lang == Lang::Python {
@@ -33,12 +30,14 @@ pub(crate) fn runs(lang: Lang, path: &str, text: &str) -> bool {
 
 /// TypeScript 의 도구가 줄도 함수도 분기도 적지 않는데 모듈을 부를 때 실행되는 것. `export default load()` 와 `class A extends mixin() {}` 다.
 pub(crate) fn runs_unseen(text: &str) -> bool {
+    // `${...}` 의 속은 비워 두었으므로 부르는 것으로 본다.
     let calls = |text: &str| {
-        let called = text.match_indices('(').any(|(at, _)| {
-            text.get(..at)
-                .is_some_and(|before| before.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ')'))
-        });
-        called || text.trim_start().starts_with("new ") || text.trim_start().starts_with("await ")
+        let before_a_call = |c: char| c.is_alphanumeric() || "_$)>].}".contains(c);
+        let called = text
+            .match_indices('(')
+            .any(|(at, _)| text.get(..at).is_some_and(|before| before.trim_end().ends_with(before_a_call)));
+        let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$');
+        called || text.contains('`') || words.any(|word| ["new", "await"].contains(&word))
     };
     statements(&bare(Lang::TypeScript, text)).iter().any(|statement| {
         let exported = statement.trim().strip_prefix("export default ");
@@ -61,147 +60,6 @@ pub(crate) fn package(text: &str) -> String {
         .find_map(|line| line.trim().strip_prefix("package").filter(|name| name.starts_with([' ', '\t'])));
     let name = declared.and_then(|name| name.split(';').next()).unwrap_or("");
     name.trim().replace('`', "")
-}
-
-/// 소스 안에 함께 적은 테스트의 줄 번호. Rust 의 `#[cfg(test)]` 나 `#[test]` 가 붙은 것이다. rustfmt 가 맞춘 들여쓰기로 끝을 찾는다.
-pub(crate) fn inline_tests(lang: Lang, text: &str) -> Vec<RangeInclusive<u64>> {
-    if lang != Lang::Rust {
-        return Vec::new();
-    }
-    // 여러 줄 문자열에 든 `}` 와 설명을 코드로 읽지 않는다.
-    let text = &bare(lang, text);
-    if only_for_tests(text) {
-        return std::iter::once(1..=u64::MAX).collect();
-    }
-    let mut found = Vec::new();
-    let mut lines = (1_u64..).zip(text.lines());
-    while let Some((start, line)) = lines.next() {
-        let trimmed = line.trim_start();
-        let mut end = start;
-        // rustfmt 는 긴 조건을 여러 줄로 나눈다.
-        let mut attribute = trimmed.to_owned();
-        while attribute.starts_with("#[") && attribute.matches('[').count() > attribute.matches(']').count() {
-            let Some((number, more)) = lines.next() else { break };
-            end = number;
-            attribute.push_str(more.trim());
-        }
-        let Some(same_line) = after_test_attribute(&attribute) else {
-            continue;
-        };
-        let closing = format!("{}}}", line.get(..line.len() - trimmed.len()).unwrap_or(""));
-        let ends = |item: &str| item.trim_end().ends_with([';', '}']);
-        if !ends(same_line) {
-            let mut opened = same_line.trim_end().ends_with('{');
-            for (number, line) in lines.by_ref() {
-                end = number;
-                if line.trim_end().trim_end_matches(';') == closing || (!opened && !line.trim_start().starts_with("#[") && ends(line)) {
-                    break;
-                }
-                opened |= line.trim_end().ends_with('{');
-            }
-        }
-        found.push(start..=end);
-    }
-    found
-}
-
-/// 파일 전체가 테스트인가. `#![cfg(test)]` 는 다른 코드보다 먼저 온다.
-fn only_for_tests(text: &str) -> bool {
-    let conditions = text
-        .match_indices("#![cfg(")
-        .filter(|(at, _)| *at == 0 || text.get(..*at).is_some_and(|before| before.ends_with('\n')));
-    conditions
-        .filter_map(|(at, mark)| text.get(at + mark.len()..)?.split_once(")]"))
-        .any(|(when, _)| needs_test(when))
-}
-
-/// `#[cfg(test)] mod support;` 로 따로 둔 파일. `#[cfg(test)] mod tests { mod support; }` 가 부르는 것도 테스트다.
-pub(crate) fn test_modules(lang: Lang, text: &str) -> Vec<TestModule> {
-    let code = bare(lang, text);
-    // 경로는 문자열이라 원래의 글에서 읽는다.
-    let lines: Vec<(&str, &str)> = code.lines().zip(text.lines()).collect();
-    let ranges = inline_tests(lang, text).into_iter();
-    let named = ranges.filter_map(|range| {
-        let index = |number: u64| usize::try_from(number).ok()?.checked_sub(1);
-        // `#[path]` 를 `#[cfg(test)]` 보다 먼저 적기도 한다.
-        let start = index(*range.start())?;
-        let above = lines
-            .get(..start)?
-            .iter()
-            .rev()
-            .take_while(|(line, _)| line.trim_start().starts_with("#["));
-        let start = start.checked_sub(above.count())?;
-        let end = index(*range.end()).unwrap_or(lines.len()).saturating_add(1).min(lines.len());
-        Some(modules_in(lines.get(start..end)?))
-    });
-    named.flatten().collect()
-}
-
-/// 이 줄들이 부르는 다른 파일. 안에 적은 모듈(`mod a { mod b; }`)의 파일은 그 이름의 폴더에 있다.
-fn modules_in(lines: &[(&str, &str)]) -> Vec<TestModule> {
-    let mut found = Vec::new();
-    let mut within: Vec<(&str, usize)> = Vec::new();
-    let (mut depth, mut told) = (0_usize, None);
-    for (code, written) in lines {
-        // `#[path = "fake.rs"] mod store;` 의 파일은 store.rs 가 아니다.
-        told = written.split_once("#[path").and_then(|(_, path)| path.split('"').nth(1)).or(told);
-        let declared = code
-            .split_once("mod ")
-            .filter(|(before, _)| before.is_empty() || before.ends_with(' '));
-        let opened = depth;
-        depth = (depth + code.matches('{').count()).saturating_sub(code.matches('}').count());
-        if let Some((_, declared)) = declared {
-            let name = declared.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
-            let rest = declared.get(name.len()..).unwrap_or("").trim_start();
-            if rest.starts_with(';') {
-                let folder: String = within.iter().map(|(name, _)| format!("{name}/")).collect();
-                found.push(match told {
-                    Some(path) if folder.is_empty() => TestModule::At(path.to_owned()),
-                    Some(path) => TestModule::Named(format!("{folder}{}", path.trim_end_matches(".rs"))),
-                    None => TestModule::Named(format!("{folder}{name}")),
-                });
-            } else if rest.starts_with('{') && depth > opened {
-                within.push((name, opened));
-            }
-        }
-        if !code.trim_start().starts_with("#[") || declared.is_some() {
-            told = None;
-        }
-        within.retain(|(_, opened)| depth > *opened);
-    }
-    found
-}
-
-/// 줄이 테스트에만 붙는 표시로 시작하면 그 뒤의 글. `#[tokio::test]` 처럼 도구마다 이름이 있다.
-fn after_test_attribute(line: &str) -> Option<&str> {
-    let inside = line.strip_prefix("#[")?;
-    let name = inside.split(['(', ']', ' ', '=']).next()?;
-    let only_in_tests = inside
-        .strip_prefix("cfg(")
-        .and_then(|rest| rest.split_once(")]"))
-        .is_some_and(|(when, _)| needs_test(when));
-    let marks_a_test = ["test", "rstest", "test_case"].contains(&name.rsplit("::").next()?);
-    (only_in_tests || marks_a_test).then(|| inside.split_once(']').map_or("", |(_, rest)| rest))
-}
-
-/// 이 조건이 참이면 언제나 테스트인가. `all(unix, test)` 는 그렇고, `any(unix, test)` 는 제품에도 들어간다.
-fn needs_test(when: &str) -> bool {
-    // 여러 줄로 나눈 조건에는 끝에 `,` 가 붙는다.
-    let when = when.trim().trim_end_matches(',').trim_end();
-    let parts = |name: &str| {
-        let list = when.strip_prefix(name)?.trim_start().strip_prefix('(')?.strip_suffix(')')?;
-        let mut depth = 0_i32;
-        let split = list.split(move |c| {
-            depth += i32::from(c == '(') - i32::from(c == ')');
-            c == ',' && depth == 0
-        });
-        Some(split.filter(|part| !part.trim().is_empty()).collect::<Vec<_>>())
-    };
-    match (parts("all"), parts("any")) {
-        (Some(all), _) => all.into_iter().any(needs_test),
-        (_, Some(any)) => !any.is_empty() && any.into_iter().all(needs_test),
-        _ => when == "test",
-    }
 }
 
 /// 설명 글과 `#` 줄뿐이면 실행할 것이 없다.
@@ -242,8 +100,10 @@ fn bare(lang: Lang, text: &str) -> String {
             .flatten()
             .or_else(|| after_string(lang, rest))
         {
-            out.push_str("\"\"");
             let inside = rest.get(..rest.len() - after.len()).unwrap_or("");
+            // 값을 끼워 넣는 템플릿 문자열은 부르는 것이 들었을 수 있어 표시를 남긴다.
+            let is_filled = inside.starts_with('`') && inside.contains("${");
+            out.push_str(if is_filled { "``" } else { "\"\"" });
             out.extend(inside.chars().filter(|c| *c == '\n'));
             rest = after;
             continue;
@@ -634,27 +494,16 @@ mod tests {
     }
 
     #[test]
-    fn tests_written_beside_the_code_are_found_by_line() {
-        let text = "fn a() {}\n#[cfg(test)]\nuse x;\nfn b() {}\nimpl A {\n    #[cfg(test)]\n    fn c() {\n        if x {\n        }\n    }\n    fn d() {}\n}\n#[cfg(test)]\n#[allow(x)]\nmod tests {\n    fn e() {}\n}\nfn f() {}\n";
-        assert_eq!(vec![2..=3, 6..=10, 13..=17], inline_tests(Lang::Rust, text));
-        assert!(inline_tests(Lang::Swift, text).is_empty());
-        let text = "#[cfg(test)]\nmod tests; // 설명\nfn a() {\n}\n#[test]\nfn b() {\n} // b\n#[tokio::test(flavor = \"x\")]\nasync fn c() {\n}\nfn d() {}\n#[cfg(not(test))]\nfn e() {}\n";
-        assert_eq!(vec![1..=2, 5..=7, 8..=10], inline_tests(Lang::Rust, text));
-        assert_eq!(vec![TestModule::Named("tests".to_owned())], test_modules(Lang::Rust, text));
-        let text = "#[cfg(all(unix, test))]\nmod a {\n}\n#[cfg(any(test, unix))]\nmod b {\n}\n#[cfg(feature = \"test\")]\nmod c {\n}\n";
-        assert_eq!(vec![1..=3], inline_tests(Lang::Rust, text));
-        let text = "#[cfg(test)]\nuse std::{\n    a,\n};\nfn b() {\n}\n#[cfg(all(test, not(windows)))]\nmod c {\n}\n#[cfg(not(test))]\nfn d() {\n}\n#[cfg(all(unix, any(test, windows)))]\nfn e() {\n}\n";
-        assert_eq!(vec![1..=4, 7..=9], inline_tests(Lang::Rust, text));
-        let text = "#[cfg(all(\n    test,\n    any(unix, windows),\n))]\nmod a {\n}\n#[cfg(any(\n    test,\n    unix,\n))]\nfn b() {\n}\n#[allow(\n    x,\n)]\nfn c() {\n}\n";
-        assert_eq!(vec![1..=6], inline_tests(Lang::Rust, text));
-    }
-
-    #[test]
     fn what_the_script_tools_do_not_write_down_is_known() {
         for text in [
             "export default load()\n",
             "export default new Store()\n",
             "export default (await load())\n",
+            "export default Promise.resolve<number>(3)\n",
+            "export default Date.now?.()\n",
+            "export default `${Date.now()}`\n",
+            "export default { a: load() }\n",
+            "export default class extends mix<A>('a') {}\n",
             "import { mix } from './a'\nexport class A extends mix(\"a\") {}\n",
         ] {
             assert!(runs_unseen(text), "{text}");
@@ -662,48 +511,15 @@ mod tests {
         for text in [
             "export default { a: 'load()' } as const\n",
             "export default class A extends B<C> {}\n",
+            "export default class A extends B<(a: C) => void> {}\n",
             "export { default } from './a'\n",
+            "export default `a()`\n",
             "import x from './x'\nexport default x\n",
             "export default function (a = 1) {}\n",
             "export default interface A { f(): void }\n",
         ] {
             assert!(!runs_unseen(text), "{text}");
         }
-    }
-
-    #[test]
-    fn a_brace_in_a_string_does_not_end_the_tests() {
-        for inside in [
-            "    let a = r#\"\n{\n  \"b\": 1\n}\n\"#;",
-            "    let a = \"\n{\n\\\"\n}\n\";",
-            "    /*\n{\n\n}\n */",
-            "    let a = br##\"\n\"#\n{\n}\n\"##;",
-            "    let a = ['\"', '{', '\\''];\n    let b: &'static str = \"\n}\n\";\n",
-        ] {
-            let text = format!("#[cfg(test)]\nmod tests {{\n    fn a() {{\n{inside}\n    }}\n}}\nfn b() {{}}\n");
-            let last = u64::try_from(text.lines().count()).unwrap() - 1;
-            assert_eq!(vec![1..=last], inline_tests(Lang::Rust, &text), "{text}");
-        }
-    }
-
-    #[test]
-    fn a_file_that_is_all_test_and_the_files_it_names_are_found() {
-        let all = 1..=u64::MAX;
-        for text in [
-            "//! 설명\n#![cfg(test)]\nmod inner;\nfn a() {}\n",
-            "#![cfg(all(\n    test,\n    unix,\n))]\nmod inner;\n",
-        ] {
-            assert_eq!(vec![all.clone()], inline_tests(Lang::Rust, text));
-            assert_eq!(vec![TestModule::Named("inner".to_owned())], test_modules(Lang::Rust, text));
-        }
-        assert!(inline_tests(Lang::Rust, "#![cfg(unix)]\nfn a() {}\n// #![cfg(test)]\n").is_empty());
-        let text = "#[cfg(test)]\n#[path = \"fake.rs\"]\nmod store;\n#[cfg(not(test))]\nmod store;\n";
-        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], test_modules(Lang::Rust, text));
-        let text = "#[cfg(test)]\nmod checks {\n    mod fixture;\n    mod deep {\n        pub mod more;\n    }\n    #[path = \"b.rs\"]\n    mod a;\n    fn f() {}\n}\nmod product;\n";
-        let named = ["checks/fixture", "checks/deep/more", "checks/b"].map(|name| TestModule::Named(name.to_owned()));
-        assert_eq!(Vec::from(named), test_modules(Lang::Rust, text));
-        let text = "#[path = \"fake.rs\"]\n#[cfg(test)]\nmod store;\n";
-        assert_eq!(vec![TestModule::At("fake.rs".to_owned())], test_modules(Lang::Rust, text));
     }
 
     #[test]

@@ -82,9 +82,9 @@ pub trait CoveragePort {
     /// 보고서에 이름만 있고 아무것도 적히지 않은 TypeScript 에, 도구가 적지 않는 실행 코드가 있는가.
     fn runs_unseen(&self, text: &str) -> bool;
     /// 이 소스가 테스트에서만 부르는 모듈. 다른 파일에 있다.
-    fn test_modules(&self, lang: Lang, text: &str) -> Vec<TestModule>;
+    fn test_modules(&self, lang: Lang, text: &str) -> Result<Vec<TestModule>, String>;
     /// 소스 안에 함께 적은 테스트의 줄 번호.
-    fn inline_tests(&self, lang: Lang, text: &str) -> Vec<RangeInclusive<u64>>;
+    fn inline_tests(&self, lang: Lang, text: &str) -> Result<Vec<RangeInclusive<u64>>, String>;
 }
 
 /// 보고서가 말한 파일 하나.

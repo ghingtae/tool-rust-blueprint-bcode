@@ -16,8 +16,8 @@
    ```bash
    # Rust (cargo install cargo-llvm-cov). 문서 속 예제 테스트가 있으면 'cargo test --workspace --doc' 을 하나 더 준다
    in_project <루트> Cargo.toml 'cargo llvm-cov --workspace --lcov --output-path "$BCODE_COVERAGE/rust.info"'
-   # pytest. pyproject.toml 의 [tool.coverage.report] 에 include_namespace_packages = true 를 적는다. 테스트가 하나도 없으면 5, 잰 것이 없으면 1 로 끝난다. 5 는 .py 파일이 아직 없는 새 레포에서만 넘긴다
-   in_project <루트> pyproject.toml 'python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || { [ $? -eq 5 ] && [ -z "$(git ls-files "*.py")" ]; }' 'python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || [ $? -eq 1 ]'
+   # pytest. pyproject.toml 의 [tool.coverage.report] 에 include_namespace_packages = true 를 적는다. 테스트가 하나도 없으면 5, 잰 것이 없으면 1 로 끝난다. 5 면 잰 것을 지운다. 준비 코드가 부른 것을 테스트로 세지 않게 해, 실행할 코드가 있으면 커버리지에서 멈춘다
+   in_project <루트> pyproject.toml 'python3 -m coverage run --data-file="$BCODE_COVERAGE/.coverage" --source=. -m pytest || { [ $? -eq 5 ] && rm -f "$BCODE_COVERAGE/.coverage"; }' 'python3 -m coverage lcov --data-file="$BCODE_COVERAGE/.coverage" -o "$BCODE_COVERAGE/python.info" || [ $? -eq 1 ]'
    # Vitest (@vitest/coverage-v8)
    in_project <루트> package.json 'npx --no vitest run --passWithNoTests --coverage --coverage.include="src/**" --coverage.reporter=lcovonly --coverage.reportsDirectory="$BCODE_COVERAGE/web"'
    # Jest
@@ -60,6 +60,7 @@
 - 비율은 테스트가 지나간 줄이다. 결과를 확인했는지는 모른다. 그것은 리뷰가 본다.
 - TypeScript 는 도구가 줄도 함수도 분기도 없다고 적은 파일을 세지 않는다. `export default load()` 와 `class A extends mixin() {}` 만 있는 파일은 실행되는데도 도구가 적지 않아 재지 못했다고 나온다. `const a = load()` 처럼 이름을 붙이면 잰다.
 - Rust 의 `thread_local!` 만 있는 파일은 테스트가 써도 cargo llvm-cov 가 적지 않는다. 세지 못하고 지나간다.
+- cargo llvm-cov 는 이름이 `_tests.rs` 로 끝나는 파일을 테스트로 보고 적지 않는다. 제품 코드가 그런 이름이면 재지 못했다고 나온다. 파일 이름을 바꾼다.
 - 테스트 파일과 타입만 있는 파일은 세지 않는다. 자리가 틀린 파일은 전체에만 센다.
 - 테스트를 여러 번 나눠 돌려 보고서가 여럿이면 줄마다 합친다. JSON 에는 줄 번호가 없어 서로 합치지 못하고 많이 덮은 것 하나를 쓴다. Xcode 와 SwiftPM 은 한 번에 돌린다.
 - Rust 는 소스 안의 `#[cfg(test)]` 와 `#[test]` 를 빼고 센다. 줄 번호가 없는 JSON 으로는 뺄 수 없어 재지 못한 것으로 본다. 위 명령대로 LCOV 로 낸다.

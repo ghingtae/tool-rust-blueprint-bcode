@@ -96,7 +96,8 @@ pub fn measure(
     let mut unmeasured = Vec::new();
     for source in counted() {
         let text = text_of(&source.file)?;
-        let tests = port.inline_tests(source.lang, &text);
+        let unreadable = |why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", source.path));
+        let tests = port.inline_tests(source.lang, &text).map_err(unreadable)?;
         let hits = measured.remove(source.path.as_str()).map(|hits: Hits| hits.without(&tests));
         // TypeScript 의 도구(V8, Istanbul)는 부르지 않은 파일도 읽어, 줄도 함수도 분기도 없으면 이름만 적는다. 빈 클래스와 다시 내보내기가 그렇다.
         // 다른 언어에서 줄이 하나도 없는 파일은 재지 못한 것이다.
@@ -132,7 +133,8 @@ fn leave_out_test_modules(port: &dyn CoveragePort, sources: &mut [Source]) -> Re
             "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
             _ => source.path.trim_end_matches(".rs").to_owned(),
         };
-        let modules = port.test_modules(source.lang, &text_of(&source.file)?);
+        // 읽지 못한 파일이 세는 파일이면 셀 때 실패한다. 테스트가 일부러 틀리게 적어 둔 소스는 막지 않는다.
+        let modules = port.test_modules(source.lang, &text_of(&source.file)?).unwrap_or_default();
         tests.extend(modules.into_iter().map(|module| match module {
             TestModule::Named(name) => joined(&inside, &name),
             // `path` 는 적은 파일이 있는 폴더에서 센다.

@@ -60,9 +60,9 @@ class CoverageHook(unittest.TestCase):
         self.git("add", "-A")
         return self.git("commit", "-q", "--allow-empty", "-m", "x", **env)
 
-    def push(self):
+    def push(self, **env):
         self.git("init", "-q", "--bare", str(self.home / "remote.git"))
-        return self.git("push", str(self.home / "remote.git"), "HEAD:main")
+        return self.run_in("git", "push", str(self.home / "remote.git"), "HEAD:main", **env)
 
     def test_a_new_repo_keeps_the_minimum_from_the_first_code(self):
         self.install()
@@ -303,6 +303,9 @@ class CoverageHook(unittest.TestCase):
         self.assertEqual(0, self.commit().returncode)
         r = self.run_in("sh", ".githooks/run.sh", "pre-push", BCODE_HOME="")
         self.assertNotEqual(0, r.returncode)
+        self.assertIn("'커버리지' 에서 멈췄다", r.stderr)
+        r = self.push(BCODE_HOME="")
+        self.assertNotEqual(0, r.returncode, "git 이 부른 푸시도 멈춘다")
         self.assertIn("'커버리지' 에서 멈췄다", r.stderr)
 
     def test_a_low_share_is_not_pushed(self):
