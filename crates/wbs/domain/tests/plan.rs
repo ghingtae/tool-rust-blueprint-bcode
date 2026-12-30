@@ -24,6 +24,7 @@ mod tests {
                 id: Id::parse(id).unwrap(),
                 done: mark == "x",
                 words,
+                code: Vec::new(),
             }
         });
         TaskList {

@@ -165,7 +165,7 @@ class WbsXlsx(unittest.TestCase):
         guide = " ".join(book.sheets["안내"].values())
         for words in ("합계가 줄어든다", "새 문구는 두 언어로 쓴다", "쿠폰 발급"):
             self.assertIn(words, guide)
-        self.assertEqual([str(self.out), "작업 2개, 기다리는 것 1개, 끝난 것 1개", "시트 안내, WBS, 외부대기_위험", "날짜가 없어 일정표를 만들지 않았다"], self.said.splitlines())
+        self.assertEqual([str(self.out), "작업 2개, 기다리는 것 1개, 끝난 것 1개", "시트 안내, WBS, 외부대기_위험", "시작과 끝이 없어 일정표를 만들지 않았다"], self.said.splitlines())
 
     def test_with_dates_the_plan_and_the_progress_are_counted(self):
         book = self.make(plan=schedule(milestones={on(-1): "출시"}))
@@ -539,6 +539,7 @@ class WbsXlsx(unittest.TestCase):
         chart = [one.replace("'", "") for one in re.findall("<c:f>(.*?)</c:f>", book.parts["xl/charts/chart1.xml"])]
         last = max(int(at[1:]) for at in book.sheets["진척계산"])
         self.assertEqual([f"진척계산!{one}" for one in ("$C$1", f"$B$2:$B${last}", f"$C$2:$C${last}", "$D$1", f"$B$2:$B${last}", f"$D$2:$D${last}")], chart)
+        self.assertEqual(("계획 누적", "실제 누적"), tuple(book.sheets["진척계산"][at] for at in ("C1", "D1")))
         planned = "ISNUMBER($E15),ISNUMBER($F15),H$12<=$F15,H$12>=$E15"
         bars = [rule.find(MAIN + "formula").text for area, rule in book.rules("일정표") if area.startswith("H15")]
         self.assertEqual(
@@ -624,7 +625,7 @@ class WbsXlsx(unittest.TestCase):
                 row = self.make(TASKS.replace("선행 T1, X1", written)).rows("WBS")["T2"]
                 self.assertEqual(("T1, X1", "진짜 서버에 불러 합계가 바뀐다"), (row["선행 작업"], row["끝났다고 볼 조건"]))
         self.out.unlink()
-        for written in ("선행 T1 다음에 X1", "선행 T1(결제), X1(심사)", "(선행 T1), X1", "선행 (T1, X1)", "선행 작업(T1)", "선행 T1, X1(심사)"):
+        for written in ("선행 T1 다음에 X1", "선행 T1(결제), X1(심사)", "(선행 T1), X1", "선행 (T1, X1)", "선행 작업(T1)"):
             self.refused("T2 의 선행을 읽지 못했다", TASKS.replace("선행 T1, X1", written))
 
     def test_a_wait_written_right_after_a_period_is_read(self):
@@ -634,6 +635,8 @@ class WbsXlsx(unittest.TestCase):
     def test_what_is_left_can_be_written_after_the_wait(self):
         row = self.make(TASKS.replace("선행 T1, X1", "선행 T1, X1 (남은 일: 서버 테스트)")).rows("WBS")["T2"]
         self.assertEqual(("T1, X1", "진짜 서버에 불러 합계가 바뀐다. (남은 일: 서버 테스트)"), (row["선행 작업"], row["끝났다고 볼 조건"]))
+        self.out.unlink()
+        self.assertEqual("T1, X1", self.make(TASKS.replace("선행 T1, X1", "선행 T1, X1(심사)")).rows("WBS")["T2"]["선행 작업"])
         self.out.unlink()
         for written in ("선행 T1 (결제), X1 (심사)", "선행 T1 (X1 도)", "선행 T1 (결제) 와 X1"):
             self.refused("T2 의 선행을 읽지 못했다", TASKS.replace("선행 T1, X1", written))
@@ -762,15 +765,20 @@ class WbsXlsx(unittest.TestCase):
         self.out.unlink()
         both = "## 기다리는 것\n\n- [x] X1 승인\n- [x] X2 심사\n"
         self.refused("X2 는 끝난 작업이다", both, {"tasks": {"X1": {"done": on(-1)}}})
-        self.make(both)
+        rows = self.make(both).rows("WBS")
+        self.assertEqual(["완료", "완료"], [rows[name]["상태"] for name in ("X1", "X2")])
 
     def test_a_command_in_a_task_is_not_lost(self):
         code = "\n  ```sh\n  cargo test\n  npm test\n  ```\n"
-        told = TASKS.replace("- [ ] T2", "- [ ] T4 검증. 끝: 다음이 통과한다" + code + "- [ ] T3 준비" + code + "- [ ] T2")
+        told = TASKS.replace("- [ ] T2", "- [ ] T4 검증. 끝: 다음이 통과한다. 선행 T1" + code + "- [ ] T3 준비" + code + "- [ ] T2")
         book = self.make(told)
         self.assertEqual("다음이 통과한다\ncargo test\nnpm test", book.rows("WBS")["T4"]["끝났다고 볼 조건"])
+        self.assertEqual("T1", book.rows("WBS")["T4"]["선행 작업"])
         self.assertEqual("준비", book.rows("WBS")["T3"]["작업 패키지"])
         self.assertIn("cargo test\nnpm test", book.sheets["안내"].values())
+        self.out.unlink()
+        only = self.make(TASKS.replace("- [ ] T2", "- [ ] T4 검증. 끝:" + code + "- [ ] T2"))
+        self.assertEqual("cargo test\nnpm test", only.rows("WBS")["T4"]["끝났다고 볼 조건"])
 
     def test_excel_takes_only_the_days_the_command_takes(self):
         rules = {rule.get("sqref"): rule for rule in self.make(plan=schedule()).trees["WBS"].iter(MAIN + "dataValidation")}

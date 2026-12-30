@@ -73,11 +73,9 @@ impl Words {
         trimmed(&self.0).is_empty()
     }
 
-    /// 이어진 글. 줄이 바뀐 자리는 빈칸 하나다. 코드처럼 새 줄에서 시작하는 글은 그대로 잇는다.
+    /// 이어진 글. 줄이 바뀐 자리는 빈칸 하나다.
     pub fn join(&mut self, more: &Self) {
-        if more.0.first().is_none_or(|one| one.shown != '\n') {
-            self.push(" ");
-        }
+        self.push(" ");
         self.0.extend_from_slice(&more.0);
     }
 
@@ -198,9 +196,9 @@ fn has_like_an_id(text: &str) -> bool {
     text.char_indices().any(|(at, _)| {
         let (before, rest) = text.split_at(at);
         let number = rest
-            .strip_prefix(['T', 't', 'X', 'x'])
-            .map(|rest| rest.trim_start_matches(['-', '_', ' ', '#']));
-        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && number.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            .strip_prefix(['T', 't', 'X', 'x', 'Ｔ', 'ｔ', 'Ｘ', 'ｘ'])
+            .map(|rest| rest.trim_start_matches(|c: char| "-_#".contains(c) || c.is_whitespace()));
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric()) && number.is_some_and(|rest| rest.starts_with(char::is_numeric))
     })
 }
 
@@ -283,6 +281,11 @@ impl Sentence {
             }
             from = opened.unwrap_or(at);
             rest.drain(from..end);
+            // 붙여 적은 다음 말이 앞의 말과 한 낱말이 되지 않게 한다.
+            let apart = |at: Option<usize>| at.and_then(|at| rest.get(at)).is_none_or(|one| one.shown.is_whitespace());
+            if !apart(from.checked_sub(1)) && !apart(Some(from)) {
+                rest.insert(from, Letter { shown: ' ', quoted: false });
+            }
         }
         let until = starts(&rest, UNTIL).next();
         let name = shown_without(take(&rest, until.unwrap_or(rest.len())), &['.', '(']);
@@ -303,8 +306,7 @@ fn clause(told: &[Letter]) -> Option<(Vec<Id>, usize)> {
         .unwrap_or(told.len());
     let ids = only_ids(take(told, length)).filter(|ids| !ids.is_empty())?;
     let mut rest = skip(told, length);
-    let spaced = take(told, length).last().is_some_and(|one| one.shown.is_whitespace());
-    if spaced && begins(rest, "(") {
+    if begins(rest, "(") {
         rest = after_aside(rest)?;
     }
     // `(선행 T1)` 의 닫는 괄호.
@@ -341,6 +343,14 @@ mod tests {
             ("쿠폰 계산. 선행 T1. 끝: T3 이 쓴다", "쿠폰 계산", "T3 이 쓴다", "T1"),
             ("쿠폰 계산 (선행 T1, X1)", "쿠폰 계산", "", "T1 X1"),
             ("쿠폰 계산(선행 T1). 끝: 가", "쿠폰 계산", "가", "T1"),
+            ("쿠폰 계산(선행 T1).선행 X1", "쿠폰 계산", "", "T1 X1"),
+            ("쿠폰 계산(선행 T1).끝: 가", "쿠폰 계산", "가", "T1"),
+            (
+                "쿠폰 계산. 끝: 가. 선행 T1(남은 일: 서버)",
+                "쿠폰 계산",
+                "가. (남은 일: 서버)",
+                "T1",
+            ),
             ("쿠폰 계산. 선행: T1과 X1", "쿠폰 계산", "", "T1 X1"),
             ("쿠폰 계산. 선행 작업 T1 · X1 및 T1", "쿠폰 계산", "", "T1 X1"),
             ("쿠폰 계산. 선행 `T1`, `X1`", "쿠폰 계산", "", "T1 X1"),
@@ -418,6 +428,10 @@ mod tests {
             "선행 (t1)",
             "선행 조건: 고객 승인",
             "선행 조건 t1",
+            "선행 T１",
+            "선행 Ｔ1",
+            "선행 T\t1",
+            "선행 T1(X1 도)",
         ] {
             let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));
             assert!(

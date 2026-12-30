@@ -29,13 +29,20 @@ pub struct Item {
     pub done: bool,
     /// 번호를 뺀 글.
     pub words: Words,
+    /// '끝:' 을 적은 다음에 나온 코드 블록들. 글이 아니므로 번호나 선행을 찾지 않고 조건에 그대로 잇는다.
+    pub code: Vec<String>,
 }
 
 impl Item {
     /// 'T1 쿠폰 계산' 이나 'T1. 쿠폰 계산' 을 읽는다. 번호로 시작하지 않거나 이름이 없으면 `None` 이다.
     pub fn read(done: bool, words: &Words) -> Option<Self> {
         let (id, words) = words.after_id()?;
-        Some(Self { id, done, words })
+        Some(Self {
+            id,
+            done,
+            words,
+            code: Vec::new(),
+        })
     }
 }
 
@@ -76,7 +83,12 @@ impl TaskList {
                     id: item.id,
                     done: item.done,
                     name,
-                    until,
+                    until: std::iter::once(until)
+                        .chain(item.code)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .trim_start_matches('\n')
+                        .to_owned(),
                     after,
                 })
             });
@@ -136,6 +148,7 @@ mod tests {
                 id: Id::parse(id).unwrap(),
                 done: false,
                 words,
+                code: Vec::new(),
             }
         });
         Group {

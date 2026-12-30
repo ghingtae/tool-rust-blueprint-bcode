@@ -43,7 +43,7 @@ pub fn wbs(args: Vec<OsString>, usecase: &MakeBook<'_>, out: &mut dyn Write, err
     writeln!(out, "작업 {}개, 기다리는 것 {}개, 끝난 것 {}개", made.tasks, made.waits, made.done)?;
     writeln!(out, "시트 {}", made.sheets.join(", "))?;
     if !made.dated {
-        writeln!(out, "날짜가 없어 일정표를 만들지 않았다")?;
+        writeln!(out, "시작과 끝이 없어 일정표를 만들지 않았다")?;
     }
     Ok(PASSED)
 }

@@ -54,7 +54,7 @@ fn a_book_is_made_and_told() -> Check {
 
     let plain = run(home.path(), &["xlsx", "tasks.md", "날짜없음.xlsx"])?;
     assert!(
-        stdout(&plain).ends_with("시트 안내, WBS, 외부대기_위험\n날짜가 없어 일정표를 만들지 않았다\n"),
+        stdout(&plain).ends_with("시트 안내, WBS, 외부대기_위험\n시작과 끝이 없어 일정표를 만들지 않았다\n"),
         "{}",
         stdout(&plain)
     );

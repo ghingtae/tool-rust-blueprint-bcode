@@ -114,6 +114,7 @@ mod tests {
                 id: Id::parse(id).unwrap(),
                 done,
                 words: words.clone(),
+                code: Vec::new(),
             };
             let tasks = vec![item("T1", true), item("T2", false), item("X1", false)];
             Ok(TaskList {
