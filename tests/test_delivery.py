@@ -197,6 +197,11 @@ class Delivery(unittest.TestCase):
             self.skipTest("관리자는 언제나 읽는다")
         self.assert_stopped(self.run_it("check"), "archcheck.toml 을 읽지 못했다")
 
+    def test_a_config_whose_link_is_broken_is_not_taken_as_no_source(self):
+        (self.repo / "archcheck.toml").symlink_to("없는 파일")
+        self.commit("a.txt", "x")
+        self.assert_stopped(self.run_it("check"), "archcheck.toml 을 읽지 못했다")
+
     def test_only_a_plain_version_is_taken(self):
         for version in ("1.040.0", "01.40.0", "1.40", "v1.40.0", "1.40.0-beta", "1.40.0\n1.41.0", ""):
             with self.subTest(version=version):

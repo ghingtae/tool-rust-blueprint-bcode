@@ -101,6 +101,9 @@ def target_of(product, near):
     inside = real(file.parent)
     if where and not file.parent.exists():
         sys.exit("show: 스킴의 Run 이 켜는 프로젝트가 없다: " + where + ". 스킴의 Run 에서 앱을 다시 고른다")
+    if where.endswith(".xcodeproj") and not file.exists():
+        # 브랜치를 옮기면 git 이 모르는 xcuserdata 때문에 빈 폴더가 남는다.
+        sys.exit("show: 스킴의 Run 이 켜는 프로젝트에 project.pbxproj 가 없다: " + where + ". 스킴의 Run 에서 앱을 다시 고른다")
     if not file.exists():
         return product.get("BlueprintName"), None
     objects = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", file], check=True, capture_output=True).stdout)["objects"]

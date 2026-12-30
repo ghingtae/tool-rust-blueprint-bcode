@@ -41,7 +41,7 @@ elif args[1] == "create":
     print("NEW")
 elif args[1] == "boot":
     open(home + "/booted", "w").write("켜는 중")
-elif args[1] == "bootstatus":
+elif args[1:] == ["bootstatus", "NEW"]:
     if not os.path.exists(home + "/booted"):
         sys.exit("not booting")
     open(home + "/booted", "w").write("켜짐")
@@ -57,14 +57,14 @@ elif args[1] == "launch":
         sys.exit("not installed")
     child = {k: v for k, v in os.environ.items() if k.startswith("SIMCTL_CHILD_")}
     json.dump([args[4:], child], open(home + "/launched", "w"))
-elif args[1:2] == ["io"]:
+elif args[1] == "io" and args[3:5] == ["screenshot", "--type=png"] and len(args) == 6:
     open(args[-1], "w").write("그림")
 elif args[1] == "install":
     import plistlib
     open(home + "/installed", "w").write(plistlib.load(open(args[3] + "/Info.plist", "rb"))["CFBundleIdentifier"])
 elif args[1] == "delete":
-    devices = [d for d in devices if d["udid"] != args[2]]
-elif args[:2] == ["xcresulttool", "export"]:
+    devices = [d for d in devices if d["udid"] not in args[2:]]
+elif args[:3] == ["xcresulttool", "export", "attachments"]:
     out = args[args.index("--output-path") + 1]
     names = ["Home_0_" + "A" * 8 + "-0000-0000-0000-" + n * 12 + ".png" for n in "12"]
     for n, name in enumerate(names):
@@ -77,6 +77,8 @@ elif args[:2] == ["xcresulttool", "export"]:
     json.dump([{"attachments": [shot]} for shot in shots], open(out + "/manifest.json", "w"))
     if os.environ.get("BROKEN_EXPORT"):
         sys.exit(9)
+elif args[1] != "shutdown":
+    sys.exit("모르는 명령: " + " ".join(args))
 json.dump(devices, open(home + "/devices", "w"))
 """
 XCODEBUILD = """#!/bin/sh
@@ -140,6 +142,8 @@ class ShowIos(unittest.TestCase):
         for line in self.log().splitlines() if (self.home / "log").exists() else []:
             if line.startswith("simctl") and line.split()[1] not in ("list", "create"):
                 self.assertEqual("NEW", line.split()[2], line)
+                # 지우고 끄는 명령은 기기를 여럿 받는다.
+                self.assertTrue(line.split()[1] not in ("shutdown", "delete") or len(line.split()) == 3, line)
             if line.startswith("simctl launch") and r.returncode == 0 and args[0] == "open":
                 ran = line.split()[3]
         if args[0] == "open" and r.returncode == 0:
@@ -176,6 +180,28 @@ class ShowIos(unittest.TestCase):
         touched = [line.split()[1:3] for line in self.log().splitlines() if line.split()[1] not in ("list", "create")]
         self.assertEqual({"NEW"}, {device for _, device in touched}, "켜고 끄는 것까지 만든 기기에만 한다")
         self.assertLessEqual({"boot", "bootstatus", "install", "launch", "io", "shutdown", "delete"}, {step for step, _ in touched})
+
+    def test_the_window_of_the_new_device_is_opened(self):
+        # 스크립트는 고른 Xcode 의 Developer 옆 Applications 를 본다.
+        app = self.home / "no/Applications/DeviceHub.app"
+        app.mkdir(parents=True)
+        (self.home / "no/Developer").mkdir()
+        for name, text in {"open": 'printf "%s\\n" "$@" > "$FAKE/opened"', "pgrep": '[ -e "$FAKE/opened" ]', "sleep": ":"}.items():
+            (self.home / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+            (self.home / "bin" / name).chmod(0o755)
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("띄우지 못했다", r.stdout)
+        self.assertEqual(["-a", str(app.resolve()), "devices://device/open?id=NEW"], (self.home / "opened").read_text().splitlines())
+
+    def test_a_project_that_only_left_its_folder_is_told(self):
+        (self.project / "Old.xcodeproj/xcuserdata").mkdir(parents=True)
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintIdentifier="OLD" BlueprintName="Main" ReferencedContainer="container:Old.xcodeproj"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        )
+        r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("project.pbxproj 가 없다: Old.xcodeproj", r.stderr)
 
     def test_the_app_gets_what_the_scheme_runs_it_with(self):
         """빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다."""
