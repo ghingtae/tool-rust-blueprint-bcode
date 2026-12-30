@@ -1,5 +1,6 @@
 """show 스킬의 ios.sh 가 남의 기기와 앱을 건드리지 않는지 가짜 xcrun, xcodebuild 로 확인한다."""
 
+import getpass
 import json
 import os
 import plistlib
@@ -140,6 +141,9 @@ class ShowIos(unittest.TestCase):
         self.assertNotEqual(0, self.ios("close", "NEW", FAIL="delete").returncode, "지우지 못한 것을 지웠다고 하지 않는다")
         self.assertEqual(0, self.ios("close", "NEW").returncode)
         self.assertEqual(["THEIRS"], self.devices())
+        touched = [line.split()[1:3] for line in self.log().splitlines() if line.split()[1] not in ("list", "create")]
+        self.assertEqual({"NEW"}, {device for _, device in touched}, "켜고 끄는 것까지 만든 기기에만 한다")
+        self.assertLessEqual({"boot", "bootstatus", "install", "launch", "io", "shutdown", "delete"}, {step for step, _ in touched})
 
     def test_the_app_gets_what_the_scheme_runs_it_with(self):
         """빼고 켜면 시험 서버 대신 진짜 서버에 붙을 수 있다."""
@@ -155,6 +159,29 @@ class ShowIos(unittest.TestCase):
         self.assertIn("실행 설정 인자 2개, 환경 변수 API_ENV\n", r.stdout)
         self.assertNotIn("sandbox", r.stdout, "값에는 비밀이 있을 수 있다")
 
+    def test_schemes_with_one_name_that_run_differently_are_not_guessed(self):
+        scheme = '<Scheme>{}<LaunchAction><EnvironmentVariables><EnvironmentVariable key="API" value="{}" isEnabled="YES"/></EnvironmentVariables></LaunchAction></Scheme>'
+        mine = self.project / f"App.xcodeproj/xcuserdata/{getpass.getuser()}.xcuserdatad/xcschemes"
+        mine.mkdir(parents=True)
+        (self.schemes / "App.xcscheme").write_text(scheme.format("", "production"))
+        (mine / "App.xcscheme").write_text(scheme.format("\n", "sandbox"))
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("Run 의 설정이 서로 다르다", r.stderr)
+        self.assertNotIn("launch", self.log())
+        (mine / "App.xcscheme").write_text(scheme.format("\n", "production"))
+        self.assertEqual(0, self.ios("open", str(self.project), "App").returncode)
+
+    def test_another_app_is_not_shown_for_a_target_that_is_gone(self):
+        self.builds("Helper")
+        (self.schemes / "App.xcscheme").write_text(
+            '<Scheme><LaunchAction><BuildableProductRunnable><BuildableReference BlueprintName="Deleted"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        )
+        r = self.ios("open", str(self.project), "App")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("타깃 Deleted", r.stderr)
+        self.assertNotIn("install", self.log())
+
     def test_an_app_built_by_another_run_meanwhile_is_not_installed(self):
         r = self.ios("open", str(self.project), "App", OTHER="1")
         self.assertIn("앱 org.Main\n", r.stdout, r.stderr)
@@ -164,6 +191,7 @@ class ShowIos(unittest.TestCase):
         r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
         self.assertNotEqual(0, r.returncode)
         self.assertIn("error: 틀렸다", r.stderr)
+        self.assertIn("error: 틀렸다", Path(r.stderr.split("모든 글은 ")[1].split(" 에 있다")[0]).read_text())
         self.assertNotIn("install", self.log())
         self.assertEqual(["THEIRS"], self.devices())
 
@@ -193,9 +221,12 @@ class ShowIos(unittest.TestCase):
         self.assertNotIn("delete", self.log())
 
     def test_nothing_is_left_when_it_cannot_start(self):
+        left = self.home / "tmp"
+        left.mkdir()
         for step in ("boot", "bootstatus", "install", "launch"):
             with self.subTest(step):
-                self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL=step).returncode)
+                self.assertNotEqual(0, self.ios("open", str(self.project), "App", FAIL=step, TMPDIR=str(left)).returncode)
+                self.assertEqual([], list(left.iterdir()))
                 self.assertEqual(["THEIRS"], self.devices())
 
     def test_nothing_is_left_when_it_is_stopped_while_making_the_device(self):

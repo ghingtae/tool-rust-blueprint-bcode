@@ -193,6 +193,16 @@ class Delivery(unittest.TestCase):
                 self.commit(f"{folder}/theme.js", "blue")
                 self.assert_stopped(self.run_it("check"), "버전을 올리고")
 
+    def test_a_config_that_cannot_be_read_is_not_taken_as_no_source(self):
+        (self.repo / "archcheck.toml").write_text('[[root]]\npath = "specs"\n')
+        self.commit("specs.txt", "x")
+        config = self.repo / "archcheck.toml"
+        config.chmod(0)
+        self.addCleanup(config.chmod, 0o644)
+        if os.access(config, os.R_OK):
+            self.skipTest("관리자는 언제나 읽는다")
+        self.assert_stopped(self.run_it("check"), "archcheck.toml 을 읽지 못했다")
+
     def test_only_a_plain_version_is_taken(self):
         for version in ("1.040.0", "01.40.0", "1.40", "v1.40.0", "1.40.0-beta", "1.40.0\n1.41.0", ""):
             with self.subTest(version=version):

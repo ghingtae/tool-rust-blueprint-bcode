@@ -102,7 +102,10 @@ for place in places:
         file = folder / "xcschemes" / (scheme + ".xcscheme")
         if file.exists():
             schemes.append((xml.parse(file), place.parent))
-if len(apps) > 1:
+# 이름이 같은 스킴(공유와 개인) 가운데 Xcode 가 어느 것을 고르는지 알 수 없다. 실행 설정이 다르면 다른 서버에 붙을 수 있어 멈춘다.
+if len({xml.canonicalize(xml.tostring(run, "unicode"), strip_text=True) for file, _ in schemes for run in file.findall("./LaunchAction")}) > 1:
+    sys.exit("show: 이름이 " + scheme + " 인 스킴이 여럿이고 Run 의 설정이 서로 다르다. 하나의 이름을 바꾼다")
+if apps:
     run = set()
     for file, near in schemes:
         for product in file.findall("./LaunchAction/BuildableProductRunnable/BuildableReference"):
@@ -111,7 +114,10 @@ if len(apps) > 1:
     if len(run) == 1:
         ((name, inside),) = run
         named = [app for app in apps if app[0][0] == name]
-        apps = named if len(named) == 1 else [app for app in named if app[0][1] == inside] or named or apps
+        # 지운 타깃을 가리키는 스킴도 빌드는 된다. 남은 보조 앱을 대신 켜지 않는다.
+        if not named:
+            sys.exit("show: 스킴의 Run 이 켜는 타깃 " + str(name) + " 을 스킴이 만들지 않는다. 만드는 앱은 " + ", ".join(sorted(target for (target, _), _ in apps)))
+        apps = named if len(named) == 1 else [app for app in named if app[0][1] == inside] or named
 if not apps:
     sys.exit("show: 스킴 " + scheme + " 이 앱을 만들지 않는다")
 if len(apps) > 1:
@@ -211,7 +217,7 @@ open_app() {
   trap 'exit 1' HUP INT TERM
   device="$(xcrun simctl create "$name" "${kind% *}" "${kind#* }")"
   set -- "$@" -scheme "$scheme" -destination "id=$device"
-  log="$(mktemp)"
+  log="$work/log"
   settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$log")" || {
     grep 'error:' "$log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
@@ -220,7 +226,9 @@ open_app() {
   configuration="$(printf '%s\n' "$app" | head -n 1)" app="$(printf '%s\n' "$app" | tail -n +2)"
   if ! xcodebuild "$@" build >"$log" 2>&1; then
     grep -E 'error:|BUILD FAILED' "$log" | head -n 20 >&2
-    die "빌드가 실패했다. 모든 글은 $log 에 있다"
+    kept="$(mktemp)"
+    cp "$log" "$kept"
+    die "빌드가 실패했다. 모든 글은 $kept 에 있다"
   fi
   # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
   cp -RP "$app" "$work/" || die "만든 앱을 읽지 못했다: $app"
@@ -234,7 +242,6 @@ open_app() {
     cat "$log" >&2
     die "앱을 켜지 못했다"
   }
-  rm -f "$log"
   echo "기기 $device"
   echo "앱 $bundle"
   echo "프로젝트 $chosen"
