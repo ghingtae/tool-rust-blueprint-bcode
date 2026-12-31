@@ -641,12 +641,24 @@ else:
                 text=True,
             )
             self.assertIn("끝나기를 기다린다", run.stderr.readline())
+            # 말만 하고 빌드를 시작하지 않는지 본다. 기다리지 않으면 바로 시작한다.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run.wait(timeout=3)
             self.assertFalse(order.exists())
         finally:
             os.close(held)
         _, err = run.communicate(timeout=60)
         self.assertEqual(0, run.returncode, err)
         self.assertIn("시작", order.read_text())
+
+    def test_a_project_that_cannot_be_read_is_told(self):
+        """폴더는 잠갔어도, 프로젝트만 잠그는 앞 버전은 기다리지 못한다."""
+        project = self.project / "App.xcodeproj"
+        project.chmod(0o111)
+        self.addCleanup(project.chmod, 0o755)
+        r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("0.6.1 이하의 bcode 가 하는 빌드를 기다리지 않는다", r.stderr)
 
     def test_a_program_the_build_left_does_not_keep_the_next_one_waiting(self):
         """xcodebuild 는 끝난 뒤에도 남는 프로그램을 띄운다. 그것이 잠근 것을 물려받으면 끝날 때까지 풀리지 않는다."""

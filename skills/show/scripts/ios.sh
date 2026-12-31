@@ -428,7 +428,9 @@ folder, project = lock(9), lock(8)
 if folder and project:
     tell(f"프로젝트를 잠글 수 없어 다른 빌드를 기다리지 않는다. 함께 돌리지 않는다: {folder}")
 elif folder:
-    tell(f"프로젝트의 폴더를 잠글 수 없어 같은 이름의 프로젝트만 기다린다. 워크스페이스와 그 안의 프로젝트를 번갈아 켜면 기다리지 않는다: {folder}")'
+    tell(f"프로젝트의 폴더를 잠글 수 없어 같은 이름의 프로젝트만 기다린다. 워크스페이스와 그 안의 프로젝트를 번갈아 켜면 기다리지 않는다: {folder}")
+elif project:
+    tell(f"프로젝트 자체는 잠글 수 없어 0.6.1 이하의 bcode 가 하는 빌드를 기다리지 않는다: {project}")'
   if ! xcodebuild "$@" build >"$show_log" 2>&1 8<&- 9<&-; then
     grep -E 'error:|BUILD FAILED' "$show_log" | head -n 20 >&2
     show_kept="$(mktemp)"
