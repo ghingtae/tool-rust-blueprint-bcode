@@ -558,8 +558,8 @@ class ShowIos(unittest.TestCase):
         order = self.home / "order"
         env = os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "ORDER": str(order)}
         # 워크스페이스로 켜든 그 안의 프로젝트로 켜든 만든 앱의 자리는 같다.
-        run = lambda home, *given: subprocess.Popen(
-            ["sh", str(SCRIPT), "open", str(self.project), "App", *given],
+        run = lambda home, *given, folder=self.project: subprocess.Popen(
+            ["sh", str(SCRIPT), "open", str(folder), "App", *given],
             env=env | {"FAKE": str(home)},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -577,10 +577,13 @@ class ShowIos(unittest.TestCase):
             (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj")),
             (("--", "-project", "App.xcodeproj"), ("--", "-project", "링크/App.xcodeproj")),
             (("--", "-project", "내 앱\n/App.xcodeproj"),) * 2,
+            # 다른 폴더에서 켠다.
+            (("--", "-project", "App.xcodeproj"), ("--", "-project", str(self.project / "App.xcodeproj"))),
         ):
             with self.subTest(other):
                 order.unlink(missing_ok=True)
-                runs = [run(self.home, *mine), run(theirs, *other)]
+                elsewhere = self.home if any(one.startswith("/") for one in other) else self.project
+                runs = [run(self.home, *mine), run(theirs, *other, folder=elsewhere)]
                 said = [one.communicate(timeout=60) for one in runs]
                 self.assertEqual([0, 0], [one.returncode for one in runs], said)
                 self.assertEqual(["시작", "끝", "옮김"] * 2, order.read_text().split())

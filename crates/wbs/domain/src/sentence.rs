@@ -92,6 +92,11 @@ impl Words {
         shown(&self.0)
     }
 
+    /// 모두 코드로 적었는가.
+    pub fn is_code(&self) -> bool {
+        !self.is_blank() && self.0.iter().all(|one| one.quoted || is_space(one))
+    }
+
     pub fn is_blank(&self) -> bool {
         trimmed(&self.0).is_empty()
     }
@@ -326,10 +331,16 @@ fn says_nothing(told: &str) -> bool {
     rest.is_empty() || why.is_some_and(|why| !why.contains(['(', ')']) && !has_like_an_id(why) && !tells_a_number(why))
 }
 
-/// '작업 3.2.1 및 3.2.2' 나 '1 및 2' 처럼 번호를 적은 글인가.
+/// '작업 3.2.1을 기다림' 이나 '1 및 2' 처럼 번호를 적은 글인가.
 fn tells_a_number(text: &str) -> bool {
-    let words = numbers(&without_names(text));
-    words.iter().any(|word| is_number(word) && word.contains('.')) || (!words.is_empty() && words.iter().all(|word| is_number(word)))
+    let mut words = Words::default();
+    words.push(text);
+    let text = shown(&without_dates(&words.0));
+    let dotted = text
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .any(|run| run.trim_matches('.').contains('.'));
+    let words = numbers(&without_names(&text));
+    dotted || (!words.is_empty() && words.iter().all(|word| is_number(word)))
 }
 
 /// 기다리는 것을 이르는 말을 뺀 글. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
@@ -351,7 +362,9 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
     let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
-    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(told)
+    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written)
+        // 날짜를 빼고도 번호만 남는가. 앞의 조건을 남겨 두어, 날짜를 잘못 알아보아도 더 막지는 않는다.
+        || (is_only_numbers(told) && tells_more_than_dates(told))
 }
 
 /// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
@@ -387,30 +400,75 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     told && !inside.is_empty() && inside.iter().all(|word| is_number(word))
 }
 
-/// 잇는 말과 부호와 날짜를 뺀 낱말들.
+/// 잇는 말과 부호를 뺀 낱말들.
 fn numbers(text: &str) -> Vec<String> {
     let text = JOINING.iter().fold(text.to_owned(), |text, joins| text.replace(joins, " "));
-    text.split(|c: char| c.is_whitespace() || ",·&".contains(c))
-        .filter(|word| !is_date(word))
-        .flat_map(|word| word.split('/'))
+    text.split(|c: char| c.is_whitespace() || ",·/&".contains(c))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
 }
 
-/// '2026.12.31', '2026/12/31', '26.12.31', '2026.12'. '3.2.1' 과 '1234.56.78' 은 번호다.
-fn is_date(word: &str) -> bool {
-    let parts: Vec<&str> = word.trim_end_matches('.').split(['.', '/']).collect();
-    let within = |part: &str, most: u8| part.len() < 3 && part.parse::<u8>().is_ok_and(|n| (1..=most).contains(&n));
-    let is_year = |year: &str| year.len() == 4 && (year.starts_with("19") || year.starts_with("20")) && year.parse::<u16>().is_ok();
-    match parts[..] {
-        [year, month] => is_year(year) && within(month, 12),
-        // 두 자리 연도는 '10.2.1' 같은 번호와 헷갈리지 않게 모두 두 자리일 때만 날짜로 본다.
-        [year, month, day] => {
-            (is_year(year) || parts.iter().all(|part| part.len() == 2 && within(part, 99))) && within(month, 12) && within(day, 31)
-        }
-        _ => false,
+/// 날짜를 빼도 번호가 남는가.
+fn tells_more_than_dates(told: &[Letter]) -> bool {
+    let left = without_dates(told);
+    is_only_numbers(&left) || has_like_an_id(&shown(sentence(&left)))
+}
+
+/// 날짜를 빈칸으로 바꾼 글.
+fn without_dates(letters: &[Letter]) -> Vec<Letter> {
+    let mut left = letters.to_vec();
+    let mut at = 0;
+    while at < letters.len() {
+        let inside = at
+            .checked_sub(1)
+            .and_then(|before| letters.get(before))
+            .is_some_and(|one| one.shown.is_alphanumeric() || one.shown == '.');
+        let Some(length) = date_at(skip(letters, at)).filter(|_| !inside) else {
+            at += 1;
+            continue;
+        };
+        left.iter_mut().skip(at).take(length).for_each(|one| one.shown = ' ');
+        at += length;
     }
+    left
+}
+
+/// 날짜로 시작하면 그 길이. '2026.12.31', '2026/12/31', '2026. 12. 31.', '26.12.31', '2026.12' 다. '3.2.1' 과 '1234.56.78' 은 번호다.
+fn date_at(letters: &[Letter]) -> Option<usize> {
+    let digits = |from: usize| -> String {
+        skip(letters, from)
+            .iter()
+            .map(|one| one.shown)
+            .take_while(char::is_ascii_digit)
+            .collect()
+    };
+    let at = |at: usize| letters.get(at).map(|one| one.shown);
+    let within = |part: &str, most: u8| part.len() < 3 && part.parse::<u8>().is_ok_and(|n| (1..=most).contains(&n));
+    let year = digits(0);
+    let mark = at(year.len()).filter(|mark| "./".contains(*mark))?;
+    // 다음 수와 그것이 끝나는 자리.
+    let next = |from: usize| -> Option<(String, usize)> {
+        let from = from + usize::from(at(from) == Some(mark));
+        let from = from + skip(letters, from).iter().take_while(|one| one.shown == ' ' && !one.joins).count();
+        let part = digits(from);
+        let end = from + part.len();
+        (!part.is_empty()).then_some((part, end))
+    };
+    let (month, after_month) = next(year.len())?;
+    let day = next(after_month).filter(|(day, _)| at(after_month) == Some(mark) && within(day, 31));
+    let whole_year = year.len() == 4 && (year.starts_with("19") || year.starts_with("20"));
+    let end = match &day {
+        // 두 자리 연도는 '10.2.1' 같은 번호와 헷갈리지 않게 모두 두 자리일 때만 날짜로 본다.
+        Some((day, end)) if whole_year || [&year, &month, day].iter().all(|part| part.len() == 2) => *end,
+        None if whole_year => after_month,
+        _ => return None,
+    };
+    let goes_on =
+        at(end).is_some_and(|c| c.is_ascii_alphanumeric()) || (at(end) == Some('.') && at(end + 1).is_some_and(|c| c.is_ascii_digit()));
+    // '2026. 12. 31.' 의 마지막 점. 문장의 끝으로 보면 뒤에 적은 번호를 놓친다.
+    let end = end + usize::from(at(end) == Some('.'));
+    (within(&month, 12) && !goes_on).then_some(end)
 }
 
 fn is_number(word: &str) -> bool {
@@ -716,6 +774,8 @@ mod tests {
             "선행 작업 (3.2.1)",
             "선행 작업 (1234.56.78)",
             "선행: 없음 (신규) 및 T99",
+            "선행: 없음 (단, 작업 3.2.1을 기다림)",
+            "선행: 없음 (필수 작업:3.2.1)",
             "선행 T99: 없음",
             "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",
