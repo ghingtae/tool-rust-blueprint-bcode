@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 use core_platform::{DiskFile, FsError, LinkEnd, Presence, RawPath, nfc, nfd, read_text};
 use core_types::{Lang, Segments};
 use structure_domain::{
-    ConfigError, CoverageRule, Framework, Group, Hits, MeasuredFile, RootLang, classify, counts, locate_file, tests_that_are_routes,
+    ConfigError, CoverageRule, Framework, Group, Hits, Lost, MeasuredFile, RootLang, classify, counts, locate_file, tests_that_are_routes,
 };
 
 use crate::check::{find_config, list_sources};
@@ -88,6 +88,7 @@ pub fn measure(
     let mut sources = sources(&workspace, rule)?;
     leave_out_test_modules(port, &mut sources)?;
     let counted = || sources.iter().filter(|source| source.counted);
+    let counted_at: BTreeMap<&str, Lang> = counted().map(|source| (source.path.as_str(), source.lang)).collect();
     let mut measured = BTreeMap::new();
     for raw in &request.reports {
         let file = raw.file_ends()?.here;
@@ -97,7 +98,18 @@ pub fn measure(
         if counted().next().is_none() {
             continue;
         }
-        add(&mut measured, port, &workspace, &sources, reported)?;
+        let found = matched(port, &workspace, &sources, reported)?;
+        for (path, hits) in &found {
+            if let Some(Lost { told, listed }) = counted_at.get(path).and_then(|lang| hits.lost(*lang)) {
+                return Err(unreadable(format!(
+                    "LCOV 에서 줄의 기록이 빠졌다. LF:{told} 인데 기록한 줄은 {listed}개다. 테스트를 다시 돌려 보고서를 새로 만든다: {path}"
+                )));
+            }
+        }
+        for (path, hits) in found {
+            let before: Hits = measured.remove(path).unwrap_or_default();
+            measured.insert(path, before.merge(hits));
+        }
     }
     let mut files = Vec::new();
     let mut unmeasured = Vec::new();
@@ -307,14 +319,13 @@ fn group_of(segments: &Segments, workspace: &Workspace, index: usize) -> Option<
     Group::of(&locate_file(segments, &workspace.declared, lang).ok()?)
 }
 
-/// 보고서 하나를 소스와 맞춰 더한다. 소스가 아닌 파일은 버린다.
-fn add<'s>(
-    measured: &mut BTreeMap<&'s str, Hits>,
+/// 보고서 하나를 소스와 맞춘다. 소스가 아닌 파일은 버린다.
+fn matched<'s>(
     port: &dyn CoveragePort,
     workspace: &Workspace,
     sources: &'s [Source],
     reported: Vec<Reported>,
-) -> Result<(), CoverageError> {
+) -> Result<Vec<(&'s str, Hits)>, CoverageError> {
     let known: BTreeMap<String, &str> = sources
         .iter()
         .flat_map(|source| {
@@ -353,11 +364,7 @@ fn add<'s>(
     if !packaged.is_empty() {
         found.extend(by_package(port, sources, packaged)?);
     }
-    for (path, hits) in found {
-        let before = measured.remove(path).unwrap_or_default();
-        measured.insert(path, before.merge(hits));
-    }
-    Ok(())
+    Ok(found)
 }
 
 /// 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).

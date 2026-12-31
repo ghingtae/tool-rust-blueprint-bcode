@@ -96,9 +96,15 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
     let rule = "src/ordering/domain/rule.ts";
     service.write(rule, "export const a = 1\n")?;
     service.write("r.info", &lcov(&[(rule, 85, 15)]))?;
-    for (written, kept, below) in [
-        ("minimum = 90\n", "minimum = 90.0\n", "[floor]\ntotal = 85.0\ndomain = 85.0\n"),
-        ("minimum = 72.5\n", "minimum = 72.5\n", ""),
+    for (written, kept, below, used, lower) in [
+        (
+            "minimum = 90\n",
+            "minimum = 90.0\n",
+            "[floor]\ntotal = 85.0\ndomain = 85.0\n",
+            "85.0",
+            84,
+        ),
+        ("minimum = 72.5\n", "minimum = 72.5\n", "", "72.5", 72),
     ] {
         service.write(".githooks/coverage.toml", written)?;
         let (code, floor, shown) = service.run(&["floor", "r.info"])?;
@@ -112,7 +118,14 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
         let (_, again, _) = service.run(&["floor", "r.info"])?;
         assert_eq!(floor, again);
         let (code, _, shown) = service.run(&["check", "r.info"])?;
-        assert_eq!(Some(0), code, "{shown}");
+        assert!(
+            code == Some(0) && shown.contains(&format!("통과 전체 85.0% (기준 {used}%)")),
+            "{shown}"
+        );
+        // 그 기준보다 조금만 낮아도 멈춘다.
+        service.write("low.info", &lcov(&[(rule, lower, 100 - lower)]))?;
+        let (code, _, shown) = service.run(&["check", "low.info"])?;
+        assert!(code == Some(1) && shown.contains(&format!("(기준 {used}%)")), "{shown}");
     }
     Ok(())
 }
@@ -170,6 +183,166 @@ fn a_report_that_lost_its_lines_is_not_measured() -> Check {
         service.write("r.info", &record.replace("LF:", "LF:x"))?;
         let (code, _, shown) = service.run(&["floor", "r.info"])?;
         assert!(code != Some(0) && shown.contains("읽지 못했다: LF:x"), "{file} {lines}: {shown}");
+    }
+    Ok(())
+}
+
+/// 단위 테스트와 통합 테스트의 보고서를 따로 만들면, 어느 쪽이 깨졌든 잰 것이 아니다.
+#[test]
+fn a_lost_line_is_told_whichever_report_lost_it() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let path = "src/ordering/domain/a.ts";
+    service.write(path, "export const a = 1\n")?;
+    service.write("whole.info", &format!("SF:{path}\nDA:1,1\nLF:1\nend_of_record\n"))?;
+    service.write("lost.info", &format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"))?;
+    for reports in [["lost.info", "whole.info"], ["whole.info", "lost.info"]] {
+        let (code, _, shown) = service.run(&["floor", reports[0], reports[1]])?;
+        assert!(
+            code != Some(0) && shown.contains("lost.info 를 읽을 수 없다") && shown.contains("줄의 기록이 빠졌다"),
+            "{reports:?}: {shown}"
+        );
+    }
+    // 한 보고서에 같은 파일이 두 번 나와도 같다.
+    let (whole, lost) = (
+        format!("SF:{path}\nDA:1,1\nLF:1\nend_of_record\n"),
+        format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"),
+    );
+    for both in [format!("{whole}{lost}"), format!("{lost}{whole}")] {
+        service.write("both.info", &both)?;
+        let (code, _, shown) = service.run(&["floor", "both.info"])?;
+        assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{both}: {shown}");
+    }
+    // 커밋할 때처럼 저장한 기준으로 재도 같다.
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    for (report, told) in [("lost.info", true), ("both.info", true), ("whole.info", false)] {
+        let (code, _, shown) = service.run(&["check", report])?;
+        assert_eq!(!told, code == Some(0), "{report}: {shown}");
+        assert_eq!(told, shown.contains("줄의 기록이 빠졌다"), "{report}: {shown}");
+    }
+    // 줄의 기록이 하나도 없는 파일은 실행할 코드가 없는 파일처럼 보인다.
+    let other = "src/ordering/domain/b.ts";
+    service.write(other, "export const b = 1\n")?;
+    service.write("none.info", &format!("{whole}SF:{other}\nLF:1\nend_of_record\n"))?;
+    for command in ["check", "floor"] {
+        let (code, _, shown) = service.run(&[command, "none.info"])?;
+        assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{command}: {shown}");
+    }
+    Ok(())
+}
+
+/// 보고서에 소스의 자리를 어떻게 적었든, 빠진 기록을 알린다.
+#[test]
+fn a_lost_line_is_told_however_its_path_is_written() -> Check {
+    let service = Service::new(&[("api/src", "python"), ("web/src", "typescript")])?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    for (project, path) in [("api", "src/ordering/domain/a.py"), ("web", "src/ordering/domain/a.ts")] {
+        let whole = format!("{project}/{path}");
+        service.write(&whole, "\n")?;
+        let absolute = fs::canonicalize(service.path().join(&whole))?.to_string_lossy().into_owned();
+        let written = [whole.clone(), format!("./{whole}"), absolute, path.to_owned(), format!("./{path}")];
+        for (path, command) in written.iter().flat_map(|path| [(path, "check"), (path, "floor")]) {
+            for (lines, fine) in [(1, true), (4, false)] {
+                service.write("r.info", &format!("SF:{path}\nDA:1,1\nLF:{lines}\nend_of_record\n"))?;
+                let (code, _, shown) = service.run(&[command, "r.info"])?;
+                assert_eq!(fine, code == Some(0), "{command} {path} {lines}: {shown}");
+                assert_eq!(!fine, shown.contains("줄의 기록이 빠졌다"), "{command} {path} {lines}: {shown}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 소수점까지 적은 기준에 꼭 맞으면 통과한다.
+#[test]
+fn a_minimum_with_a_fraction_is_not_rounded() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let path = "src/ordering/domain/a.ts";
+    service.write(path, "export const a = 1\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 72.5\n")?;
+    for (covered, code) in [(290, 0), (289, 1)] {
+        service.write("r.info", &lcov(&[(path, covered, 400 - covered)]))?;
+        let (said, _, shown) = service.run(&["check", "r.info"])?;
+        assert_eq!(Some(code), said, "{shown}");
+    }
+    Ok(())
+}
+
+/// 우리가 세는 파일이 아니면 그 기록이 빠져도 비율은 맞다. Rust 는 `include!` 로 다른 이름의 파일도 부른다.
+#[test]
+fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Check {
+    for (lang, file, text) in [("rust", "a.rs", "pub fn a() {}\n"), ("python", "a.py", "a = 1\n")] {
+        let service = Service::new(&[("src", lang)])?;
+        let path = format!("src/ordering/domain/{file}");
+        service.write(&path, text)?;
+        service.write("src/ordering/domain/extra.inc", text)?;
+        service.write("src/ordering/domain/test_b.py", text)?;
+        // 만들어진 코드와 설정으로 뺀 파일도 세지 않는다.
+        let left_out = [
+            format!("src/ordering/domain/gen_{file}"),
+            format!("src/ordering/domain/skip_{file}"),
+        ];
+        service.write(&left_out[0], text)?;
+        let config = fs::read_to_string(service.path().join("archcheck.toml"))?;
+        let config = config
+            .lines()
+            .filter(|line| !line.starts_with("generated"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        service.write("archcheck.toml", &format!("generated = [\"**/gen_*\"]\n{config}\n"))?;
+        service.write(&left_out[1], text)?;
+        service.write(".githooks/coverage.toml", "minimum = 80\nexclude = [\"**/skip_*\"]\n")?;
+        for other in [
+            left_out[0].as_str(),
+            left_out[1].as_str(),
+            "src/ordering/domain/extra.inc",
+            "src/ordering/domain/test_b.py",
+            "/usr/lib/other.py",
+        ] {
+            let record = |path: &str| format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n");
+            service.write("r.info", &format!("{}{}", lcov(&[(&path, 1, 0)]), record(other)))?;
+            let (code, _, shown) = service.run(&["floor", "r.info"])?;
+            assert_eq!(Some(0), code, "{other}: {shown}");
+        }
+        // 세지 않는 파일 다음에 온 세는 파일의 기록이 빠졌으면 알린다. llvm-cov 의 보고서는 견주지 않는다.
+        if lang == "python" {
+            service.write("src/ordering/domain/z.py", text)?;
+            let lost: String = ["src/ordering/domain/test_b.py", "src/ordering/domain/z.py"]
+                .map(|path| format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"))
+                .concat();
+            service.write("r.info", &lost)?;
+            let (code, _, shown) = service.run(&["check", "r.info"])?;
+            assert!(code != Some(0) && shown.contains("domain/z.py"), "{shown}");
+        }
+    }
+    Ok(())
+}
+
+/// 보고서에는 링크를 푼 이름이 적힌다. 링크와 원본 가운데 하나라도 Rust 나 Swift 면 llvm-cov 의 보고서라 견주지 않는다.
+#[cfg(unix)]
+#[test]
+fn a_link_to_or_from_an_llvm_language_is_not_compared() -> Check {
+    for (lang, link, real) in [
+        // 어느 쪽도 아니면 견준다.
+        ("python", "a.py", "shared.inc"),
+        ("typescript", "a.ts", "shared.swift"),
+        ("python", "a.py", "shared.rs"),
+        ("rust", "a.rs", "shared.inc"),
+        ("swift", "a.swift", "shared.inc"),
+    ] {
+        let service = Service::new(&[("src", lang)])?;
+        service.write(real, "\n")?;
+        service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+        fs::create_dir_all(service.path().join("src/ordering/domain"))?;
+        std::os::unix::fs::symlink(format!("../../../{real}"), service.path().join("src/ordering/domain").join(link))?;
+        service.write("r.info", &format!("SF:{real}\nDA:1,1\nLF:2\nLH:2\nend_of_record\n"))?;
+        let (code, said, shown) = service.run(&["check", "r.info"])?;
+        let expected = if (lang, real) == ("python", "shared.inc") {
+            (false, "줄의 기록이 빠졌다")
+        } else {
+            (true, "전체 100.0%")
+        };
+        assert_eq!(expected.0, code == Some(0), "{link}: {shown}");
+        assert!(format!("{said}{shown}").contains(expected.1), "{link}: {said}{shown}");
     }
     Ok(())
 }

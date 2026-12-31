@@ -52,6 +52,10 @@ struct Letter {
     quoted: bool,
     /// 다음 문단이나 항목을 이은 빈칸이다.
     joins: bool,
+    /// 코드로 적은 번호도 코드다. `quoted` 는 번호를 인용으로 보지 않는다.
+    code: bool,
+    /// 작은 제목과 그 아래의 글을 이은 쌍점이다. 사람이 적은 쌍점이 아니다.
+    ends_title: bool,
 }
 
 impl Letter {
@@ -60,6 +64,8 @@ impl Letter {
             shown,
             quoted,
             joins: false,
+            code: quoted,
+            ends_title: false,
         }
     }
 }
@@ -73,10 +79,22 @@ impl Words {
         self.0.extend(text.chars().map(|shown| Letter::new(shown, false)));
     }
 
+    /// 작은 제목이 끝났다. 다음에 그 아래의 글을 잇는다.
+    pub fn end_title(&mut self) {
+        self.0.push(Letter {
+            ends_title: true,
+            ..Letter::new(':', false)
+        });
+        self.push(" ");
+    }
+
     /// 코드로 적은 글. `T1` 처럼 번호만 적은 것은 인용이 아니라 번호다.
     pub fn push_code(&mut self, text: &str) {
         let quoted = Id::parse(text.trim()).is_none();
-        self.0.extend(text.chars().map(|shown| Letter::new(shown, quoted)));
+        self.0.extend(text.chars().map(|shown| Letter {
+            code: true,
+            ..Letter::new(shown, quoted)
+        }));
     }
 
     /// 코드 블록. 앞뒤의 글과 줄을 나누고 들여쓰기까지 그대로 둔다. 문장은 여기서 끝난다.
@@ -90,6 +108,11 @@ impl Words {
 
     pub fn shown(&self) -> String {
         shown(&self.0)
+    }
+
+    /// 모두 코드로 적었는가.
+    pub fn is_code(&self) -> bool {
+        !self.is_blank() && self.0.iter().all(|one| one.code || is_space(one))
     }
 
     pub fn is_blank(&self) -> bool {
@@ -300,9 +323,62 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
 }
 
 /// '선행' 다음의 글이 기다리는 것을 적은 것인가. '선행 연구' 처럼 번호가 없으면 여느 말이고, '선행 개발 (선행 T1)' 의 번호는 뒤의 '선행' 것이다.
-fn is_a_wait(told: &[Letter]) -> bool {
-    let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
-    has_id(sentence(told)) || means_to_wait(told)
+fn is_a_wait(all: &[Letter]) -> bool {
+    let told = take(all, starts(all, WAITS_FOR).next().unwrap_or(all.len()));
+    !waits_for_nothing(all) && (has_id(sentence(told)) || means_to_wait(told))
+}
+
+/// 다음 문단이나 항목 앞까지.
+fn first_paragraph(told: &[Letter]) -> &[Letter] {
+    take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
+}
+
+/// 첫 문단이 '선행: 없음' 뿐인가. 다음 항목과 문단은 이 선행의 것이 아니다.
+/// 같은 문단에는 따로 읽을 '선행 T1' 말고 다른 글이 없어야 한다. 설명에 적은 번호를 다 알아볼 수는 없다.
+fn waits_for_nothing(all: &[Letter]) -> bool {
+    let told = first_paragraph(all);
+    // 코드 블록과 작은 제목의 끝도 문단의 끝이다. 번호를 보는 is_only_numbers 의 경계는 0.6.1 그대로 둔다.
+    let told = take(
+        told,
+        told.iter().position(|one| breaks(one) || one.ends_title).unwrap_or(told.len()),
+    );
+    let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
+    let first = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
+    only_waits(told) && says_nothing(&shown(without_end(first)))
+}
+
+/// 글에 든 '선행' 이 모두 번호나 '없음' 뿐인가.
+fn only_waits(told: &[Letter]) -> bool {
+    // '(선행 T2. 끝: …)' 처럼 연 괄호가 남으면 문단이 거기서 끝난 것이 아니다. 앞에서 남은 닫는 괄호는 세지 않는다.
+    let open = shown(told).chars().fold(0_u32, |open, c| match c {
+        '(' => open + 1,
+        ')' => open.saturating_sub(1),
+        _ => open,
+    });
+    open == 0 && starts(told, WAITS_FOR).all(|at| is_only_a_wait(skip(told, at + WAITS_FOR.chars().count())))
+}
+
+/// 끝의 괄호와 마침표를 뺀 글.
+fn without_end(told: &[Letter]) -> &[Letter] {
+    let last = told.iter().rposition(|one| !is_space(one) && !"().".contains(one.shown));
+    take(told, last.map_or(0, |last| last + 1))
+}
+
+/// '선행: 없음', '선행 작업: 없음' 뿐인가. 뒤에 설명이 있으면 아니다. 기다리는 것이 있다는 말일 수 있고, 그것을 다 알아들을 수는 없다.
+fn says_nothing(told: &str) -> bool {
+    let is_name = |name: &str| WAITS_FOR_WHAT.contains(&name.split_whitespace().collect::<Vec<_>>().join(" ").as_str());
+    let nothing = told
+        .split_once(':')
+        .filter(|(name, _)| is_name(name))
+        .and_then(|(_, rest)| rest.trim().strip_prefix("없음"));
+    // `(선행: 없음)` 은 닫는 괄호만 남는다.
+    nothing.is_some_and(|rest| rest.chars().all(|c| c == ')' || c.is_whitespace()))
+}
+
+/// 기다리는 것을 이르는 말을 뺀 글. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
+fn without_names(text: &str) -> String {
+    let names = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
+    names.fold(text.to_owned(), |text, what| text.replace(what, " "))
 }
 
 /// `at` 의 '선행:' 이나 '. 선행' 다음에 문장이 끝나는가. 뒤에 '끝: …' 이 이어져도 비어 있는 것이다.
@@ -325,7 +401,7 @@ fn means_to_wait(told: &[Letter]) -> bool {
 /// 번호 밖의 괄호는 설명이라 보지 않는다. 다음 문단이나 항목은 이어진 말이 아니다.
 fn is_only_numbers(told: &[Letter]) -> bool {
     let told = trimmed(sentence(told));
-    let paragraph = take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()));
+    let paragraph = first_paragraph(told);
     let (mut outside, mut inside, mut depth) = (String::new(), String::new(), 0_u32);
     for c in shown(paragraph).chars() {
         match (c, depth) {
@@ -348,9 +424,7 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     if !outside.is_empty() {
         return outside.iter().all(|word| is_number(word));
     }
-    // `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
-    let what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
-    let inside = numbers(&what.fold(inside, |inside, what| inside.replace(what, " ")));
+    let inside = numbers(&without_names(&inside));
     // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
     let told = named.is_none() || inside.len() > 1 || inside.iter().any(|word| word.contains('.'));
     told && !inside.is_empty() && inside.iter().all(|word| is_number(word))
@@ -363,6 +437,16 @@ fn numbers(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// 다음 '선행' 이나 문단의 끝까지 번호나 '없음' 뿐인가.
+fn is_only_a_wait(told: &[Letter]) -> bool {
+    let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
+    let ids = without_end(told);
+    // '(선행 T2.)' 는 번호를 빼도 닫는 괄호가 이름에 남아 받지 않는다.
+    let mut end = skip(told, ids.len()).iter().filter(|one| !is_space(one)).filter_map(plain);
+    let closes_late = end.next() == Some('.') && end.any(|c| c == ')');
+    says_nothing(&shown(ids)) || (!closes_late && only_ids(ids).is_some_and(|ids| !ids.is_empty()))
 }
 
 fn is_number(word: &str) -> bool {
@@ -442,7 +526,9 @@ impl Sentence {
             }
             let Some((ids, length)) = clause(told) else {
                 let written: String = sentence(told).iter().map(|one| one.shown).collect();
-                return refuse!("{id} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{written}");
+                return refuse!(
+                    "{id} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다. 번호가 아니라 날짜면 '2026-12-31' 처럼 적는다: 선행{written}"
+                );
             };
             for one in ids {
                 if !after.contains(&one) {
@@ -577,6 +663,7 @@ mod tests {
                 "T1",
             ),
             ("선행 개발 (선행 T1). 끝: 가", "선행 개발", "가", "T1"),
+            ("선행 작업 (2026-12-31) (선행 T1). 끝: 가", "선행 작업 (2026-12-31)", "가", "T1"),
             ("쿠폰 계산(선행 T1 (기획 승인)). 끝: 가", "쿠폰 계산 (기획 승인)", "가", "T1"),
             ("쿠폰 계산 (선행 T1, X1(심사) ). 끝: 가", "쿠폰 계산 (심사)", "가", "T1 X1"),
             (
@@ -666,6 +753,62 @@ mod tests {
             "선행 작업 (1), (2)",
             "선행 작업 (1) 및 (2)",
             "선행 작업 (3.2.1)",
+            "선행 작업 (1234.56.78)",
+            "선행: 없음 (신규) 및 T99",
+            "선행: 없음:",
+            "선행: 없음 (선행 T1.)",
+            "선행: 없음 (신규 프로젝트)",
+            "선행 작업 (2026.12.31)",
+            "선행 작업 (2026.12.31) (선행 T1)",
+            "선행 작업 2026.12.31 (서버 이전)",
+            "선행 작업 2026. 12. 31. No. T99 완료 후 시작",
+            "선행 작업 2026.12.31 (단, (99)번 작업 완료 후 시작)",
+            "선행 작업 2026.13.31",
+            "선행 작업 (2026.12.31, 99)",
+            "선행 작업 (2026/12/31/99)",
+            "선행 작업 2026.12.31 99",
+            "선행 작업 (99 2026.12.31)",
+            "선행 작업 ((99) 2026.12.31)",
+            "선행 작업 (2026/12/2027)",
+            "(선행 작업 (2026.12.31)) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)",
+            "(선행: 없음) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)",
+            "(선행: 없음). 단, T2 완료 후 시작",
+            "(선행: 없음) 선행 작업 3.2.1 완료 후 시작",
+            "선행 작업 (2026.12.31) (선행 T2. 단, T3 완료 후 시작)",
+            "선행 작업 (2026.12.31). 선행 T2. T3",
+            "선행 작업 (2026.12.31). 선행: 없음. 작업 3.2.1 완료 후 시작",
+            "선행 작업 (2026.12.31) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)",
+            "선행 작업 (2026.12.31) (선행 작업 3.2.1 완료 후 시작) 선행 T2",
+            "선행 작업 (2026.12.31) 선행 T2 (선행 작업 3.2.1 완료 후 시작)",
+            "선행 작업 (1), (2), (2026.12.31), 3",
+            "선행 (2) (2026.12.31)",
+            "선행 작업 2026.12.31 (끝: 작업 3.2.1 완료 후 착수)",
+            "선행 작업 (40.01.01)",
+            "선행 작업 (19.12.31)",
+            "선행 작업 (2026.02.29)",
+            "선행 작업 (2026/12/32)",
+            "선행 작업 (01.02.28), (01.02.27)",
+            "선행 작업 2026.12.31 (조건: 3.2.1, 3.2.2)",
+            "선행 작업 2026.12.31 (3.2.1~3.2.5)",
+            "선행 작업 2026.12.31 (선행 작업 2 완료 후 시작)",
+            "선행 작업 2026.12.31. 작업 2 완료 후 시작",
+            "선행: 없음 (단, 작업 3.2.1을 기다림)",
+            "선행: 없음 (필수 작업:3.2.1)",
+            "선행: 없음 (단, 작업 1 및 2를 기다림)",
+            "선행: 없음 (필수 작업: 1, 2)",
+            "선행: 없음 (3.2.1 대기)",
+            "선행: 없음 (단, 서버 작업이 끝날 때까지 기다림)",
+            "선행: 없음 (단, WBS3.2.1 완료 후 시작)",
+            "선행: 없음 (WBS3.2.1)",
+            "선행: 없음 (2 일정)",
+            "선행: 없음 (단, WBS 3.2.1 일은 필수)",
+            "선행: 없음 (단, 서버 승인 전 착수 금지)",
+            "선행 작업 2026.12.31 (99번 작업 완료 후 시작)",
+            "선행 작업 2026.12.31 (단, 작업 3.2.1을 기다림)",
+            "선행: 없음 (단, 2번 작업 완료 후 시작)",
+            "선행: 없음 (1.5일 걸리는 작업 2 다음)",
+            "선행: 없음 (1 및 2를 기다림)",
+            "선행 T99: 없음",
             "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",
             "선행 1, 2",
