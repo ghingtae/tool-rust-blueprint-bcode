@@ -346,8 +346,10 @@ impl Reader<'_> {
             let waiting = !title.before.is_blank();
             title.before.join(words);
             let left = title.before.empty_wait().filter(|_| waiting);
-            wait = left
-                .map(|at| line_in(&title.before, at))
+            wait = words
+                .closed_wait()
+                .map(line_at)
+                .or_else(|| left.map(|at| line_in(&title.before, at)))
                 .or_else(|| told.wait().map(|at| line_in(&told, at)));
             title.before = unfinished(words);
             title.line = words.empty_wait().map_or(from, line_at);
@@ -520,7 +522,10 @@ impl Reader<'_> {
             let (tag, shown) = part.split_once('>').filter(|_| n > 0).unwrap_or(("", part));
             line += tag.matches('\n').count();
             for (n, shown) in shown.split('\n').enumerate() {
-                line += usize::from(n > 0);
+                if n > 0 {
+                    line += 1;
+                    self.lines.push(self.words.length());
+                }
                 for word in shown.split_whitespace() {
                     self.origins.push((self.words.length(), line));
                     self.words.push(word);
@@ -954,6 +959,8 @@ mod tests {
     fn a_wait_under_a_small_title_is_told() {
         for (line, more) in [
             (4, "  ### 전제\n  선행 T3"),
+            (5, "  ### 전제\n  라\n  선행 T3"),
+            (5, "  ### 전제\n  <p>라\n  선행 T3</p>\n"),
             (3, "  ### 선행 T3"),
             (4, "  ### 선행\n  T3"),
             (5, "  - 다\n    ### 전제\n    선행 T3"),
@@ -1047,6 +1054,7 @@ mod tests {
                 "- [ ] T1 나\n  - ",
                 "- [ ] T1 나\n  > ",
                 "- [ ] T1 나\n  - 라\n    ",
+                "- [ ] T1 나\n\n  <p>라\n  ",
             ] {
                 for between in ["\n  ", " "] {
                     let text = format!("## 가\n{place}{wait}{between}끝: 마\n- [ ] T2 다\n");
@@ -1075,6 +1083,8 @@ mod tests {
         for (line, text) in [
             (5, "- [ ] T1 나\n  ### 참고\n  선행 작업:\n  - [ ] T2 다"),
             (6, "- [ ] T1 나\n  ### 참고\n  라\n  마\n  선행:\n- [ ] T2 다"),
+            (5, "- [ ] T1 나\n  ### 참고\n  라\n  선행 작업 끝: 마\n\n  설명\n- [ ] T2 다"),
+            (5, "- [ ] T1 나\n  ### 참고\n  <p>라\n  선행 작업 끝: 마</p>\n\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  라\n  선행\n  작업\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  `라\n  마` 선행:\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  <p>라\n  선행:</p>\n\n- [ ] T2 다"),

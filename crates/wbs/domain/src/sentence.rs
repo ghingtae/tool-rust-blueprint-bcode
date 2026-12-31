@@ -117,6 +117,15 @@ impl Words {
         starts(&self.0, WAITS_FOR).find(|&at| is_left_empty(&self.0, at))
     }
 
+    /// 비워 둔 채 '끝: …' 이 이어진 선행. 뒤에 무엇이 와도 채워지지 않는다.
+    pub fn closed_wait(&self) -> Option<usize> {
+        starts(&self.0, WAITS_FOR).find(|&at| {
+            let from = at + WAITS_FOR.chars().count();
+            let end = from + sentence(skip(&self.0, from)).len();
+            is_left_empty(&self.0, at) && begins(skip(&self.0, end), UNTIL)
+        })
+    }
+
     /// 지금까지의 글자 수. 줄이 시작하는 자리로 쓴다.
     pub fn length(&self) -> usize {
         self.0.len()
@@ -297,18 +306,29 @@ fn means_to_wait(told: &[Letter]) -> bool {
     named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(&written)
 }
 
-/// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2 절 정리' 는 여느 말이다. 괄호의 설명은 보지 않는다.
+/// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 는 여느 말이다. 괄호의 설명은 보지 않는다.
 fn is_only_numbers(text: &str) -> bool {
-    let told = text
-        .split(['(', ')'])
-        .map(str::trim)
-        .find(|part| !part.is_empty())
-        .unwrap_or_default();
+    let (mut outside, mut inside, mut depth) = (String::new(), String::new(), 0_u32);
+    for c in text.chars() {
+        match (c, depth) {
+            ('(', _) => depth += 1,
+            // `(선행 3.2.1)` 의 닫는 괄호.
+            (')', 0) => break,
+            (')', _) => depth -= 1,
+            (_, 0) => outside.push(c),
+            _ => inside.push(c),
+        }
+        if "()".contains(c) {
+            outside.push(' ');
+        }
+    }
+    let told = if outside.trim().is_empty() { inside } else { outside };
+    let told = told.trim();
     let mut what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
     let told = what.find_map(|what| told.strip_prefix(what)).unwrap_or(told);
+    let told = JOINING.iter().fold(told.to_owned(), |told, joins| told.replace(joins, " "));
     let mut words = told
         .split(|c: char| c.is_whitespace() || ",·/&".contains(c))
-        .map(|word| JOINING.iter().find_map(|joins| word.strip_suffix(joins)).unwrap_or(word))
         .filter(|word| !word.is_empty())
         .peekable();
     words.peek().is_some() && words.all(|word| word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.'))
@@ -534,6 +554,9 @@ mod tests {
             ("쿠폰 계산. 끝: 된다. 선행: 없음", "쿠폰 계산", "된다. 선행: 없음", ""),
             ("선행 2027 연구. 끝: 글이 있다", "선행 2027 연구", "글이 있다", ""),
             ("선행 3.2 절 정리. 끝: 글이 있다", "선행 3.2 절 정리", "글이 있다", ""),
+            ("선행 3.2(초안) 절 정리", "선행 3.2(초안) 절 정리", "", ""),
+            ("선행 3.2 (구버전) 문서 정리", "선행 3.2 (구버전) 문서 정리", "", ""),
+            ("선행 3.2 결과 정리", "선행 3.2 결과 정리", "", ""),
             ("선행 v1.2 연구", "선행 v1.2 연구", "", ""),
             ("표 정리. 끝: `선행 3.2.1` 을 본다", "표 정리", "선행 3.2.1 을 본다", ""),
         ] {
@@ -596,6 +619,11 @@ mod tests {
             "선행 3.2.1 (남은 일: 서버)",
             "(선행 3.2.1)",
             "선행 3",
+            "선행 1과2",
+            "선행 1및2",
+            "선행 1그리고2",
+            "선행 (3.2.1)",
+            "(선행 3.2.1) 및 고객 승인",
             "선행 1, 2",
         ] {
             let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));

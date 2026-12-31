@@ -549,6 +549,10 @@ class ShowIos(unittest.TestCase):
             shutil.copy(self.home / name, theirs / name)
         (theirs / "build path").symlink_to(self.home / "build path")
         (theirs / "made/Main/Main.app/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.Theirs"}))
+        # 앱을 옮기는 데 시간이 걸려도 그사이 다른 빌드가 시작하지 않는다.
+        slow = self.home / "bin/cp"
+        slow.write_text('#!/bin/sh\n[ "$1" = -RP ] || exec /bin/cp "$@"\nsleep 1\n/bin/cp "$@" && echo 옮김 >> "$ORDER"\n')
+        slow.chmod(0o755)
         order = self.home / "order"
         env = os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "ORDER": str(order)}
         run = lambda home: subprocess.Popen(
@@ -561,10 +565,30 @@ class ShowIos(unittest.TestCase):
         runs = [run(self.home), run(theirs)]
         said = [one.communicate(timeout=60) for one in runs]
         self.assertEqual([0, 0], [one.returncode for one in runs], said)
-        self.assertEqual(["시작", "끝", "시작", "끝"], order.read_text().split())
+        self.assertEqual(["시작", "끝", "옮김"] * 2, order.read_text().split())
         self.assertIn("앱 org.Main\n", said[0][0])
         self.assertIn("앱 org.Theirs\n", said[1][0])
         self.assertEqual(1, sum("기다린다" in err for _, err in said), said)
+
+    def test_a_project_that_cannot_be_locked_is_told(self):
+        """잠글 수 없는 디스크에서도 켜기는 하되, 기다리지 않는다는 것을 알린다."""
+        python = self.home / "bin/python3"
+        python.write_text(
+            f"""#!{shutil.which("python3")} -I
+import errno, fcntl, os, sys
+if sys.argv[1:3] == ["-I", "-c"] and "flock" in sys.argv[3]:
+    def flock(*_):
+        raise OSError(errno.ENOTSUP, "잠글 수 없다")
+    fcntl.flock = flock
+    exec(sys.argv[3])
+else:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+"""
+        )
+        python.chmod(0o755)
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("기다리지 않는다", r.stderr)
 
     def test_a_run_that_was_stopped_does_not_keep_the_next_one_waiting(self):
         r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")

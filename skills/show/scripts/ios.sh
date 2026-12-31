@@ -407,13 +407,16 @@ open_app() {
   exec 9<"$show_file"
   python3 -I -c '
 import fcntl, sys
+def tell(text):
+    print("show: " + text, file=sys.stderr, flush=True)
 try:
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    print("show: 같은 프로젝트를 다른 실행이 빌드하고 있어 끝나기를 기다린다", file=sys.stderr, flush=True)
-    fcntl.flock(9, fcntl.LOCK_EX)
-except OSError:
-    pass  # 잠글 수 없는 디스크'
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        tell("같은 프로젝트를 다른 실행이 빌드하고 있어 끝나기를 기다린다")
+        fcntl.flock(9, fcntl.LOCK_EX)
+except OSError as why:
+    tell(f"프로젝트를 잠글 수 없어 같은 프로젝트의 다른 빌드를 기다리지 않는다. 함께 돌리지 않는다: {why}")'
   if ! xcodebuild "$@" build >"$show_log" 2>&1 9<&-; then
     grep -E 'error:|BUILD FAILED' "$show_log" | head -n 20 >&2
     show_kept="$(mktemp)"

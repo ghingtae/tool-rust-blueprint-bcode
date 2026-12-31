@@ -96,11 +96,17 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
     let rule = "src/ordering/domain/rule.ts";
     service.write(rule, "export const a = 1\n")?;
     service.write("r.info", &lcov(&[(rule, 85, 15)]))?;
-    for (written, kept) in [("minimum = 90\n", "minimum = 90.0\n"), ("minimum = 72.5\n", "minimum = 72.5\n")] {
+    for (written, kept, below) in [
+        ("minimum = 90\n", "minimum = 90.0\n", "[floor]\ntotal = 85.0\ndomain = 85.0\n"),
+        ("minimum = 72.5\n", "minimum = 72.5\n", ""),
+    ] {
         service.write(".githooks/coverage.toml", written)?;
         let (code, floor, shown) = service.run(&["floor", "r.info"])?;
         assert_eq!(Some(0), code, "{shown}");
-        assert!(floor.contains(kept), "{floor}");
+        assert!(
+            floor.contains(kept) && floor.ends_with(below) && floor.contains("[floor]") != below.is_empty(),
+            "{floor}"
+        );
     }
     Ok(())
 }
@@ -108,30 +114,36 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
 /// 줄의 기록이 빠진 보고서로 재면 비지 않은 것처럼 보인다.
 #[test]
 fn a_report_that_lost_its_lines_is_not_measured() -> Check {
-    let service = Service::new(&[("src", "typescript"), ("api/src", "python"), ("core/src", "rust")])?;
-    let (screen, api, core) = (
-        "src/ordering/domain/rule.ts",
-        "api/src/ordering/domain/a.py",
-        "core/src/ordering/domain/a.rs",
-    );
-    for path in [screen, api] {
-        service.write(path, "a = 1\n")?;
-    }
-    service.write(core, "fn a() {}\n")?;
-    let whole = |path: &str, lines: &str, total: u32| format!("SF:{path}\n{lines}LF:{total}\nLH:1\nend_of_record\n");
-    for (path, lines, total, wanted) in [
-        (screen, "DA:1,1\nDA:2,0\n", 2, true),
-        (screen, "DA:1,1\n", 2, false),
-        (api, "DA:1,1\n", 2, false),
+    for (lang, file, lines, passes) in [
+        ("typescript", "a.ts", "DA:1,1\nDA:2,0\nLF:2\n", true),
+        ("typescript", "a.ts", "DA:1,1\nLF:2\n", false),
+        ("python", "a.py", "DA:1,1\nLF:2\n", false),
         // 적은 것보다 줄이 많으면 잃은 것이 없다.
-        (screen, "DA:1,1\nDA:2,0\n", 1, true),
+        ("typescript", "a.ts", "DA:1,1\nDA:2,0\nLF:1\n", true),
+        // 같은 줄을 두 번 적은 것은 한 줄이다.
+        ("python", "a.py", "DA:1,1\nDA:1,1\nLF:2\n", false),
+        // 앞의 기록이 멀쩡해도 뒤의 기록이 깨졌으면 잰 것이 아니다.
+        (
+            "typescript",
+            "a.ts",
+            "DA:1,1\nDA:2,0\nLF:2\nend_of_record\nSF:src/ordering/domain/a.ts\nDA:1,1\nLF:2\n",
+            false,
+        ),
         // llvm-cov 는 같은 줄을 함수마다 따로 세어 합계가 더 크다.
-        (core, "DA:1,1\n", 2, true),
+        ("rust", "a.rs", "DA:1,1\nLF:2\n", true),
     ] {
-        service.write("r.info", &whole(path, lines, total))?;
+        let service = Service::new(&[("src", lang)])?;
+        let path = format!("src/ordering/domain/{file}");
+        service.write(&path, if lang == "rust" { "fn a() {}\n" } else { "a = 1\n" })?;
+        let record = format!("SF:{path}\n{lines}LH:1\nend_of_record\n");
+        // 여러 번 나온 파일은 나올 때마다 따로 센다.
+        service.write("r.info", &record.repeat(2))?;
         let (code, _, shown) = service.run(&["floor", "r.info"])?;
-        let lost = shown.contains("줄의 기록이 빠졌다");
-        assert!(lost != wanted && (wanted || code != Some(0)), "{path} {lines}: {code:?} {shown}");
+        assert_eq!(passes, code == Some(0), "{file} {lines}: {shown}");
+        assert_eq!(!passes, shown.contains("줄의 기록이 빠졌다"), "{file} {lines}: {shown}");
+        service.write("r.info", &record.replace("LF:", "LF:x"))?;
+        let (code, _, shown) = service.run(&["floor", "r.info"])?;
+        assert!(code != Some(0) && shown.contains("읽지 못했다: LF:x"), "{file} {lines}: {shown}");
     }
     Ok(())
 }
