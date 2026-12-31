@@ -486,6 +486,8 @@ if [ -n "$pushing" ] && [ "$pushing" != "$(git rev-parse -q --verify HEAD || ech
   failed "올릴 커밋 확인"
 fi
 if [ -n "$pushing" ]; then
+  # TMPDIR 가 레포 안이면 이 훅이 만든 보고서도 바뀐 파일로 보인다. 다 읽었으니 먼저 치운다.
+  [ -z "${BCODE_COVERAGE:-}" ] || rm -rf "$BCODE_COVERAGE"
   # 도는 동안 저장한 테스트로 통과하면, 올라가는 커밋은 검사하지 않은 것이다.
   left="$(uncommitted)" || failed "올릴 커밋 확인"
   if [ -n "$left" ]; then

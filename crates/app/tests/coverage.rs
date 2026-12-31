@@ -89,6 +89,91 @@ fn an_empty_screen_fails_even_when_the_whole_is_enough() -> Check {
     Ok(())
 }
 
+/// 바닥을 다시 재도 사람이 정한 기준은 그대로다.
+#[test]
+fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let rule = "src/ordering/domain/rule.ts";
+    service.write(rule, "export const a = 1\n")?;
+    service.write("r.info", &lcov(&[(rule, 85, 15)]))?;
+    for (written, kept, below) in [
+        ("minimum = 90\n", "minimum = 90.0\n", "[floor]\ntotal = 85.0\ndomain = 85.0\n"),
+        ("minimum = 72.5\n", "minimum = 72.5\n", ""),
+    ] {
+        service.write(".githooks/coverage.toml", written)?;
+        let (code, floor, shown) = service.run(&["floor", "r.info"])?;
+        assert_eq!(Some(0), code, "{shown}");
+        assert!(
+            floor.contains(&format!("\n{kept}")) && floor.ends_with(below) && floor.contains("[floor]") != below.is_empty(),
+            "{floor}"
+        );
+        // 낸 것을 그대로 두고 다시 재도 그 기준이다.
+        service.write(".githooks/coverage.toml", &floor)?;
+        let (_, again, _) = service.run(&["floor", "r.info"])?;
+        assert_eq!(floor, again);
+        let (code, _, shown) = service.run(&["check", "r.info"])?;
+        assert_eq!(Some(0), code, "{shown}");
+    }
+    Ok(())
+}
+
+/// 줄의 기록이 빠진 보고서로 재면 비지 않은 것처럼 보인다.
+#[test]
+fn a_report_that_lost_its_lines_is_not_measured() -> Check {
+    for (lang, file, lines, passes) in [
+        ("typescript", "a.ts", "DA:1,1\nDA:2,0\nLF:2\n", true),
+        ("typescript", "a.ts", "DA:1,1\nLF:2\n", false),
+        ("python", "a.py", "DA:1,1\nLF:2\n", false),
+        // 적은 것보다 줄이 많으면 잃은 것이 없다.
+        ("typescript", "a.ts", "DA:1,1\nDA:2,0\nLF:1\n", true),
+        // 같은 줄을 두 번 적은 것은 한 줄이다.
+        ("python", "a.py", "DA:1,1\nDA:1,1\nLF:2\n", false),
+        // 앞의 기록이 멀쩡해도 뒤의 기록이 깨졌으면 잰 것이 아니다.
+        (
+            "typescript",
+            "a.ts",
+            "DA:1,1\nDA:2,0\nLF:2\nend_of_record\nSF:src/ordering/domain/a.ts\nDA:1,1\nLF:2\n",
+            false,
+        ),
+        // 합계를 먼저 적어도 같다.
+        ("typescript", "a.ts", "LF:2\nDA:1,1\nDA:2,0\n", true),
+        ("typescript", "a.ts", "LF:2\nDA:1,1\n", false),
+        // 합계를 두 번 적었으면 큰 것과 견준다.
+        ("typescript", "a.ts", "DA:1,1\nLF:2\nLF:1\n", false),
+        // 파일 밖에 적은 합계는 다음 파일의 것이 아니다.
+        (
+            "typescript",
+            "a.ts",
+            "DA:1,1\nLF:1\nend_of_record\nLF:9\nSF:src/ordering/domain/a.ts\nDA:1,1\n",
+            true,
+        ),
+        // llvm-cov 는 같은 줄을 함수마다 따로 세어 합계가 더 크다.
+        ("rust", "a.rs", "DA:1,1\nLF:2\n", true),
+        ("swift", "a.swift", "DA:1,1\nLF:2\n", true),
+    ] {
+        let service = Service::new(&[("src", lang)])?;
+        let path = format!("src/ordering/domain/{file}");
+        service.write(
+            &path,
+            match lang {
+                "rust" => "fn a() {}\n",
+                "swift" => "func a() -> Int { 1 }\n",
+                _ => "a = 1\n",
+            },
+        )?;
+        let record = format!("SF:{path}\n{lines}LH:1\nend_of_record\n");
+        // 여러 번 나온 파일은 나올 때마다 따로 센다.
+        service.write("r.info", &record.repeat(2))?;
+        let (code, _, shown) = service.run(&["floor", "r.info"])?;
+        assert_eq!(passes, code == Some(0), "{file} {lines}: {shown}");
+        assert_eq!(!passes, shown.contains("줄의 기록이 빠졌다"), "{file} {lines}: {shown}");
+        service.write("r.info", &record.replace("LF:", "LF:x"))?;
+        let (code, _, shown) = service.run(&["floor", "r.info"])?;
+        assert!(code != Some(0) && shown.contains("읽지 못했다: LF:x"), "{file} {lines}: {shown}");
+    }
+    Ok(())
+}
+
 /// 앱과 서버, Gradle 의 모듈처럼 프로젝트가 여럿인 레포.
 #[test]
 fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {
