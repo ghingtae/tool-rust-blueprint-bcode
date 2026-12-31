@@ -316,15 +316,19 @@ fn is_a_wait(all: &[Letter]) -> bool {
     !waits_for_nothing(all) && (has_id(sentence(told)) || means_to_wait(told))
 }
 
-/// 다음 문단이나 항목 앞까지.
+/// 다음 문단이나 항목이나 코드 블록 앞까지.
 fn first_paragraph(told: &[Letter]) -> &[Letter] {
-    take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
+    take(told, told.iter().position(|one| one.joins || breaks(one)).unwrap_or(told.len()))
 }
 
 /// 첫 문단이 '선행: 없음' 뿐인가. 다음 항목과 문단은 이 선행의 것이 아니다.
 /// 같은 문단에는 따로 읽을 '선행 T1' 말고 다른 글이 없어야 한다. 설명에 적은 번호를 다 알아볼 수는 없다.
 fn waits_for_nothing(all: &[Letter]) -> bool {
-    let told = first_paragraph(all);
+    let told = match first_paragraph(all) {
+        // 작은 제목에는 읽는 쪽이 ': ' 를 붙인다. 사람이 줄 끝에 적은 쌍점 뒤에는 빈칸이 없다.
+        [title @ .., colon, blank] if plain(colon) == Some(':') && plain(blank) == Some(' ') => title,
+        told => told,
+    };
     let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
     let first = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
     only_waits(told) && says_nothing(&shown(without_end(first)))
@@ -354,14 +358,8 @@ fn says_nothing(told: &str) -> bool {
         .split_once(':')
         .filter(|(name, _)| is_name(name))
         .and_then(|(_, rest)| rest.trim().strip_prefix("없음"));
-    // 작은 제목이면 끝에 쌍점이 붙고, `(선행: 없음)` 은 닫는 괄호만 남는다.
-    nothing.is_some_and(|rest| {
-        let rest = rest.trim();
-        rest.strip_suffix(':')
-            .unwrap_or(rest)
-            .chars()
-            .all(|c| c == ')' || c.is_whitespace())
-    })
+    // `(선행: 없음)` 은 닫는 괄호만 남는다.
+    nothing.is_some_and(|rest| rest.chars().all(|c| c == ')' || c.is_whitespace()))
 }
 
 /// 기다리는 것을 이르는 말을 뺀 글. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
@@ -431,8 +429,11 @@ fn numbers(text: &str) -> Vec<String> {
 /// 다음 '선행' 이나 문단의 끝까지 번호나 '없음' 뿐인가.
 fn is_only_a_wait(told: &[Letter]) -> bool {
     let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
-    let told = without_end(told);
-    says_nothing(&shown(told)) || only_ids(told).is_some_and(|ids| !ids.is_empty())
+    let ids = without_end(told);
+    // '(선행 T2.)' 는 번호를 빼도 닫는 괄호가 이름에 남아 받지 않는다.
+    let mut end = skip(told, ids.len()).iter().filter(|one| !is_space(one)).filter_map(plain);
+    let closes_late = end.next() == Some('.') && end.any(|c| c == ')');
+    says_nothing(&shown(ids)) || (!closes_late && only_ids(ids).is_some_and(|ids| !ids.is_empty()))
 }
 
 fn is_number(word: &str) -> bool {
@@ -741,6 +742,8 @@ mod tests {
             "선행 작업 (3.2.1)",
             "선행 작업 (1234.56.78)",
             "선행: 없음 (신규) 및 T99",
+            "선행: 없음:",
+            "선행: 없음 (선행 T1.)",
             "선행: 없음 (신규 프로젝트)",
             "선행 작업 (2026.12.31)",
             "선행 작업 (2026.12.31) (선행 T1)",

@@ -281,6 +281,16 @@ fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Che
             let (code, _, shown) = service.run(&["floor", "r.info"])?;
             assert_eq!(Some(0), code, "{other}: {shown}");
         }
+        // 세지 않는 파일 다음에 온 세는 파일의 기록이 빠졌으면 알린다. llvm-cov 의 보고서는 견주지 않는다.
+        if lang == "python" {
+            service.write("src/ordering/domain/z.py", text)?;
+            let lost: String = ["src/ordering/domain/test_b.py", "src/ordering/domain/z.py"]
+                .map(|path| format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"))
+                .concat();
+            service.write("r.info", &lost)?;
+            let (code, _, shown) = service.run(&["check", "r.info"])?;
+            assert!(code != Some(0) && shown.contains("domain/z.py"), "{shown}");
+        }
     }
     Ok(())
 }

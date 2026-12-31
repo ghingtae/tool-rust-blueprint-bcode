@@ -232,6 +232,20 @@ class StillWorks(unittest.TestCase):
         cls.tag = last_released()
         cls.before = unpack(cls.tag, Path(tmp.name).resolve() / "앞 버전")
 
+    def book(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "t.md").write_text(text)
+            code, _, err = run(NOW, "wbs", "xlsx", "t.md", "t.xlsx", cwd=tmp)
+            self.assertEqual(0, code, err)
+            return Book(Path(tmp) / "t.xlsx")
+
+    def refusal(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "t.md").write_text(text)
+            code, _, err = run(NOW, "wbs", "xlsx", "t.md", "t.xlsx", cwd=tmp)
+            self.assertEqual(1, code, err)
+            return err
+
     def test_reports_that_are_fine_are_measured(self):
         for report in sorted(REPORTS.iterdir()):
             with self.subTest(report.name):
@@ -280,6 +294,24 @@ class StillWorks(unittest.TestCase):
         self.assertEqual("멈춤 1", wbs(NOW, "## 가\n- [ ] T1 나. 선행\n  - 2026.12.31\n  - 작업 3.2.1 완료 후 착수\n"))
         # 일부만 코드로 적은 제목은 인용이 아니다.
         self.assertEqual("멈춤 1", wbs(NOW, "## 가\n- [ ] T1 나\n  ### `선행` 작업\n  - T2\n## 나\n- [ ] T2 다\n"))
+
+    def test_a_wait_after_saying_there_is_none_is_still_read(self):
+        for more in (". 선행 T2", " (선행 T2)", "\n  - 선행 T2", "\n\n  선행 T2", "\n  - 비고: 검토\n  - 선행 T2"):
+            with self.subTest(more):
+                text = f"## 가\n- [ ] T1 나. 선행: 없음{more}\n## 나\n- [ ] T2 다\n"
+                rows = self.book(text).rows("WBS")
+                self.assertEqual("T2", rows["T1"]["선행 작업"])
+                # 목록에 없는 번호면 멈춘다.
+                self.assertIn("T99", self.refusal(text.replace("선행 T2", "선행 T99")))
+
+    def test_a_dotted_date_is_answered_with_how_to_write_it(self):
+        for told in ("선행 작업 (2026.12.31)", "선행 작업 2026/12/31"):
+            with self.subTest(told):
+                self.assertIn("2026-12-31", self.refusal(f"## 가\n- [ ] T1 {told}\n"))
+
+    def test_code_after_saying_there_is_none_is_not_part_of_it(self):
+        text = "## 가\n- [ ] T1 나. 끝: 아래가 통과한다. (선행: 없음)\n\n  ```sh\n  make test\n  ```\n"
+        self.assertIn("make test", "".join(self.book(text).sheets["WBS"].values()))
 
     def test_the_rules_for_writing_are_what_the_tool_reads(self):
         """스킬의 '적는 규칙' 표에서 왼쪽은 되고 오른쪽은 막힌다. 규칙과 도구가 어긋나면 AI 가 막힐 글을 적는다."""
