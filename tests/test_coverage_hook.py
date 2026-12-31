@@ -436,19 +436,47 @@ class CoverageHook(unittest.TestCase):
 
     def test_a_file_saved_while_the_checks_run_is_not_taken_for_the_pushed_one(self):
         """검사가 도는 동안 편집기에서 테스트를 저장하면, 올라가지 않는 테스트로 비율을 잰다."""
-        self.measured(rule=(9, 10))
         self.install(test='cp report.info "$BCODE_COVERAGE/"; [ -z "$SAVED" ] || echo "x = 1" >> "$SAVED"')
+        self.measured(rule=(9, 10))
         self.assertEqual(0, self.commit().returncode)
-        for name in (self.PATHS["rule"], "src/ordering/domain/late.py"):
-            with self.subTest(name):
-                r = self.push(SAVED=name)
-                self.assertNotEqual(0, r.returncode)
-                self.assertIn("검사하는 동안 파일이 바뀌었다", r.stderr)
-                self.assertIn(name, r.stderr)
+        for measuring in (True, False):
+            if not measuring:
+                self.git("rm", "-q", ".githooks/coverage.toml")
+                self.assertEqual(0, self.commit().returncode)
+            self.assertEqual(measuring, self.rule.exists())
+            for name in (self.PATHS["rule"], "test_late.py"):
+                with self.subTest(name, measuring=measuring):
+                    r = self.push(SAVED=name)
+                    self.assertNotEqual(0, r.returncode)
+                    self.assertIn("검사하는 동안 파일이 바뀌었다", r.stderr)
+                    self.assertIn(name, r.stderr)
                 self.git("restore", ".")
-                self.git("clean", "-fdq", "src")
-        r = self.push()
+                self.git("clean", "-fdq")
+            r = self.push()
+            self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_the_report_folder_inside_the_repo_does_not_stop_the_push(self):
+        """임시 폴더를 레포 안에 두면, 훅이 만든 보고서가 검사하는 동안 바뀐 파일로 보인다."""
+        self.install(test='cp report.info "$BCODE_COVERAGE/"; [ -z "$SAVED" ] || echo "x = 1" >> "$SAVED"')
+        self.assertTrue(self.rule.exists())
+        self.measured(rule=(9, 10))
+        self.assertEqual(0, self.commit().returncode)
+        temp = self.repo / "temp"
+        temp.mkdir()
+        # Linux 의 mktemp 는 TMPDIR 를 따르고 macOS 의 것은 보지 않는다. TMPDIR 를 바꾸면 macOS 의 git 도 그 폴더에 캐시를 둘 수 있어, mktemp 에만 자리를 준다.
+        like_linux = self.home / "bin/mktemp"
+        like_linux.parent.mkdir()
+        like_linux.write_text('#!/bin/sh\n[ "$*" = -d ] && set -- -d "${REPORTS:-/tmp}/tmp.XXXXXX"\nexec /usr/bin/mktemp "$@"\n')
+        like_linux.chmod(0o755)
+        self.env["PATH"] = f"{like_linux.parent}:{self.env['PATH']}"
+        r = self.push(REPORTS=str(temp), SAVED="temp/left.py")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("검사하는 동안 파일이 바뀌었다", r.stderr)
+        (temp / "left.py").unlink()
+        r = self.push(REPORTS=str(temp))
         self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("90.0%", r.stderr)
+        self.assertEqual([], list(temp.iterdir()))
 
     def test_a_branch_switched_while_the_tests_run_is_not_the_one_that_is_pushed(self):
         self.install('[ ! -e "$SWITCH" ] || git switch -q fixed; cp report.info "$BCODE_COVERAGE/"')
