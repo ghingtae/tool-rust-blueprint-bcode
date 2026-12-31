@@ -1,6 +1,6 @@
 //! 언어마다 다른 도구가 낸 커버리지 보고서를 읽는다. LCOV, llvm-cov 와 xccov 의 JSON, JaCoCo 의 XML.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use quick_xml::events::{BytesStart, Event};
 use serde::Deserialize;
@@ -98,10 +98,17 @@ impl<'a> Record<'a> {
     }
 }
 
+/// Rust 와 Swift 의 llvm-cov 는 같은 줄을 함수마다 따로 세어 멀쩡한 보고서에서도 `LF` 가 더 크다.
+fn by_llvm(path: &str) -> bool {
+    [".rs", ".swift"].iter().any(|end| path.ends_with(end))
+}
+
 /// 한 파일이 여러 번 나올 수 있다(테스트 실행마다 하나). 줄마다 한 번이라도 지나갔으면 덮은 것이다.
 fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     let mut files: BTreeMap<&str, Record> = BTreeMap::new();
     let mut current = None;
+    // 지금 파일에서 읽은 `DA` 의 줄들과, 모든 줄의 수라고 적은 `LF`. 줄이 모자라면 비어 있던 줄이 빠져 다 덮은 것처럼 보인다.
+    let (mut listed, mut total) = (BTreeSet::new(), None);
     for line in text.lines() {
         if let Some(path) = line.strip_prefix("SF:") {
             if current.is_some() {
@@ -109,8 +116,19 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             }
             files.entry(path).or_default();
             current = Some(path);
+            listed.clear();
+            total = None;
         } else if line == "end_of_record" {
-            current = None;
+            // 합계를 줄보다 먼저 적는 도구도 있을 수 있어 끝에서 견준다.
+            if let (Some(path), Some(total)) = (current.take(), total.take())
+                && total > listed.len()
+                && !by_llvm(path)
+            {
+                return Err(format!(
+                    "LCOV 에서 줄의 기록이 빠졌다. LF:{total} 인데 기록한 줄은 {}개다. 테스트를 다시 돌려 보고서를 새로 만든다: {path}",
+                    listed.len()
+                ));
+            }
         } else if let Some(data) = line.strip_prefix("DA:") {
             let mut parts = data.split(',');
             let number = parts.next().and_then(|n| n.parse::<u64>().ok());
@@ -120,6 +138,10 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
                 return Err(format!("LCOV 의 줄을 읽지 못했다: {line}"));
             };
             *record.lines.entry(number).or_default() |= hits > 0.0;
+            listed.insert(number);
+        } else if let Some(count) = line.strip_prefix("LF:") {
+            let count: usize = count.trim().parse().map_err(|_| format!("LCOV 의 줄을 읽지 못했다: {line}"))?;
+            total = total.max(Some(count));
         } else if let Some(record) = current.and_then(|path| files.get_mut(path)) {
             record.read_start(line);
         }

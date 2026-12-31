@@ -352,7 +352,7 @@ EOF
 
 # 지금의 빌드 설정에서 켤 앱($show_app)과 실행 설정($show_work/run.json)을 읽는다.
 read_settings() {
-  show_settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$show_log")" || {
+  show_settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$show_log" 9<&-)" || {
     grep 'error:' "$show_log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
   }
@@ -402,13 +402,29 @@ open_app() {
   show_log="$show_work/log"
   # 잘못 적은 이름을 오래 빌드하기 전에 안다.
   read_settings "$@"
-  if ! xcodebuild "$@" build >"$show_log" 2>&1; then
+  # 같은 프로젝트의 다른 실행은 만든 앱을 옮길 때까지 기다린다. 프로젝트 자체를 잠가 남는 파일이 없고, 어떻게 멈춰도 풀린다.
+  # 잠근 9번은 xcodebuild 에 주지 않는다. 뒤에 남는 프로그램이 쥐고 있으면 풀리지 않는다.
+  # 폴더를 읽을 권한이 없어도 켤 수는 있다. 열지 못하면 잠그는 데서 알린다.
+  if (exec 9<"$show_file") 2>/dev/null; then exec 9<"$show_file"; else exec 9<&-; fi
+  python3 -I -c '
+import fcntl, sys
+def tell(text):
+    print("show: " + text, file=sys.stderr, flush=True)
+try:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        tell("같은 프로젝트를 다른 실행이 빌드하고 있어 끝나기를 기다린다")
+        fcntl.flock(9, fcntl.LOCK_EX)
+except OSError as why:
+    tell(f"프로젝트를 잠글 수 없어 같은 프로젝트의 다른 빌드를 기다리지 않는다. 함께 돌리지 않는다: {why}")'
+  if ! xcodebuild "$@" build >"$show_log" 2>&1 9<&-; then
     grep -E 'error:|BUILD FAILED' "$show_log" | head -n 20 >&2
     show_kept="$(mktemp)"
     cp "$show_log" "$show_kept"
     die "빌드가 실패했다. 모든 글은 $show_kept 에 있다"
   fi
-  # 같은 프로젝트의 다른 빌드가 같은 자리에 쓴다. 설정을 다시 읽고 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
+  # Xcode 에서 한 빌드도 같은 자리에 쓴다. 그것은 기다리게 할 수 없다. 설정을 다시 읽고 기기가 켜지기를 기다리는 사이 바뀌지 않게 바로 옮겨 둔다.
   show_built="$show_app"
   mkdir "$show_work/app"
   [ ! -d "$show_built" ] || cp -RP "$show_built" "$show_work/app/" || die "만든 앱을 읽지 못했다: $show_built"
@@ -420,6 +436,7 @@ open_app() {
     mkdir "$show_work/app"
     cp -RP "$show_app" "$show_work/app/" || die "만든 앱을 읽지 못했다: $show_app"
   fi
+  exec 9<&-
   show_app="$show_work/app/$(basename "$show_app")"
   xcrun simctl boot "$show_device"
   xcrun simctl bootstatus "$show_device" >/dev/null
