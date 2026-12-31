@@ -277,6 +277,22 @@ fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Che
     Ok(())
 }
 
+/// 보고서에는 링크를 푼 이름이 적힌다. llvm-cov 의 보고서면 링크의 이름이 무엇이든 견주지 않는다.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_swift_file_is_not_compared() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    service.write("shared.swift", "export const a = 1\n")?;
+    fs::create_dir_all(service.path().join("src/ordering/domain"))?;
+    std::os::unix::fs::symlink("../../../shared.swift", service.path().join("src/ordering/domain/shared.ts"))?;
+    service.write("r.info", "SF:shared.swift\nDA:1,1\nLF:2\nLH:2\nend_of_record\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    let (code, said, shown) = service.run(&["check", "r.info"])?;
+    assert_eq!(Some(0), code, "{shown}");
+    assert!(format!("{said}{shown}").contains("전체 100.0%"), "{said}{shown}");
+    Ok(())
+}
+
 /// 앱과 서버, Gradle 의 모듈처럼 프로젝트가 여럿인 레포.
 #[test]
 fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {

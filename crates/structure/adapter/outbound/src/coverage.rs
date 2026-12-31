@@ -99,6 +99,11 @@ impl<'a> Record<'a> {
     }
 }
 
+/// Rust 와 Swift 의 llvm-cov 는 같은 줄을 함수마다 따로 세어 멀쩡한 보고서에서도 `LF` 가 더 크다. 소스가 다른 언어의 이름을 가진 링크여도 그렇다.
+fn by_llvm(path: &str) -> bool {
+    [".rs", ".swift"].iter().any(|end| path.ends_with(end))
+}
+
 /// 한 파일이 여러 번 나올 수 있다(테스트 실행마다 하나). 줄마다 한 번이라도 지나갔으면 덮은 것이다.
 fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     let mut files: BTreeMap<&str, Record> = BTreeMap::new();
@@ -116,7 +121,7 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             total = None;
         } else if line == "end_of_record" {
             // 합계를 줄보다 먼저 적는 도구도 있을 수 있어 끝에서 견준다.
-            let ended = current.take().and_then(|path| files.get_mut(path));
+            let ended = current.take().filter(|path| !by_llvm(path)).and_then(|path| files.get_mut(path));
             if let (Some(record), Some(told)) = (ended, total.take().filter(|told| *told > listed.len())) {
                 record.lost = Some(Lost {
                     told,

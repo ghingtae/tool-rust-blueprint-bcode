@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::calendar::Day;
 use crate::{Refused, refuse};
 
 const WAITS_FOR: &str = "선행";
@@ -52,6 +53,8 @@ struct Letter {
     quoted: bool,
     /// 다음 문단이나 항목을 이은 빈칸이다.
     joins: bool,
+    /// 코드로 적은 번호도 코드다. `quoted` 는 번호를 인용으로 보지 않는다.
+    code: bool,
 }
 
 impl Letter {
@@ -60,6 +63,7 @@ impl Letter {
             shown,
             quoted,
             joins: false,
+            code: quoted,
         }
     }
 }
@@ -76,7 +80,10 @@ impl Words {
     /// 코드로 적은 글. `T1` 처럼 번호만 적은 것은 인용이 아니라 번호다.
     pub fn push_code(&mut self, text: &str) {
         let quoted = Id::parse(text.trim()).is_none();
-        self.0.extend(text.chars().map(|shown| Letter::new(shown, quoted)));
+        self.0.extend(text.chars().map(|shown| Letter {
+            code: true,
+            ..Letter::new(shown, quoted)
+        }));
     }
 
     /// 코드 블록. 앞뒤의 글과 줄을 나누고 들여쓰기까지 그대로 둔다. 문장은 여기서 끝난다.
@@ -94,7 +101,7 @@ impl Words {
 
     /// 모두 코드로 적었는가.
     pub fn is_code(&self) -> bool {
-        !self.is_blank() && self.0.iter().all(|one| one.quoted || is_space(one))
+        !self.is_blank() && self.0.iter().all(|one| one.code || is_space(one))
     }
 
     pub fn is_blank(&self) -> bool {
@@ -398,8 +405,20 @@ fn numbers(text: &str) -> Vec<String> {
 fn tells_more_than_dates(told: &[Letter]) -> bool {
     let told = first_paragraph(trimmed(told));
     let left = without_dates(told);
-    let bare = without_names(&shown(sentence(&left))).replace(['(', ')', ':', '~', '-', '.'], " ");
-    left == told || is_only_numbers(&left) || !numbers(&bare).iter().all(|word| is_number(word))
+    let text = shown(sentence(&left));
+    // 작은 제목이면 끝에 쌍점이 붙어 있다.
+    let text = text.trim();
+    let text = text.strip_suffix(':').unwrap_or(text);
+    let named = WAITS_FOR_WHAT
+        .iter()
+        .filter(|what| !what.is_empty())
+        .find_map(|what| text.strip_prefix(what));
+    // 괄호와 쉼표, '(2)' 같은 차례 말고는 아무것도 남지 않아야 한다.
+    let is_bare = named
+        .unwrap_or(text)
+        .chars()
+        .all(|c| c.is_whitespace() || c.is_ascii_digit() || "(),/".contains(c));
+    left == told || is_only_numbers(&left) || !is_bare
 }
 
 /// 날짜를 빈칸으로 바꾼 글.
@@ -445,11 +464,25 @@ fn date_at(letters: &[Letter]) -> Option<usize> {
         (!part.is_empty()).then_some((part, end))
     };
     let (month, after_month) = next(year.len())?;
-    let day = next(after_month).filter(|(day, _)| at(after_month) == Some(mark) && within(day, 31));
+    let day = next(after_month).filter(|_| at(after_month) == Some(mark));
     let whole_year = year.len() == 4 && (year.starts_with("19") || year.starts_with("20"));
+    // '2026.02.30' 이나 '2026/12/32' 처럼 없는 날이면 날짜가 아니다.
+    let is_a_day = |year: &str, day: &str| {
+        let numbers = (year.parse().ok(), month.parse().ok(), day.parse().ok());
+        matches!(numbers, (Some(year), Some(month), Some(day)) if Day::new(year, month, day).is_some())
+    };
     let end = match &day {
-        // 두 자리 연도는 '10.2.1' 같은 번호와 헷갈리지 않게 모두 두 자리일 때만 날짜로 본다.
-        Some((day, end)) if whole_year || [&year, &month, day].iter().all(|part| part.len() == 2) => *end,
+        Some((day, end)) if whole_year && day.len() < 3 && is_a_day(&year, day) => *end,
+        // 두 자리 연도는 '10.2.1' 이나 '01.02.03' 같은 번호와 헷갈리지 않게 '20.01.01' 부터 '39.12.31' 까지만 날짜로 본다.
+        Some((day, end))
+            if year.len() == 2
+                && year.starts_with(['2', '3'])
+                && month.len() == 2
+                && day.len() == 2
+                && is_a_day(&format!("20{year}"), day) =>
+        {
+            *end
+        }
         None if whole_year => after_month,
         _ => return None,
     };
@@ -768,6 +801,11 @@ mod tests {
             "선행 작업 2026. 12. 31. No. T99 완료 후 시작",
             "선행 작업 2026.12.31 (단, (99)번 작업 완료 후 시작)",
             "선행 작업 2026.13.31",
+            "선행 작업 (2026.02.29)",
+            "선행 작업 (2026/12/32)",
+            "선행 작업 (01.02.28), (01.02.27)",
+            "선행 작업 2026.12.31 (조건: 3.2.1, 3.2.2)",
+            "선행 작업 2026.12.31 (3.2.1~3.2.5)",
             "선행: 없음 (단, 작업 3.2.1을 기다림)",
             "선행: 없음 (필수 작업:3.2.1)",
             "선행: 없음 (단, 작업 1 및 2를 기다림)",
