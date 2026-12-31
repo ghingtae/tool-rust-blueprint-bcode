@@ -212,6 +212,13 @@ fn a_lost_line_is_told_whichever_report_lost_it() -> Check {
         let (code, _, shown) = service.run(&["floor", "both.info"])?;
         assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{both}: {shown}");
     }
+    // 커밋할 때처럼 저장한 기준으로 재도 같다.
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    for (report, told) in [("lost.info", true), ("both.info", true), ("whole.info", false)] {
+        let (code, _, shown) = service.run(&["check", report])?;
+        assert_eq!(!told, code == Some(0), "{report}: {shown}");
+        assert_eq!(told, shown.contains("줄의 기록이 빠졌다"), "{report}: {shown}");
+    }
     Ok(())
 }
 
