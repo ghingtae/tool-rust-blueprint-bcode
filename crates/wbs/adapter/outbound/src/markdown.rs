@@ -69,8 +69,8 @@ struct Reader<'t> {
     titling: bool,
     /// 지금 모으고 있는 한 덩이의 글.
     words: Words,
-    /// 그 글의 마지막 줄이 시작하는 자리.
-    line: usize,
+    /// 그 글의 둘째 줄부터 시작하는 자리.
+    lines: Vec<usize>,
     /// 열린 링크의 주소. 글에 이미 보이는 주소면 없다.
     links: Vec<Option<String>>,
     /// 무엇인지 아는 글과, 대신 남길 글자. 읽은 체크박스, 링크, 코드, 주석, 범위 밖이다.
@@ -92,7 +92,7 @@ fn read(text: &str) -> Result<TaskList, String> {
         from: 1,
         titling: false,
         words: Words::default(),
-        line: 0,
+        lines: Vec::new(),
         links: Vec::new(),
         known: Vec::new(),
         bare: Vec::new(),
@@ -233,7 +233,7 @@ impl Reader<'_> {
             // 작업과 제목의 글은 이어 읽고, 그 밖의 글은 '조건: …', '기간: …' 처럼 줄마다 다른 것일 수 있어 줄대로 둔다.
             Event::SoftBreak | Event::HardBreak if self.titling || self.entries.iter().any(|entry| entry.ticked.is_some()) => {
                 self.words.push(" ");
-                self.line = self.words.length();
+                self.lines.push(self.words.length());
             }
             Event::SoftBreak | Event::HardBreak => self.flush()?,
             _ => {}
@@ -248,7 +248,7 @@ impl Reader<'_> {
 
     /// 모은 글을 제자리에 둔다. 작업 안의 글이면 그 작업의 것이다.
     fn flush(&mut self) -> Result<(), String> {
-        let line = std::mem::take(&mut self.line);
+        let lines = std::mem::take(&mut self.lines);
         let words = std::mem::take(&mut self.words);
         if words.is_blank() {
             return Ok(());
@@ -259,7 +259,7 @@ impl Reader<'_> {
         }
         // 작업 안의 글이면 '선행 작업' 만 적은 줄에 다음 글이 이어진다.
         let words = if self.entries.iter().any(|entry| entry.ticked.is_some()) {
-            words.introduced(line)
+            words.introduced(&lines)
         } else {
             words
         };
@@ -394,7 +394,7 @@ impl Reader<'_> {
 
     fn heading(&mut self, level: HeadingLevel, range: Range<usize>) -> Result<(), String> {
         self.titling = false;
-        self.line = 0;
+        self.lines.clear();
         let line = self.line_of(range.start);
         let words = std::mem::take(&mut self.words);
         let name = words.shown().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -423,7 +423,7 @@ impl Reader<'_> {
                 name,
                 used: self.outside,
                 depth,
-                before: unfinished(&words.introduced(0)),
+                before: unfinished(&words.introduced(&[])),
                 line,
             });
         } else if !self.quotes.is_empty() || !top {
@@ -969,6 +969,7 @@ mod tests {
             "선행 업무:",
             "**선행:**",
             "선행: <!-- 라 -->",
+            "선행\n  작업",
         ];
         let places = [
             "- [ ] T1 나. ",
@@ -988,7 +989,7 @@ mod tests {
         let last = ["", "  - 끝: 마\n", "    - 끝: 마\n", "  - 없음\n", "  - T3\n", "\n  마\n"];
         let mut read = 0;
         for label in labels {
-            for (n, place) in places.iter().enumerate() {
+            for place in places {
                 for (m, next) in next.iter().enumerate() {
                     for (k, id) in ids.iter().enumerate() {
                         for (l, last) in last.iter().enumerate() {
@@ -1001,7 +1002,7 @@ mod tests {
                                 read += 1;
                             }
                             // 제목 아래가 아니고 번호만 적었으면 읽는다. '선행 업무' 는 번호를 읽을 수 있는 말이 아니라 멈춘다.
-                            if n < 4 && m < 4 && k < 3 && l < 2 && !label.contains("업무") {
+                            if !place.contains("###") && m < 4 && k < 3 && l < 2 && !label.contains("업무") {
                                 assert_eq!(Ok(("T1".to_owned(), "T2".to_owned())), found, "{text}");
                             }
                         }
@@ -1009,7 +1010,7 @@ mod tests {
                 }
             }
         }
-        assert!(read >= 6 * 4 * 4 * 3 * 2);
+        assert!(read >= 7 * 6 * 4 * 3 * 2);
     }
 
     #[test]

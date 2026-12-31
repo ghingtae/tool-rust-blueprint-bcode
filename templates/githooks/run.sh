@@ -351,7 +351,8 @@ $refs
 EOF
   [ "$fresh" = 0 ] && exit 0
   # 폴더에만 있는 파일로 검사를 통과하면 깨진 커밋이 올라간다.
-  left="$(git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store')" || exit 1
+  uncommitted() { git -c core.quotePath=false status --porcelain --untracked-files=normal -- . ':(exclude,glob)**/.DS_Store'; }
+  left="$(uncommitted)" || exit 1
   if [ -n "$left" ]; then
     echo "bcode: 커밋하지 않은 파일이 있어 멈췄다. 검사하는 것과 올라가는 것이 달라진다." >&2
     printf '%s\n' "$left" | head -n 10 >&2
@@ -483,5 +484,15 @@ tests
 if [ -n "$pushing" ] && [ "$pushing" != "$(git rev-parse -q --verify HEAD || echo HEAD)" ]; then
   echo "bcode: 검사하는 동안 꺼내 둔 커밋이 바뀌었다. 올릴 것을 검사한 것인지 알 수 없다. 올릴 브랜치를 git switch 로 꺼내고, 끝날 때까지 그대로 둔다." >&2
   failed "올릴 커밋 확인"
+fi
+if [ -n "$pushing" ]; then
+  # 도는 동안 저장한 테스트로 통과하면, 올라가는 커밋은 검사하지 않은 것이다.
+  left="$(uncommitted)" || failed "올릴 커밋 확인"
+  if [ -n "$left" ]; then
+    echo "bcode: 검사하는 동안 파일이 바뀌었다. 올라가는 것을 검사한 것인지 알 수 없다." >&2
+    printf '%s\n' "$left" | head -n 10 >&2
+    echo "고친 것이면 커밋하거나 git stash -u 로 치우고 다시 올린다. 테스트나 빌드가 만든 파일이면 .gitignore 에 적는다." >&2
+    failed "올릴 커밋 확인"
+  fi
 fi
 echo "bcode: 모두 통과했다." >&2
