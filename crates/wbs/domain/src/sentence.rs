@@ -99,12 +99,31 @@ impl Words {
 
     /// 무엇을 기다린다고 적었는가. 번호로 읽을 수 없게 적은 것도 그렇다.
     pub fn tells_a_wait(&self) -> bool {
-        starts(&self.0, WAITS_FOR).any(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
+        self.wait().is_some()
+    }
+
+    /// 무엇을 기다린다고 적은 첫 자리.
+    pub fn wait(&self) -> Option<usize> {
+        starts(&self.0, WAITS_FOR).find(|at| is_a_wait(skip(&self.0, at + WAITS_FOR.chars().count())))
     }
 
     /// 선행이라고 적고, 무엇을 기다리는지를 비워 둔 곳이 있는가.
     pub fn leaves_a_wait(&self) -> bool {
-        starts(&self.0, WAITS_FOR).any(|at| is_left_empty(&self.0, at))
+        self.empty_wait().is_some()
+    }
+
+    /// 선행을 비워 둔 첫 자리.
+    pub fn empty_wait(&self) -> Option<usize> {
+        starts(&self.0, WAITS_FOR).find(|&at| is_left_empty(&self.0, at))
+    }
+
+    /// 비워 둔 채 '끝: …' 이 이어진 선행. 뒤에 무엇이 와도 채워지지 않는다.
+    pub fn closed_wait(&self) -> Option<usize> {
+        starts(&self.0, WAITS_FOR).find(|&at| {
+            let from = at + WAITS_FOR.chars().count();
+            let end = from + sentence(skip(&self.0, from)).len();
+            is_left_empty(&self.0, at) && begins(skip(&self.0, end), UNTIL)
+        })
     }
 
     /// 지금까지의 글자 수. 줄이 시작하는 자리로 쓴다.
@@ -120,7 +139,25 @@ impl Words {
         words.push(":");
         let mut starts = std::iter::once(&0).chain(lines);
         let alone = starts.any(|at| begins(trimmed(skip(&self.0, *at)), WAITS_FOR) && Self(skip(&words.0, *at).to_vec()).leaves_a_wait());
-        if alone { words } else { self.clone() }
+        let mut words = if alone { words } else { self.clone() };
+        // 바로 '끝:' 이 이어져도 그렇다. 사이의 빈칸을 바꿔 글자의 자리는 그대로 둔다.
+        for at in std::iter::once(&0).chain(lines) {
+            let blank = skip(&self.0, *at).iter().take_while(|one| is_space(one)).count();
+            let from = at + blank;
+            if !begins(skip(&self.0, from), WAITS_FOR) {
+                continue;
+            }
+            let from = from + WAITS_FOR.chars().count();
+            let told = sentence(skip(&self.0, from));
+            let end = from + told.len();
+            if begins(skip(&self.0, end), UNTIL)
+                && WAITS_FOR_WHAT.contains(&shown(told).trim())
+                && let Some(between) = words.0.get_mut(end - 1).filter(|one| is_space(one))
+            {
+                *between = Letter { shown: ':', quoted: false };
+            }
+        }
+        words
     }
 
     /// 맨 앞의 `<b>` 를 뺀 글. 코드로 적은 것은 태그가 아니라 글이다.
@@ -266,7 +303,35 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
     let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
-    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written)
+    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(&written)
+}
+
+/// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 는 여느 말이다. 괄호의 설명은 보지 않는다.
+fn is_only_numbers(text: &str) -> bool {
+    let (mut outside, mut inside, mut depth) = (String::new(), String::new(), 0_u32);
+    for c in text.chars() {
+        match (c, depth) {
+            ('(', _) => depth += 1,
+            // `(선행 3.2.1)` 의 닫는 괄호.
+            (')', 0) => break,
+            (')', _) => depth -= 1,
+            (_, 0) => outside.push(c),
+            _ => inside.push(c),
+        }
+        if "()".contains(c) {
+            outside.push(' ');
+        }
+    }
+    let told = if outside.trim().is_empty() { inside } else { outside };
+    let told = told.trim();
+    let mut what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
+    let told = what.find_map(|what| told.strip_prefix(what)).unwrap_or(told);
+    let told = JOINING.iter().fold(told.to_owned(), |told, joins| told.replace(joins, " "));
+    let mut words = told
+        .split(|c: char| c.is_whitespace() || ",·/&".contains(c))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    words.peek().is_some() && words.all(|word| word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.'))
 }
 
 /// 낱말의 처음에 `T1` 만이 아니라 `t1`, `X-02`, `T 1` 처럼 번호를 적으려던 것으로 보이는 글이 있는가.
@@ -488,6 +553,12 @@ mod tests {
             ("쿠폰 계산. 끝: `가 `와 `가`", "쿠폰 계산", "가 와 가", ""),
             ("쿠폰 계산. 끝: 된다. 선행: 없음", "쿠폰 계산", "된다. 선행: 없음", ""),
             ("선행 2027 연구. 끝: 글이 있다", "선행 2027 연구", "글이 있다", ""),
+            ("선행 3.2 절 정리. 끝: 글이 있다", "선행 3.2 절 정리", "글이 있다", ""),
+            ("선행 3.2(초안) 절 정리", "선행 3.2(초안) 절 정리", "", ""),
+            ("선행 3.2 (구버전) 문서 정리", "선행 3.2 (구버전) 문서 정리", "", ""),
+            ("선행 3.2 결과 정리", "선행 3.2 결과 정리", "", ""),
+            ("선행 v1.2 연구", "선행 v1.2 연구", "", ""),
+            ("표 정리. 끝: `선행 3.2.1` 을 본다", "표 정리", "선행 3.2.1 을 본다", ""),
         ] {
             assert_eq!(Ok((name.to_owned(), until.to_owned(), after.to_owned())), read(text), "{text}");
         }
@@ -539,6 +610,21 @@ mod tests {
             "선행 T\t1",
             "선행 T1(X1 도)",
             "선행 T1, 선행 X1",
+            "선행 3.2.1",
+            "선행 3.2.1, 3.2.2",
+            "선행 3.2.1과 3.2.2",
+            "선행 3.2.1 및 3.2.2",
+            "선행 작업 3.2.1",
+            "선행 조건 3.2.1",
+            "선행 3.2.1 (남은 일: 서버)",
+            "(선행 3.2.1)",
+            "선행 3",
+            "선행 1과2",
+            "선행 1및2",
+            "선행 1그리고2",
+            "선행 (3.2.1)",
+            "(선행 3.2.1) 및 고객 승인",
+            "선행 1, 2",
         ] {
             let refused = read(&format!("쿠폰 계산. 끝: 된다. {told}"));
             assert!(
