@@ -1,6 +1,7 @@
 """show 스킬의 ios.sh 가 남의 기기와 앱을 건드리지 않는지 가짜 xcrun, xcodebuild 로 확인한다."""
 
 import contextlib
+import fcntl
 import json
 import os
 import plistlib
@@ -617,6 +618,35 @@ else:
         r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기다리지 않는다", r.stderr)
+
+    def test_a_project_in_a_folder_that_cannot_be_listed_is_still_waited_for(self):
+        self.project.chmod(0o111)
+        self.addCleanup(self.project.chmod, 0o755)
+        self.waits_for_the_project()
+
+    def test_a_run_of_the_last_release_is_waited_for(self):
+        """0.6.1 은 폴더가 아니라 프로젝트를 잠갔다. 업데이트하는 사이 함께 돌 수 있다."""
+        self.waits_for_the_project()
+
+    def waits_for_the_project(self):
+        order = self.home / "order"
+        held = os.open(self.project / "App.xcodeproj", os.O_RDONLY)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            run = subprocess.Popen(
+                ["sh", str(SCRIPT), "open", str(self.project), "App", "--", "-project", "App.xcodeproj"],
+                env=os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "FAKE": str(self.home), "ORDER": str(order)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertIn("끝나기를 기다린다", run.stderr.readline())
+            self.assertFalse(order.exists())
+        finally:
+            os.close(held)
+        _, err = run.communicate(timeout=60)
+        self.assertEqual(0, run.returncode, err)
+        self.assertIn("시작", order.read_text())
 
     def test_a_program_the_build_left_does_not_keep_the_next_one_waiting(self):
         """xcodebuild 는 끝난 뒤에도 남는 프로그램을 띄운다. 그것이 잠근 것을 물려받으면 끝날 때까지 풀리지 않는다."""
