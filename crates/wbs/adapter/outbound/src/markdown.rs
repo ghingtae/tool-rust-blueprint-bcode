@@ -336,7 +336,7 @@ impl Reader<'_> {
         if let Some(title) = &mut title {
             title.used = true;
             let under = |mut told: Words| {
-                told.push(": ");
+                told.end_title();
                 told.join(&title.before);
                 told.join(words);
                 told

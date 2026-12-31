@@ -54,6 +54,8 @@ struct Letter {
     joins: bool,
     /// 코드로 적은 번호도 코드다. `quoted` 는 번호를 인용으로 보지 않는다.
     code: bool,
+    /// 작은 제목과 그 아래의 글을 이은 쌍점이다. 사람이 적은 쌍점이 아니다.
+    ends_title: bool,
 }
 
 impl Letter {
@@ -63,6 +65,7 @@ impl Letter {
             quoted,
             joins: false,
             code: quoted,
+            ends_title: false,
         }
     }
 }
@@ -74,6 +77,15 @@ pub struct Words(Vec<Letter>);
 impl Words {
     pub fn push(&mut self, text: &str) {
         self.0.extend(text.chars().map(|shown| Letter::new(shown, false)));
+    }
+
+    /// 작은 제목이 끝났다. 다음에 그 아래의 글을 잇는다.
+    pub fn end_title(&mut self) {
+        self.0.push(Letter {
+            ends_title: true,
+            ..Letter::new(':', false)
+        });
+        self.push(" ");
     }
 
     /// 코드로 적은 글. `T1` 처럼 번호만 적은 것은 인용이 아니라 번호다.
@@ -316,19 +328,20 @@ fn is_a_wait(all: &[Letter]) -> bool {
     !waits_for_nothing(all) && (has_id(sentence(told)) || means_to_wait(told))
 }
 
-/// 다음 문단이나 항목이나 코드 블록 앞까지.
+/// 다음 문단이나 항목 앞까지.
 fn first_paragraph(told: &[Letter]) -> &[Letter] {
-    take(told, told.iter().position(|one| one.joins || breaks(one)).unwrap_or(told.len()))
+    take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
 }
 
 /// 첫 문단이 '선행: 없음' 뿐인가. 다음 항목과 문단은 이 선행의 것이 아니다.
 /// 같은 문단에는 따로 읽을 '선행 T1' 말고 다른 글이 없어야 한다. 설명에 적은 번호를 다 알아볼 수는 없다.
 fn waits_for_nothing(all: &[Letter]) -> bool {
-    let told = match first_paragraph(all) {
-        // 작은 제목에는 읽는 쪽이 ': ' 를 붙인다. 사람이 줄 끝에 적은 쌍점 뒤에는 빈칸이 없다.
-        [title @ .., colon, blank] if plain(colon) == Some(':') && plain(blank) == Some(' ') => title,
-        told => told,
-    };
+    let told = first_paragraph(all);
+    // 코드 블록과 작은 제목의 끝도 문단의 끝이다. 번호를 보는 is_only_numbers 의 경계는 0.6.1 그대로 둔다.
+    let told = take(
+        told,
+        told.iter().position(|one| breaks(one) || one.ends_title).unwrap_or(told.len()),
+    );
     let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
     let first = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
     only_waits(told) && says_nothing(&shown(without_end(first)))

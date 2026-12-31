@@ -300,6 +300,8 @@ fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Che
 #[test]
 fn a_link_to_or_from_an_llvm_language_is_not_compared() -> Check {
     for (lang, link, real) in [
+        // 어느 쪽도 아니면 견준다.
+        ("python", "a.py", "shared.inc"),
         ("typescript", "a.ts", "shared.swift"),
         ("python", "a.py", "shared.rs"),
         ("rust", "a.rs", "shared.inc"),
@@ -312,8 +314,13 @@ fn a_link_to_or_from_an_llvm_language_is_not_compared() -> Check {
         std::os::unix::fs::symlink(format!("../../../{real}"), service.path().join("src/ordering/domain").join(link))?;
         service.write("r.info", &format!("SF:{real}\nDA:1,1\nLF:2\nLH:2\nend_of_record\n"))?;
         let (code, said, shown) = service.run(&["check", "r.info"])?;
-        assert_eq!(Some(0), code, "{link}: {shown}");
-        assert!(format!("{said}{shown}").contains("전체 100.0%"), "{link}: {said}{shown}");
+        let expected = if (lang, real) == ("python", "shared.inc") {
+            (false, "줄의 기록이 빠졌다")
+        } else {
+            (true, "전체 100.0%")
+        };
+        assert_eq!(expected.0, code == Some(0), "{link}: {shown}");
+        assert!(format!("{said}{shown}").contains(expected.1), "{link}: {said}{shown}");
     }
     Ok(())
 }
