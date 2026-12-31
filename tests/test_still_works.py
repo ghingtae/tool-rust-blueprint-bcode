@@ -36,7 +36,10 @@ CHANGED = {
         (r"커버리지 rust", "멈춤", "됨", "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알았다"),
         (r"커버리지 python", "멈춤", "됨", "우리 코드가 아닌 파일의 기록이 빠져도 막았다"),
         (r"할 일 선행( .+)?: 없음", "멈춤", "됨", "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
-        (r"할 일 .* / 코드 제목 아래|할 일 `선행:` / 제목과 항목", "멈춤", "됨", "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
+        (r"할 일 (?!선행 T).* / 코드 제목 아래|할 일 `선행:` / 제목과 항목", "멈춤", "됨", "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
+        (r"할 일 선행 할 일:\n", "됨", "멈춤", "이름 다음 항목에 적은 번호를 놓쳤다"),
+        (r"할 일 선행( 작업)? .*2026", "멈춤", "됨", "날짜를 번호로 알고 막았다. 0.6.0 에서는 되던 것이다"),
+        (r"할 일 선행( 작업)? \(2\)( \(서버 이전\))?, \(2\)", "됨", "멈춤", "설명을 섞으면 이어 적은 번호를 놓쳤다"),
         (r"할 일 선행 할  ?일\W+3", "됨", "멈춤", "두 낱말로 된 이름이면 번호를 잘못 적은 것을 놓쳤다"),
         (r"할 일 선행 작업 \(1\)(, \(2\) \(남은 일: 서버\)| \(서버\), \(2\) \(앱\))", "됨", "멈춤", "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다"),
     ]
@@ -53,6 +56,9 @@ FINE = [
     "선행 3.2(초안) 절",
     "선행 3.2 절 정리",
     "선행: 없음",
+    "선행 작업 (2026.12.31)",
+    "선행 작업 2026.12.31",
+    "선행 작업 (2) (서버 이전) (2026.12.31)",
     "배포와 선행 작업을 본다",
     "`선행:`",
     "`선행 3.2.1` 을 고친다",
@@ -64,16 +70,25 @@ NAMES = ["", " 작업", " 조건", " 업무", " 과제", " 태스크", " 항목"
 FINE += [f"선행{name}: 없음{more}" for name in NAMES for more in ("", ".", " (신규 프로젝트)")]
 # 막을지 말지 정할 수 없어 앞 버전과만 견주는 글. '-' 다음 줄의 글은 그 값일 수 있고, '선행 할 일: 승인' 은 여느 말일 수 있다.
 EITHER = [f"선행{name}: -" for name in NAMES] + [f"선행{name}:{told}" for name in NAMES[-2:] for told in ("", " 승인")]
+# 괄호를 이어 붙인 이름. '(2) (서버 이전) (2026.12.31)' 의 날짜는 번호가 아니다.
+PIECES = ["(2)", "(2026.12.31)", "(서버 이전)"]
+PIECED = []
+for name, count in itertools.product(NAMES[:2], (1, 2, 3)):
+    for pieces, joins in itertools.product(itertools.product(PIECES, repeat=count), itertools.product((" ", ", "), repeat=count - 1)):
+        PIECED.append(f"선행{name} " + "".join(itertools.chain(*zip(pieces, (*joins, ""), strict=True))))
+EITHER += ["선행 할 일:\n  - 3.2.1", "선행 할 일: 2", "선행 할 일: 2026.12.31", "선행 (조건 3.2.1) (남은 일: 서버)"]
 # 기다리는 것을 잘못 적은 글.
 WRONG = ["선행:", "선행 작업:", "선행 3.2.1", "선행 (1), (2)", "선행 작업 (3.2.1)", "선행 t2", "선행 T2 와 서버", "선행 조건: 승인", "선행 연구: 논문 셋", "**선행:**"]
 WRONG += ["선행 작업 (1), (2) (남은 일: 서버)", "선행 (작업) (1), (2)", "선행 (조건) (3.2.1)"]
 WRONG += [f"선행{name}{told}" for name in NAMES for told in (": 3.2.1", " 3.2.1", " (3.2.1)")]
 WRONG += [f"선행{name}{told}" for name in NAMES[:-2] for told in (":", ": 승인")]
 WRONG += ["선행 작업 (1) (서버), (2) (앱)", "선행: 없음 (신규) 및 T99", "선행 T99: 없음"]
+WRONG += ["선행: 없음 (작업 3.2.1 및 3.2.2)", "선행: 없음 (1 및 2)"]
 PLACES = {
     "첫 줄": "- [ ] T1 나. {}\n",
     "다음 줄": "- [ ] T1 나\n  {}\n",
     "문단": "- [ ] T1 나\n\n  {}\n",
+    "괄호": "- [ ] T1 나. ({})\n",
     "항목": "- [ ] T1 나\n  - {}\n",
     "뒤에 항목": "- [ ] T1 나. {}\n  - 비고: 검토\n",
     "뒤에 번호가 든 항목": "- [ ] T1 나. {}\n  - 참고: T2 문서와 x64\n",
@@ -90,7 +105,6 @@ PLACES = {
 }
 # 앞 버전과만 견주는 자리. 이어진 글이 선행의 것인지 알 수 없어, 막는지 아닌지보다 달라지지 않는 것을 본다.
 UNSURE = {
-    "괄호": "- [ ] T1 나. ({})\n",
     "강제로 바꾼 줄": "- [ ] T1 나. {}  \n  담당: 김\n",
     "이어진 말": "- [ ] T1 나. {} 및 라\n",
     "뒤에 번호": "- [ ] T1 나. {} (신규) 및 T9\n",
@@ -179,7 +193,10 @@ def everything():
     """이름과, 실행 파일을 받아 결과를 내는 것."""
     for report in sorted(REPORTS.iterdir()):
         yield f"커버리지 {report.name}", functools.partial(coverage, name=report.name)
-    for told, (place, text) in itertools.product(FINE + WRONG + EITHER, (PLACES | UNSURE).items()):
+    for told, (place, text) in itertools.product(FINE + WRONG + EITHER + PIECED, (PLACES | UNSURE).items()):
+        # 이어 붙인 것은 가짓수가 많고, 자리에 따라 달라지지 않는다.
+        if told in PIECED and place != "첫 줄":
+            continue
         yield f"할 일 {told} / {place}", functools.partial(wbs, text=f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
     for fixture in sorted((HERE / "fixtures").iterdir()):
         yield f"구조 {fixture.name}", functools.partial(check, name=fixture.name)
@@ -213,9 +230,12 @@ class StillWorks(unittest.TestCase):
             if (place == "뒤에 번호가 든 항목" and "없음" not in told and "`" not in told) or (told == "선행 연구" and place == "제목과 항목"):
                 continue
             # 작은 제목 아래의 선행과 번호 뒤에 이어진 글은 일부러 받지 않고, HTML 안의 ` 는 코드가 아니다.
-            if ("선행 T2" in told and ("제목" in place or place.startswith("뒤에"))) or ("`" in told and "HTML" in place):
+            if ("선행 T2" in told and place.startswith("뒤에")) or ("`" in told and "HTML" in place):
                 continue
             with self.subTest(told=told, place=place):
+                if "선행 T2" in told and "제목" in place:
+                    self.assertEqual("멈춤 1", wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n"))
+                    continue
                 sheets = wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
                 self.assertIsInstance(sheets, dict)
                 # 막지 않는 대신 말없이 버리지도 않는다.

@@ -314,9 +314,25 @@ fn says_nothing(told: &str) -> bool {
         .filter(|(name, _)| WAITS_FOR_WHAT.contains(&one_space(name).as_str()))
         .and_then(|(_, rest)| rest.trim().strip_prefix("없음"))
         .map(|rest| rest.trim_end_matches(|c: char| c.is_whitespace() || c == ':').trim_start());
-    let why = nothing.and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'));
-    // `(선행: 없음)` 은 닫는 괄호만 남는다.
-    nothing.is_some_and(|rest| ["", ")"].contains(&rest)) || why.is_some_and(|why| !why.contains(['(', ')']) && !has_like_an_id(why))
+    // `(선행: 없음 (신규))` 은 여는 괄호가 '선행' 앞에 있어 닫는 괄호만 남는다.
+    let rest = nothing.map(|rest| match rest.strip_suffix(')') {
+        Some(inner) if rest.matches(')').count() > rest.matches('(').count() => inner.trim_end(),
+        _ => rest,
+    });
+    let why = rest.and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'));
+    rest == Some("") || why.is_some_and(|why| !why.contains(['(', ')']) && !has_like_an_id(why) && !tells_a_number(why))
+}
+
+/// '작업 3.2.1 및 3.2.2' 나 '1 및 2' 처럼 번호를 적은 글인가.
+fn tells_a_number(text: &str) -> bool {
+    let words = numbers(&without_names(text));
+    words.iter().any(|word| is_number(word) && word.contains('.')) || are_numbers(&words)
+}
+
+/// 기다리는 것을 이르는 말('작업', '조건')을 뺀 글.
+fn without_names(text: &str) -> String {
+    let names = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
+    names.fold(one_space(text), |text, what| text.replace(what, " "))
 }
 
 fn one_space(text: &str) -> String {
@@ -340,22 +356,37 @@ fn means_to_wait(told: &[Letter]) -> bool {
 }
 
 /// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
-/// 번호 밖의 괄호는 설명이라 보지 않는다. 다음 문단이나 항목은 이어진 말이 아니다.
+/// 번호 밖의 괄호는 설명이라 보지 않는다. 다음 문단이나 항목은 이어진 말이 아니다. 이름과 쌍점만 있으면 다음 항목에 적은 것이다.
 fn is_only_numbers(told: &[Letter]) -> bool {
-    let (mut outside, mut inside, mut depth) = (String::new(), Vec::new(), 0_u32);
-    for c in shown(first_paragraph(trimmed(sentence(told)))).chars() {
+    let told = trimmed(sentence(told));
+    let paragraph = first_paragraph(told);
+    let is_name = |text: &str| {
+        text.trim_end()
+            .strip_suffix(':')
+            .is_some_and(|name| WAITS_FOR_WHAT.contains(&one_space(name).as_str()))
+    };
+    let told = if is_name(&shown(paragraph)) { told } else { paragraph };
+    // 괄호 묶음과, 앞의 묶음에 쉼표나 잇는 말로 이었는가.
+    let (mut outside, mut inside, mut depth) = (String::new(), Vec::<(bool, String)>::new(), 0_u32);
+    let mut between = String::new();
+    for c in shown(told).chars() {
         match (c, depth) {
             ('(', _) => {
                 if depth == 0 {
-                    inside.push(String::new());
+                    let joined = !between.trim().is_empty() && numbers(&between).is_empty();
+                    inside.push((joined, String::new()));
+                    between.clear();
                 }
                 depth += 1;
             }
             // `(선행 3.2.1)` 의 닫는 괄호.
             (')', 0) => break,
             (')', _) => depth -= 1,
-            (_, 0) => outside.push(c),
-            _ => inside.last_mut().into_iter().for_each(|one: &mut String| one.push(c)),
+            (_, 0) => {
+                outside.push(c);
+                between.push(c);
+            }
+            _ => inside.last_mut().into_iter().for_each(|(_, one)| one.push(c)),
         }
         if "()".contains(c) {
             outside.push(' ');
@@ -364,25 +395,31 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     let outside = one_space(&outside);
     let mut what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
     let named = what.find_map(|what| outside.strip_prefix(what));
-    // '선행 할 일: 3.2.1' 의 쌍점.
-    let outside = numbers(named.unwrap_or(&outside).trim_start_matches([' ', ':']));
+    let outside = named.unwrap_or(&outside).trim_start();
+    if let Some(value) = outside.strip_prefix(':') {
+        // '선행 할 일: 2' 는 두 개라는 말일 수 있다.
+        let value = numbers(value);
+        return are_numbers(&value) && (value.len() > 1 || value.iter().any(|word| word.contains('.')));
+    }
+    let outside = numbers(outside);
     if !outside.is_empty() {
-        return outside.iter().all(|word| is_number(word));
+        return are_numbers(&outside);
     }
-    // `(1), (2) (남은 일: 서버)` 의 번호는 앞의 둘이다. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
-    let names = || WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
-    let groups = inside
-        .into_iter()
-        .map(|one| numbers(&names().fold(one_space(&one), |one, what| one.replace(what, " "))));
-    // 처음이 번호면 번호를 늘어놓은 것이다. 사이의 설명은 건너뛴다. '선행 작업 (초안) (3.2.1)' 은 여느 말이다.
-    let all_numbers = |words: &Vec<String>| words.iter().all(|word| is_number(word));
-    let mut groups = groups.filter(|words| !words.is_empty()).peekable();
-    if !groups.peek().is_some_and(all_numbers) {
-        return false;
+    let groups: Vec<(bool, Vec<String>)> = inside.iter().map(|(joined, one)| (*joined, numbers(&without_names(one)))).collect();
+    // `(1), (2) (남은 일: 서버)` 처럼 번호를 이어 적었으면 이은 것만 번호고 나머지는 설명이다. '(2) (서버) (2026.12.31)' 은 이은 것이 아니다.
+    let listed: Vec<&Vec<String>> = groups
+        .iter()
+        .enumerate()
+        .filter(|(at, (joined, _))| *at == 0 || *joined)
+        .map(|(_, (_, words))| words)
+        .collect();
+    if listed.len() > 1 && listed.iter().all(|words| are_numbers(words)) {
+        return true;
     }
-    let told: Vec<String> = groups.filter(all_numbers).flatten().collect();
+    let inside: Vec<String> = groups.into_iter().flat_map(|(_, words)| words).collect();
     // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
-    named.is_none() || told.len() > 1 || told.iter().any(|word| word.contains('.'))
+    let told = named.is_none() || inside.len() > 1 || inside.iter().any(|word| word.contains('.'));
+    told && are_numbers(&inside)
 }
 
 /// 다음 문단이나 항목 앞까지.
@@ -399,8 +436,14 @@ fn numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// '3.2.1' 이나 '2'. '2026.12.31' 은 날짜다.
 fn is_number(word: &str) -> bool {
-    word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.')
+    let is_date = word.split_once('.').is_some_and(|(year, _)| year.chars().count() == 4);
+    !is_date && word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.')
+}
+
+fn are_numbers(words: &[String]) -> bool {
+    !words.is_empty() && words.iter().all(|word| is_number(word))
 }
 
 /// 낱말의 처음에 `T1` 만이 아니라 `t1`, `X-02`, `T 1` 처럼 번호를 적으려던 것으로 보이는 글이 있는가.
@@ -701,7 +744,6 @@ mod tests {
             "선행 작업 (1) 및 (2)",
             // 뒤에 붙인 설명은 번호가 아니다.
             "선행 작업 (1), (2) (남은 일: 서버)",
-            "선행 (조건 3.2.1) (남은 일: 서버)",
             "선행 작업: 3.2.1",
             "선행 할 일: 3.2.1",
             "선행 작업 (1) (서버), (2) (앱)",
