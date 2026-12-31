@@ -120,11 +120,9 @@ fn read(text: &str) -> Result<TaskList, String> {
             }
             Event::Start(Tag::HtmlBlock) => {
                 reader.flush()?;
-                reader.html(range)?;
-                events
-                    .by_ref()
-                    .take_while(|(event, _)| *event != Event::End(TagEnd::HtmlBlock))
-                    .for_each(drop);
+                let written = events.by_ref().take_while(|(event, _)| *event != Event::End(TagEnd::HtmlBlock));
+                let written: Vec<_> = written.map(|(_, range)| range).collect();
+                reader.html(range, &written)?;
             }
             other => reader.event(other, range)?,
         }
@@ -429,7 +427,8 @@ impl Reader<'_> {
                 "의 {line}번째 줄의 제목이 목록의 항목 안에 들여 쓰여 있다. 묶음의 제목이면 줄의 맨 앞에서 시작하고, 항목의 설명이면 ### 로 적는다: {name}"
             ));
         }
-        if self.entries.iter().any(|entry| entry.task.is_some()) && words.tells_a_wait() {
+        if self.entries.iter().any(|entry| entry.task.is_some()) && (words.tells_a_wait() || words.introduced(&[]).closed_wait().is_some())
+        {
             return Err(wait_under_title(line));
         }
         self.end_title()?;
@@ -493,7 +492,8 @@ impl Reader<'_> {
         if words.is_blank() { Ok(()) } else { self.place(&words, &[], true) }
     }
 
-    fn html(&mut self, range: Range<usize>) -> Result<(), String> {
+    /// `written` 은 해석기가 HTML 이라고 한 자리들이다. 그 사이에는 인용의 `>` 같은 바깥의 표시가 있다.
+    fn html(&mut self, range: Range<usize>, written: &[Range<usize>]) -> Result<(), String> {
         let (from, mut at) = (range.start, range.start);
         let mut left = String::new();
         while let Some(found) = self.text.get(at..range.end).and_then(|rest| rest.find("<!--")) {
@@ -514,6 +514,14 @@ impl Reader<'_> {
             at = end;
         }
         left.push_str(self.text.get(at..range.end).unwrap_or_default());
+        let mut bytes = left.into_bytes();
+        let mut outer = from;
+        for next in written.iter().cloned().chain(std::iter::once(range.end..range.end)) {
+            let between = bytes.get_mut(outer - from..next.start.max(outer) - from).unwrap_or_default();
+            between.iter_mut().filter(|byte| **byte != b'\n').for_each(|byte| *byte = GONE);
+            outer = next.end.max(outer);
+        }
+        let left = String::from_utf8_lossy(&bytes);
         self.no_checkbox(&left, from)?;
         self.from = self.line_of(from);
         let mut line = self.from;
@@ -1055,9 +1063,14 @@ mod tests {
                 "- [ ] T1 나\n  > ",
                 "- [ ] T1 나\n  - 라\n    ",
                 "- [ ] T1 나\n\n  <p>라\n  ",
+                "- [ ] T1 나\n  > <p>라\n  > ",
             ] {
                 for between in ["\n  ", " "] {
-                    let text = format!("## 가\n{place}{wait}{between}끝: 마\n- [ ] T2 다\n");
+                    let mut told = format!("{wait}{between}끝: 마");
+                    if place.contains("> <p>") {
+                        told = told.replace("\n  ", "\n  > ");
+                    }
+                    let text = format!("## 가\n{place}{told}\n- [ ] T2 다\n");
                     let found = waits(&text);
                     assert!(
                         found.as_ref().is_err_and(|why| why.contains("선행이 비어 있다")),
@@ -1078,12 +1091,38 @@ mod tests {
         assert_eq!("나 선행끝: 마", list.groups[0].tasks[0].words.shown());
     }
 
+    /// 번호만 적은 선행 다음에 다른 항목이나 문단이 와도 선행의 말이 이어진 것이 아니다.
+    #[test]
+    fn a_wait_of_only_numbers_ends_with_its_paragraph() {
+        for more in [
+            "\n  - 비고: 검토",
+            "\n\n  검토한다",
+            "\n  > 검토",
+            "\n  - 끝: 라",
+            "\n\n  <p>검토</p>\n",
+        ] {
+            for wait in ["선행 3.2.1", "끝: 마. 선행 3.2.1", "선행 (1)"] {
+                let text = format!("## 가\n- [ ] T1 나. {wait}{more}\n");
+                let found = waits(&text);
+                assert!(
+                    found.as_ref().is_err_and(|why| why.contains("선행을 읽지 못했다")),
+                    "{text}: {found:?}"
+                );
+            }
+        }
+        for text in ["## 가\n- [ ] T1 선행 3.2\n  절 정리\n", "## 가\n- [ ] T1 선행 3.2 절\n  - 정리\n"] {
+            assert!(waits(text).is_ok(), "{text}");
+        }
+    }
+
     #[test]
     fn a_wait_left_empty_is_told() {
         for (line, text) in [
             (5, "- [ ] T1 나\n  ### 참고\n  선행 작업:\n  - [ ] T2 다"),
             (6, "- [ ] T1 나\n  ### 참고\n  라\n  마\n  선행:\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  라\n  선행 작업 끝: 마\n\n  설명\n- [ ] T2 다"),
+            (3, "- [ ] T1 나\n  ### 선행 작업 끝: 마\n  설명\n- [ ] T2 다"),
+            (5, "- [ ] T1 나\n  > ### 참고\n  > <p>라\n  > 선행 작업 끝: 마</p>\n\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  <p>라\n  선행 작업 끝: 마</p>\n\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  라\n  선행\n  작업\n- [ ] T2 다"),
             (5, "- [ ] T1 나\n  ### 참고\n  `라\n  마` 선행:\n- [ ] T2 다"),

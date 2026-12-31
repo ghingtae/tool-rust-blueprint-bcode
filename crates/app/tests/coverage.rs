@@ -104,9 +104,13 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
         let (code, floor, shown) = service.run(&["floor", "r.info"])?;
         assert_eq!(Some(0), code, "{shown}");
         assert!(
-            floor.contains(kept) && floor.ends_with(below) && floor.contains("[floor]") != below.is_empty(),
+            floor.contains(&format!("\n{kept}")) && floor.ends_with(below) && floor.contains("[floor]") != below.is_empty(),
             "{floor}"
         );
+        // 낸 것을 그대로 두고 다시 재도 그 기준이다.
+        service.write(".githooks/coverage.toml", &floor)?;
+        let (_, again, _) = service.run(&["floor", "r.info"])?;
+        assert_eq!(floor, again);
     }
     Ok(())
 }
@@ -129,12 +133,23 @@ fn a_report_that_lost_its_lines_is_not_measured() -> Check {
             "DA:1,1\nDA:2,0\nLF:2\nend_of_record\nSF:src/ordering/domain/a.ts\nDA:1,1\nLF:2\n",
             false,
         ),
+        // 합계를 먼저 적어도 같다.
+        ("typescript", "a.ts", "LF:2\nDA:1,1\nDA:2,0\n", true),
+        ("typescript", "a.ts", "LF:2\nDA:1,1\n", false),
         // llvm-cov 는 같은 줄을 함수마다 따로 세어 합계가 더 크다.
         ("rust", "a.rs", "DA:1,1\nLF:2\n", true),
+        ("swift", "a.swift", "DA:1,1\nLF:2\n", true),
     ] {
         let service = Service::new(&[("src", lang)])?;
         let path = format!("src/ordering/domain/{file}");
-        service.write(&path, if lang == "rust" { "fn a() {}\n" } else { "a = 1\n" })?;
+        service.write(
+            &path,
+            match lang {
+                "rust" => "fn a() {}\n",
+                "swift" => "func a() -> Int { 1 }\n",
+                _ => "a = 1\n",
+            },
+        )?;
         let record = format!("SF:{path}\n{lines}LH:1\nend_of_record\n");
         // 여러 번 나온 파일은 나올 때마다 따로 센다.
         service.write("r.info", &record.repeat(2))?;
