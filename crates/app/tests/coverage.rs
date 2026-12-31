@@ -246,7 +246,24 @@ fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Che
         service.write(&path, text)?;
         service.write("src/ordering/domain/extra.inc", text)?;
         service.write("src/ordering/domain/test_b.py", text)?;
+        // 만들어진 코드와 설정으로 뺀 파일도 세지 않는다.
+        let left_out = [
+            format!("src/ordering/domain/gen_{file}"),
+            format!("src/ordering/domain/skip_{file}"),
+        ];
+        service.write(&left_out[0], text)?;
+        let config = fs::read_to_string(service.path().join("archcheck.toml"))?;
+        let config = config
+            .lines()
+            .filter(|line| !line.starts_with("generated"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        service.write("archcheck.toml", &format!("generated = [\"**/gen_*\"]\n{config}\n"))?;
+        service.write(&left_out[1], text)?;
+        service.write(".githooks/coverage.toml", "minimum = 80\nexclude = [\"**/skip_*\"]\n")?;
         for other in [
+            left_out[0].as_str(),
+            left_out[1].as_str(),
             "src/ordering/domain/extra.inc",
             "src/ordering/domain/test_b.py",
             "/usr/lib/other.py",
