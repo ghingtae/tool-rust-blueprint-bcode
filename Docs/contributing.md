@@ -57,7 +57,7 @@ git push
 `stable` 브랜치에 올라간 버전은 자동 업데이트를 켠 모든 사람에게 저절로 갑니다. 그래서 다음을 마친 뒤에만 올립니다.
 
 1. `develop` 에서 `release/<버전>` 브랜치를 따고, 버전이 아직 옛 것이면 올립니다. `.claude-plugin/plugin.json` 의 `version`, `Cargo.toml` 과 `libraries/rust/Cargo.toml` 과 `package.json` 과 `pyproject.toml` 과 `libraries/gradle/bcode.gradle` 의 `version`, `templates/arch.yml`, `Docs/harness/install.md`, 1편의 CI 예제에 적힌 태그입니다.
-2. 독립 리뷰와 푸시 전 검사(`.githooks/pre-push`)를 통과하면 이 브랜치를 PR 로 `main` 에 병합합니다. 브랜치에 커밋을 더했으면 `develop` 에도 병합합니다. 푸시 전 검사에는 Python 3.12 가 필요합니다. 없으면 `uv python install 3.12` 로 설치합니다. Swift 와 Gradle 이 없는 컴퓨터에서는 그 라이브러리의 테스트를 건너뜁니다. 라이브러리를 고쳤으면 둘 다 있는 컴퓨터에서 돌립니다.
+2. `tests/test_still_works.py` 가 바로 앞에 배포한 실행 파일과 결과를 견줍니다. 배포 태그가 있어야 하므로 `git fetch origin --tags` 를 먼저 합니다. 달라진 것은 그 파일의 `CHANGED` 에 까닭을 적습니다. 리뷰가 앞 버전에서 되던 것이 안 된다고 하면 드문 모양이어도 낮음으로 넘기지 않고, 그 예를 `tests/still_works/` 나 이 테스트에 더하고 고친 뒤에 내보냅니다. 독립 리뷰와 푸시 전 검사(`.githooks/pre-push`)를 통과하면 이 브랜치를 PR 로 `main` 에 병합합니다. 브랜치에 커밋을 더했으면 `develop` 에도 병합합니다. 푸시 전 검사에는 Python 3.12 가 필요합니다. 없으면 `uv python install 3.12` 로 설치합니다. Swift 와 Gradle 이 없는 컴퓨터에서는 그 라이브러리의 테스트를 건너뜁니다. 라이브러리를 고쳤으면 둘 다 있는 컴퓨터에서 돌립니다.
 3. `main` 의 병합 커밋에 소스 태그를 붙여 올립니다. GitHub 가 여섯 장비용 실행 파일을 만들고, 소스와 맞는지 확인한 뒤 배포 태그 `v<버전>` 과 Release 를 냅니다. 이때까지는 아무에게도 가지 않습니다.
 
     ```bash

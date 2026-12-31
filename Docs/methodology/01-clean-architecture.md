@@ -494,10 +494,10 @@ on:
     branches: [main]
 jobs:
   arch:
-    uses: ghingtae/tool-rust-blueprint-bcode/.github/workflows/arch.yml@v0.6.1
+    uses: ghingtae/tool-rust-blueprint-bcode/.github/workflows/arch.yml@v0.6.2
     with:
       harness_repo: ghingtae/tool-rust-blueprint-bcode
-      harness_ref: v0.6.1
+      harness_ref: v0.6.2
       contract_generate: ./scripts/generate-contracts.sh
 ```
 

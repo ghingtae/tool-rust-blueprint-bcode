@@ -352,7 +352,7 @@ EOF
 
 # 지금의 빌드 설정에서 켤 앱($show_app)과 실행 설정($show_work/run.json)을 읽는다.
 read_settings() {
-  show_settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$show_log" 9<&-)" || {
+  show_settings="$(xcodebuild "$@" -showBuildSettings -json 2>"$show_log" 8<&- 9<&-)" || {
     grep 'error:' "$show_log" | head -n 20 >&2
     die "빌드 설정을 읽지 못했다"
   }
@@ -402,23 +402,36 @@ open_app() {
   show_log="$show_work/log"
   # 잘못 적은 이름을 오래 빌드하기 전에 안다.
   read_settings "$@"
-  # 같은 프로젝트의 다른 실행은 만든 앱을 옮길 때까지 기다린다. 프로젝트 자체를 잠가 남는 파일이 없고, 어떻게 멈춰도 풀린다.
-  # 잠근 9번은 xcodebuild 에 주지 않는다. 뒤에 남는 프로그램이 쥐고 있으면 풀리지 않는다.
+  # 같은 폴더의 프로젝트를 켜는 다른 실행은 만든 앱을 옮길 때까지 기다린다. 워크스페이스와 그 안의 프로젝트는 만든 앱의 자리가 같아, 파일이 아니라 그것이 진짜로 있는 폴더를 잠근다.
+  # 있던 폴더를 잠가 남는 파일이 없고, 어떻게 멈춰도 풀린다. 잠근 9번은 xcodebuild 에 주지 않는다. 뒤에 남는 프로그램이 쥐고 있으면 풀리지 않는다.
+  # 끝의 '/.' 은 폴더 이름이 줄바꿈으로 끝나도 셸이 지우지 않게 한다.
   # 폴더를 읽을 권한이 없어도 켤 수는 있다. 열지 못하면 잠그는 데서 알린다.
-  if (exec 9<"$show_file") 2>/dev/null; then exec 9<"$show_file"; else exec 9<&-; fi
+  show_beside="$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])), end="/.")' "$show_file")"
+  if (exec 9<"$show_beside") 2>/dev/null; then exec 9<"$show_beside"; else exec 9<&-; fi
+  # 프로젝트도 함께 잠근다. 0.6.1 은 그것만 잠갔고, 폴더는 읽을 수 없어도 프로젝트는 읽을 수 있기도 하다.
+  if (exec 8<"$show_file") 2>/dev/null; then exec 8<"$show_file"; else exec 8<&-; fi
   python3 -I -c '
 import fcntl, sys
 def tell(text):
     print("show: " + text, file=sys.stderr, flush=True)
-try:
+def lock(held):
+    """잠그지 못했으면 그 까닭."""
     try:
-        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        tell("같은 프로젝트를 다른 실행이 빌드하고 있어 끝나기를 기다린다")
-        fcntl.flock(9, fcntl.LOCK_EX)
-except OSError as why:
-    tell(f"프로젝트를 잠글 수 없어 같은 프로젝트의 다른 빌드를 기다리지 않는다. 함께 돌리지 않는다: {why}")'
-  if ! xcodebuild "$@" build >"$show_log" 2>&1 9<&-; then
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            tell("같은 폴더의 프로젝트를 다른 실행이 빌드하고 있어 끝나기를 기다린다")
+            fcntl.flock(held, fcntl.LOCK_EX)
+    except OSError as why:
+        return why
+folder, project = lock(9), lock(8)
+if folder and project:
+    tell(f"프로젝트를 잠글 수 없어 다른 빌드를 기다리지 않는다. 함께 돌리지 않는다: {folder}")
+elif folder:
+    tell(f"프로젝트의 폴더를 잠글 수 없어 같은 이름의 프로젝트만 기다린다. 워크스페이스와 그 안의 프로젝트를 번갈아 켜면 기다리지 않는다: {folder}")
+elif project:
+    tell(f"프로젝트 자체는 잠글 수 없어 0.6.1 이하의 bcode 가 하는 빌드를 기다리지 않는다: {project}")'
+  if ! xcodebuild "$@" build >"$show_log" 2>&1 8<&- 9<&-; then
     grep -E 'error:|BUILD FAILED' "$show_log" | head -n 20 >&2
     show_kept="$(mktemp)"
     cp "$show_log" "$show_kept"
@@ -436,7 +449,7 @@ except OSError as why:
     mkdir "$show_work/app"
     cp -RP "$show_app" "$show_work/app/" || die "만든 앱을 읽지 못했다: $show_app"
   fi
-  exec 9<&-
+  exec 8<&- 9<&-
   show_app="$show_work/app/$(basename "$show_app")"
   xcrun simctl boot "$show_device"
   xcrun simctl bootstatus "$show_device" >/dev/null
