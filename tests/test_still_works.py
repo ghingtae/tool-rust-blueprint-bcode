@@ -204,16 +204,21 @@ def verdict(result):
     return "멈춤" if isinstance(result, str) and ("멈춤" in result or "재지 못했다" in result) else "됨"
 
 
+def folders(at):
+    """Finder 가 만드는 .DS_Store 같은 파일은 시험할 것이 아니다."""
+    return sorted(one for one in at.iterdir() if one.is_dir())
+
+
 def everything():
     """이름과, 실행 파일을 받아 결과를 내는 것."""
-    for report in sorted(REPORTS.iterdir()):
+    for report in folders(REPORTS):
         yield f"커버리지 {report.name}", functools.partial(coverage, name=report.name)
     for told, (place, text) in itertools.product(FINE + WRONG + EITHER + PIECED, (PLACES | UNSURE).items()):
         # 이어 붙인 것은 가짓수가 많고, 자리에 따라 달라지지 않는다.
         if told in PIECED and place != "첫 줄":
             continue
         yield f"할 일 {told} / {place}", functools.partial(wbs, text=f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
-    for fixture in sorted((HERE / "fixtures").iterdir()):
+    for fixture in folders(HERE / "fixtures"):
         yield f"구조 {fixture.name}", functools.partial(check, name=fixture.name)
 
 
@@ -249,7 +254,7 @@ class StillWorks(unittest.TestCase):
             return err
 
     def test_reports_that_are_fine_are_measured(self):
-        for report in sorted(REPORTS.iterdir()):
+        for report in folders(REPORTS):
             with self.subTest(report.name):
                 self.assertEqual((HERE / "still_works" / f"{report.name}.txt").read_text(), coverage(NOW, report.name))
 

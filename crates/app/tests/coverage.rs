@@ -230,6 +230,28 @@ fn a_lost_line_is_told_whichever_report_lost_it() -> Check {
     Ok(())
 }
 
+/// 보고서에 소스의 자리를 어떻게 적었든, 빠진 기록을 알린다.
+#[test]
+fn a_lost_line_is_told_however_its_path_is_written() -> Check {
+    let service = Service::new(&[("api/src", "python"), ("web/src", "typescript")])?;
+    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+    for (project, path) in [("api", "src/ordering/domain/a.py"), ("web", "src/ordering/domain/a.ts")] {
+        let whole = format!("{project}/{path}");
+        service.write(&whole, "\n")?;
+        let absolute = fs::canonicalize(service.path().join(&whole))?.to_string_lossy().into_owned();
+        let written = [whole.clone(), format!("./{whole}"), absolute, path.to_owned(), format!("./{path}")];
+        for (path, command) in written.iter().flat_map(|path| [(path, "check"), (path, "floor")]) {
+            for (lines, fine) in [(1, true), (4, false)] {
+                service.write("r.info", &format!("SF:{path}\nDA:1,1\nLF:{lines}\nend_of_record\n"))?;
+                let (code, _, shown) = service.run(&[command, "r.info"])?;
+                assert_eq!(fine, code == Some(0), "{command} {path} {lines}: {shown}");
+                assert_eq!(!fine, shown.contains("줄의 기록이 빠졌다"), "{command} {path} {lines}: {shown}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 소수점까지 적은 기준에 꼭 맞으면 통과한다.
 #[test]
 fn a_minimum_with_a_fraction_is_not_rounded() -> Check {
