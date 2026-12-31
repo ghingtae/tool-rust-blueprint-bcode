@@ -277,19 +277,26 @@ fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Che
     Ok(())
 }
 
-/// 보고서에는 링크를 푼 이름이 적힌다. llvm-cov 의 보고서면 링크의 이름이 무엇이든 견주지 않는다.
+/// 보고서에는 링크를 푼 이름이 적힌다. 링크와 원본 가운데 하나라도 Rust 나 Swift 면 llvm-cov 의 보고서라 견주지 않는다.
 #[cfg(unix)]
 #[test]
-fn a_link_to_a_swift_file_is_not_compared() -> Check {
-    let service = Service::new(&[("src", "typescript")])?;
-    service.write("shared.swift", "export const a = 1\n")?;
-    fs::create_dir_all(service.path().join("src/ordering/domain"))?;
-    std::os::unix::fs::symlink("../../../shared.swift", service.path().join("src/ordering/domain/shared.ts"))?;
-    service.write("r.info", "SF:shared.swift\nDA:1,1\nLF:2\nLH:2\nend_of_record\n")?;
-    service.write(".githooks/coverage.toml", "minimum = 80\n")?;
-    let (code, said, shown) = service.run(&["check", "r.info"])?;
-    assert_eq!(Some(0), code, "{shown}");
-    assert!(format!("{said}{shown}").contains("전체 100.0%"), "{said}{shown}");
+fn a_link_to_or_from_an_llvm_language_is_not_compared() -> Check {
+    for (lang, link, real) in [
+        ("typescript", "a.ts", "shared.swift"),
+        ("python", "a.py", "shared.rs"),
+        ("rust", "a.rs", "shared.inc"),
+        ("swift", "a.swift", "shared.inc"),
+    ] {
+        let service = Service::new(&[("src", lang)])?;
+        service.write(real, "\n")?;
+        service.write(".githooks/coverage.toml", "minimum = 80\n")?;
+        fs::create_dir_all(service.path().join("src/ordering/domain"))?;
+        std::os::unix::fs::symlink(format!("../../../{real}"), service.path().join("src/ordering/domain").join(link))?;
+        service.write("r.info", &format!("SF:{real}\nDA:1,1\nLF:2\nLH:2\nend_of_record\n"))?;
+        let (code, said, shown) = service.run(&["check", "r.info"])?;
+        assert_eq!(Some(0), code, "{link}: {shown}");
+        assert!(format!("{said}{shown}").contains("전체 100.0%"), "{link}: {said}{shown}");
+    }
     Ok(())
 }
 

@@ -312,10 +312,10 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
 }
 
 /// '선행' 다음의 글이 기다리는 것을 적은 것인가. '선행 연구' 처럼 번호가 없으면 여느 말이고, '선행 개발 (선행 T1)' 의 번호는 뒤의 '선행' 것이다.
-fn is_a_wait(told: &[Letter]) -> bool {
-    let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
+fn is_a_wait(all: &[Letter]) -> bool {
+    let told = take(all, starts(all, WAITS_FOR).next().unwrap_or(all.len()));
     // '선행: 없음' 다음의 항목이나 문단은 이어진 말이 아니다.
-    !says_nothing(&shown(sentence(first_paragraph(told)))) && (has_id(sentence(told)) || means_to_wait(told))
+    !says_nothing(&shown(sentence(first_paragraph(told)))) && (has_id(sentence(told)) || means_to_wait(told, all))
 }
 
 /// 다음 문단이나 항목 앞까지.
@@ -350,12 +350,12 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
 }
 
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
-fn means_to_wait(told: &[Letter]) -> bool {
+fn means_to_wait(told: &[Letter], all: &[Letter]) -> bool {
     let written = shown(sentence(told));
     let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
     named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written)
         // 날짜를 빼고도 번호만 남는가. 앞의 조건을 남겨 두어, 날짜를 잘못 알아보아도 더 막지는 않는다.
-        || (is_only_numbers(told) && tells_more_than_dates(told))
+        || (is_only_numbers(told) && tells_more_than_dates(all))
 }
 
 /// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
@@ -402,13 +402,16 @@ fn numbers(text: &str) -> Vec<String> {
 
 /// 날짜 말고 더 적은 것이 있는가. '선행 작업 (2026.12.31)' 과 '선행 작업 (2) (2026.12.31)' 은 이름이다.
 /// 설명이 있으면 거기에 번호를 적었는지 다 알아볼 수 없으니, 날짜가 없는 글처럼 본다. 다음 항목의 글은 이 선행의 것이 아니다.
-fn tells_more_than_dates(told: &[Letter]) -> bool {
-    let told = first_paragraph(trimmed(told));
+fn tells_more_than_dates(all: &[Letter]) -> bool {
+    let told = first_paragraph(trimmed(all));
+    let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
+    // '선행 작업 (2026.12.31) (선행 T1)' 의 뒤의 '선행' 은 따로 본다. 번호가 없으면 거기서 걸러지지 않으니 설명으로 본다.
+    let next = starts(told, WAITS_FOR).next().filter(|at| has_id(sentence(skip(told, *at))));
+    let told = take(told, next.unwrap_or(told.len()));
     let left = without_dates(told);
-    let text = shown(sentence(&left));
+    let text = shown(&left);
     // 작은 제목이면 끝에 쌍점이 붙어 있다.
-    let text = text.trim();
-    let text = text.strip_suffix(':').unwrap_or(text);
+    let text = text.trim().trim_end_matches([':', '.']);
     let named = WAITS_FOR_WHAT
         .iter()
         .filter(|what| !what.is_empty())
@@ -705,6 +708,7 @@ mod tests {
                 "T1",
             ),
             ("선행 개발 (선행 T1). 끝: 가", "선행 개발", "가", "T1"),
+            ("선행 작업 (2026.12.31) (선행 T1). 끝: 가", "선행 작업 (2026.12.31)", "가", "T1"),
             ("쿠폰 계산(선행 T1 (기획 승인)). 끝: 가", "쿠폰 계산 (기획 승인)", "가", "T1"),
             ("쿠폰 계산 (선행 T1, X1(심사) ). 끝: 가", "쿠폰 계산 (심사)", "가", "T1 X1"),
             (
@@ -806,6 +810,8 @@ mod tests {
             "선행 작업 (01.02.28), (01.02.27)",
             "선행 작업 2026.12.31 (조건: 3.2.1, 3.2.2)",
             "선행 작업 2026.12.31 (3.2.1~3.2.5)",
+            "선행 작업 2026.12.31 (선행 작업 2 완료 후 시작)",
+            "선행 작업 2026.12.31. 작업 2 완료 후 시작",
             "선행: 없음 (단, 작업 3.2.1을 기다림)",
             "선행: 없음 (필수 작업:3.2.1)",
             "선행: 없음 (단, 작업 1 및 2를 기다림)",
