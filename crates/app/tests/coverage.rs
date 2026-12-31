@@ -111,6 +111,8 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
         service.write(".githooks/coverage.toml", &floor)?;
         let (_, again, _) = service.run(&["floor", "r.info"])?;
         assert_eq!(floor, again);
+        let (code, _, shown) = service.run(&["check", "r.info"])?;
+        assert_eq!(Some(0), code, "{shown}");
     }
     Ok(())
 }
@@ -136,6 +138,15 @@ fn a_report_that_lost_its_lines_is_not_measured() -> Check {
         // 합계를 먼저 적어도 같다.
         ("typescript", "a.ts", "LF:2\nDA:1,1\nDA:2,0\n", true),
         ("typescript", "a.ts", "LF:2\nDA:1,1\n", false),
+        // 합계를 두 번 적었으면 큰 것과 견준다.
+        ("typescript", "a.ts", "DA:1,1\nLF:2\nLF:1\n", false),
+        // 파일 밖에 적은 합계는 다음 파일의 것이 아니다.
+        (
+            "typescript",
+            "a.ts",
+            "DA:1,1\nLF:1\nend_of_record\nLF:9\nSF:src/ordering/domain/a.ts\nDA:1,1\n",
+            true,
+        ),
         // llvm-cov 는 같은 줄을 함수마다 따로 세어 합계가 더 크다.
         ("rust", "a.rs", "DA:1,1\nLF:2\n", true),
         ("swift", "a.swift", "DA:1,1\nLF:2\n", true),

@@ -117,6 +117,7 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             files.entry(path).or_default();
             current = Some(path);
             listed.clear();
+            total = None;
         } else if line == "end_of_record" {
             // 합계를 줄보다 먼저 적는 도구도 있을 수 있어 끝에서 견준다.
             if let (Some(path), Some(total)) = (current.take(), total.take())
@@ -139,8 +140,8 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             *record.lines.entry(number).or_default() |= hits > 0.0;
             listed.insert(number);
         } else if let Some(count) = line.strip_prefix("LF:") {
-            let count = count.trim().parse::<usize>();
-            total = Some(count.map_err(|_| format!("LCOV 의 줄을 읽지 못했다: {line}"))?);
+            let count: usize = count.trim().parse().map_err(|_| format!("LCOV 의 줄을 읽지 못했다: {line}"))?;
+            total = total.max(Some(count));
         } else if let Some(record) = current.and_then(|path| files.get_mut(path)) {
             record.read_start(line);
         }
