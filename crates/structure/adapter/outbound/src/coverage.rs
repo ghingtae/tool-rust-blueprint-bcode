@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use quick_xml::events::{BytesStart, Event};
 use serde::Deserialize;
 use structure_application::port::{Reported, ReportedAt};
-use structure_domain::{Hits, Lines, RawCoverageRule};
+use structure_domain::{Hits, Lines, Lost, RawCoverageRule};
 use toml::Value;
 
 use crate::config::table;
@@ -50,6 +50,7 @@ struct Record<'a> {
     /// 함수와 분기가 시작하는 줄. Vitest 는 `export default JSON.parse(a ?? b)` 에 분기만 적고 줄은 0 이라고 한다.
     starts: BTreeMap<u64, bool>,
     functions: BTreeMap<&'a str, u64>,
+    lost: Option<Lost>,
     /// 읽지 못한 함수나 분기. 줄이 있으면 쓰지 않으므로 줄이 없을 때만 실패다.
     unread: Option<&'a str>,
 }
@@ -98,7 +99,7 @@ impl<'a> Record<'a> {
     }
 }
 
-/// Rust 와 Swift 의 llvm-cov 는 같은 줄을 함수마다 따로 세어 멀쩡한 보고서에서도 `LF` 가 더 크다.
+/// Rust 와 Swift 의 llvm-cov 는 같은 줄을 함수마다 따로 세어 멀쩡한 보고서에서도 `LF` 가 더 크다. 소스가 다른 언어의 이름을 가진 링크여도 그렇다.
 fn by_llvm(path: &str) -> bool {
     [".rs", ".swift"].iter().any(|end| path.ends_with(end))
 }
@@ -120,14 +121,12 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             total = None;
         } else if line == "end_of_record" {
             // 합계를 줄보다 먼저 적는 도구도 있을 수 있어 끝에서 견준다.
-            if let (Some(path), Some(total)) = (current.take(), total.take())
-                && total > listed.len()
-                && !by_llvm(path)
-            {
-                return Err(format!(
-                    "LCOV 에서 줄의 기록이 빠졌다. LF:{total} 인데 기록한 줄은 {}개다. 테스트를 다시 돌려 보고서를 새로 만든다: {path}",
-                    listed.len()
-                ));
+            let ended = current.take().filter(|path| !by_llvm(path)).and_then(|path| files.get_mut(path));
+            if let (Some(record), Some(told)) = (ended, total.take().filter(|told| *told > listed.len())) {
+                record.lost = Some(Lost {
+                    told,
+                    listed: listed.len(),
+                });
             }
         } else if let Some(data) = line.strip_prefix("DA:") {
             let mut parts = data.split(',');
@@ -158,7 +157,7 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     }
     let files = files.into_iter().map(|(path, record)| Reported {
         at: ReportedAt::Path(path.to_owned()),
-        hits: Hits::by_line(if record.lines.is_empty() { record.starts } else { record.lines }),
+        hits: Hits::by_line(if record.lines.is_empty() { record.starts } else { record.lines }, record.lost),
     });
     Ok(files.collect())
 }
@@ -248,7 +247,7 @@ fn jacoco(text: &str) -> Result<Vec<Reported>, String> {
                 if tag.name().as_ref() == b"sourcefile" {
                     found.extend(file.take().map(|(at, lines)| Reported {
                         at,
-                        hits: Hits::by_line(lines),
+                        hits: Hits::by_line(lines, None),
                     }));
                 }
                 continue;

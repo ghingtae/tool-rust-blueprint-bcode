@@ -1,0 +1,13 @@
+r.info check 1
+커버리지(테스트가 지나간 줄):
+  모자람 전체 75.0% (기준 80.0%)
+  모자람 업무 규칙(domain) 75.0% (기준 80.0%)
+가장 많이 빈 파일:
+  src/ordering/domain/price.py 75.0% (1줄이 비었다)
+테스트를 더해 비율을 올린다. 기준을 낮추거나 파일을 빼는 것은 사람이 정한다.
+r.info floor 0
+minimum = 80.0
+exclude = []
+[floor]
+total = 75.0
+domain = 75.0

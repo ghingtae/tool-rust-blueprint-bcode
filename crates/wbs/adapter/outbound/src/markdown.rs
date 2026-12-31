@@ -29,6 +29,8 @@ const QUOTED: u8 = b'`';
 #[derive(Clone)]
 struct Title {
     name: String,
+    /// 적은 그대로의 이름. 코드로 적은 '선행:' 은 인용이다.
+    words: Words,
     /// 아래에 글이 있었는가. 없었으면 제목이 곧 메모다.
     used: bool,
     /// 몇 겹의 인용 안에 적었는가. 인용 안의 제목은 그 인용까지다.
@@ -333,11 +335,17 @@ impl Reader<'_> {
         let mut wait = None;
         if let Some(title) = &mut title {
             title.used = true;
-            let mut told = Words::default();
-            told.push(&title.name);
-            told.push(": ");
-            told.join(&title.before);
-            told.join(words);
+            let under = |mut told: Words| {
+                told.end_title();
+                told.join(&title.before);
+                told.join(words);
+                told
+            };
+            let mut name = Words::default();
+            name.push(&title.name);
+            let told = under(name);
+            // 코드로만 적은 제목은 인용이다. 그 아래에 진짜로 적은 선행만 본다.
+            let quoted = title.words.is_code() && under(title.words.clone()).wait().is_none();
             // 앞의 글에 있으면, 이어서 번호를 적은 이 글이 시작하는 줄이다.
             let line_in = |all: &Words, at: usize| at.checked_sub(all.length() - words.length()).map_or(from, line_at);
             // '선행:' 다음에 '끝: …' 이 이어지면 비어 있는 것이다.
@@ -348,7 +356,7 @@ impl Reader<'_> {
                 .closed_wait()
                 .map(line_at)
                 .or_else(|| left.map(|at| line_in(&title.before, at)))
-                .or_else(|| told.wait().map(|at| line_in(&told, at)));
+                .or_else(|| told.wait().filter(|_| !quoted).map(|at| line_in(&told, at)));
             title.before = unfinished(words);
             title.line = words.empty_wait().map_or(from, line_at);
         }
@@ -447,6 +455,7 @@ impl Reader<'_> {
                 used: self.outside,
                 depth,
                 before: unfinished(&words.introduced(&[])),
+                words,
                 line,
             });
         } else if !self.quotes.is_empty() || !top {

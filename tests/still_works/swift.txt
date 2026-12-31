@@ -1,0 +1,26 @@
+r.info check 1
+커버리지(테스트가 지나간 줄):
+  모자람 전체 50.0% (기준 80.0%)
+  모자람 업무 규칙(domain) 50.0% (기준 80.0%)
+가장 많이 빈 파일:
+  Sources/Shop/ordering/domain/Price.swift 50.0% (3줄이 비었다)
+테스트를 더해 비율을 올린다. 기준을 낮추거나 파일을 빼는 것은 사람이 정한다.
+r.info floor 0
+minimum = 80.0
+exclude = []
+[floor]
+total = 50.0
+domain = 50.0
+r.json check 1
+커버리지(테스트가 지나간 줄):
+  모자람 전체 66.6% (기준 80.0%)
+  모자람 업무 규칙(domain) 66.6% (기준 80.0%)
+가장 많이 빈 파일:
+  Sources/Shop/ordering/domain/Price.swift 66.6% (3줄이 비었다)
+테스트를 더해 비율을 올린다. 기준을 낮추거나 파일을 빼는 것은 사람이 정한다.
+r.json floor 0
+minimum = 80.0
+exclude = []
+[floor]
+total = 66.6
+domain = 66.6
