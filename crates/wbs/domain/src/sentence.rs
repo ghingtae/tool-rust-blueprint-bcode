@@ -411,10 +411,13 @@ fn numbers(text: &str) -> Vec<String> {
 fn tells_more_than_dates(all: &[Letter]) -> bool {
     let told = first_paragraph(trimmed(all));
     let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
-    // 뒤의 '선행 T1' 과 '선행: 없음' 은 따로 읽는다. 그 밖의 '선행' 은 거기서 걸러지지 않으니 설명으로 본다.
-    let next = starts(told, WAITS_FOR).next().filter(|at| {
-        let next = sentence(skip(told, at + WAITS_FOR.chars().count()));
-        has_id(next) || says_nothing(&shown(next))
+    // 뒤의 '선행 T1' 과 '선행: 없음' 은 따로 읽는다. 하나라도 다른 '선행' 이 있으면 거기서 걸러지지 않으니 모두 설명으로 본다.
+    let next = starts(told, WAITS_FOR).next().filter(|_| {
+        starts(told, WAITS_FOR).all(|at| {
+            let one = sentence(skip(told, at + WAITS_FOR.chars().count()));
+            let one = take(one, starts(one, WAITS_FOR).next().unwrap_or(one.len()));
+            has_id(one) || says_nothing(shown(one).trim_end_matches([' ', '(']))
+        })
     });
     let text = shown(&with_dates_marked(take(told, next.unwrap_or(told.len()))));
     let text = text.trim();
@@ -542,6 +545,8 @@ fn date_at(letters: &[Letter]) -> Option<usize> {
             *end
         }
         None if whole_year => after_month,
+        // '2026/12/2027/01' 은 연월 둘이다.
+        Some((day, _)) if whole_year && mark == '/' && day.len() == 4 => after_month,
         _ => return None,
     };
     let goes_on =
@@ -865,6 +870,9 @@ mod tests {
             "선행 작업 2026.12.31 99",
             "선행 작업 (99 2026.12.31)",
             "선행 작업 ((99) 2026.12.31)",
+            "선행 작업 (2026/12/2027)",
+            "선행 작업 (2026.12.31) (선행 작업 3.2.1 완료 후 시작) 선행 T2",
+            "선행 작업 (2026.12.31) 선행 T2 (선행 작업 3.2.1 완료 후 시작)",
             "선행 작업 (1), (2), (2026.12.31), 3",
             "선행 (2) (2026.12.31)",
             "선행 작업 2026.12.31 (끝: 작업 3.2.1 완료 후 착수)",
