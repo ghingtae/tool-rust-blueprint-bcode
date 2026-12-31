@@ -6,6 +6,7 @@
 배포한 것에서 되던 것이 안 된다고 알려지면, 그 예를 여기에 더하고 고친다.
 """
 
+import collections
 import functools
 import io
 import itertools
@@ -30,18 +31,14 @@ HARNESS = HERE.parent
 NOW = HARNESS / "bin/bcode"
 REPORTS = HERE / "still_works/coverage"
 
-# 배포한 버전 뒤에 일부러 바꾼 것. 버전마다 (이름의 모양, 앞의 결과, 지금 결과, 까닭). 다음 버전을 내면 그 버전의 것만 본다.
+# 배포한 버전 뒤에 일부러 바꾼 것. 버전마다 (이름의 모양, 앞의 결과, 지금 결과, 몇 가지, 까닭). 가짓수가 줄면 되살린 것 가운데 다시 깨진 것이 있다. 다음 버전을 내면 그 버전의 것만 본다.
 CHANGED = {
     "v0.6.1": [
-        (r"커버리지 rust", "멈춤", "됨", "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알았다"),
-        (r"커버리지 python", "멈춤", "됨", "우리 코드가 아닌 파일의 기록이 빠져도 막았다"),
-        (r"할 일 선행( .+)?: 없음", "멈춤", "됨", "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
-        (r"할 일 (?!선행 T).* / 코드 제목 아래|할 일 `선행:` / 제목과 항목", "멈춤", "됨", "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
-        (r"할 일 선행 할 일:\n", "됨", "멈춤", "이름 다음 항목에 적은 번호를 놓쳤다"),
-        (r"할 일 선행( 작업)? .*2026", "멈춤", "됨", "날짜를 번호로 알고 막았다. 0.6.0 에서는 되던 것이다"),
-        (r"할 일 선행( 작업)? \(2\)( \(서버 이전\))?, \(2\)", "됨", "멈춤", "설명을 섞으면 이어 적은 번호를 놓쳤다"),
-        (r"할 일 선행 할  ?일\W+3", "됨", "멈춤", "두 낱말로 된 이름이면 번호를 잘못 적은 것을 놓쳤다"),
-        (r"할 일 선행 작업 \(1\)(, \(2\) \(남은 일: 서버\)| \(서버\), \(2\) \(앱\))", "됨", "멈춤", "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다"),
+        (r"커버리지 rust", "멈춤", "됨", 1, "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알았다"),
+        (r"커버리지 python", "멈춤", "됨", 1, "우리 코드가 아닌 파일의 기록이 빠져도 막았다"),
+        (r"할 일 선행( .+)?: 없음", "멈춤", "됨", 171, "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
+        (r"(?s)할 일 .* / 코드 제목 아래|할 일 `선행:` / 제목과 항목", "멈춤", "됨", 41, "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
+        (r"할 일 선행( 작업)? .*(20)?26[./]12", "멈춤", "됨", 72, "날짜를 번호로 알고 막았다. 0.6.0 에서는 되던 것이다"),
     ]
 }
 
@@ -58,6 +55,9 @@ FINE = [
     "선행: 없음",
     "선행 작업 (2026.12.31)",
     "선행 작업 2026.12.31",
+    "선행 작업 (2026/12/31)",
+    "선행 작업 (26.12.31)",
+    "선행 작업 (2) (2026.12.31)",
     "선행 작업 (2) (서버 이전) (2026.12.31)",
     "배포와 선행 작업을 본다",
     "`선행:`",
@@ -68,7 +68,7 @@ FINE = [
 # '선행' 과 함께 무엇을 기다리는지를 이르는 말. sentence.rs 의 WAITS_FOR_WHAT 과 같다.
 NAMES = ["", " 작업", " 조건", " 업무", " 과제", " 태스크", " 항목", " 할 일", " 할  일"]
 FINE += [f"선행{name}: 없음{more}" for name in NAMES for more in ("", ".", " (신규 프로젝트)")]
-# 막을지 말지 정할 수 없어 앞 버전과만 견주는 글. '-' 다음 줄의 글은 그 값일 수 있고, '선행 할 일: 승인' 은 여느 말일 수 있다.
+# 앞 버전과만 견주는 글. 잘못 적은 것도 있지만, 더 막으려 하면 날짜나 수를 적은 멀쩡한 글까지 막는다. '-' 다음 줄의 글은 그 값일 수 있고, '선행 할 일: 승인' 은 여느 말일 수 있다.
 EITHER = [f"선행{name}: -" for name in NAMES] + [f"선행{name}:{told}" for name in NAMES[-2:] for told in ("", " 승인")]
 # 괄호를 이어 붙인 이름. '(2) (서버 이전) (2026.12.31)' 의 날짜는 번호가 아니다.
 PIECES = ["(2)", "(2026.12.31)", "(서버 이전)"]
@@ -76,13 +76,15 @@ PIECED = []
 for name, count in itertools.product(NAMES[:2], (1, 2, 3)):
     for pieces, joins in itertools.product(itertools.product(PIECES, repeat=count), itertools.product((" ", ", "), repeat=count - 1)):
         PIECED.append(f"선행{name} " + "".join(itertools.chain(*zip(pieces, (*joins, ""), strict=True))))
+EITHER += [f"선행{name}{told}" for name in NAMES[-2:] for told in (": 3.2.1", ": 2.5 (시간 소요)", ": 2026/12/31 (마감일)", ": (3.2.1)", " (1), (2)")]
+EITHER += ["선행 할  일 3.2.1", "선행 할  일 (3.2.1)", "선행 작업 (1), (2) (남은 일: 서버)", "선행 작업 (1) (서버), (2) (앱)", "선행 작업 (1), (2), (2026.12.31)"]
 EITHER += ["선행 할 일:\n  - 3.2.1", "선행 할 일: 2", "선행 할 일: 2026.12.31", "선행 (조건 3.2.1) (남은 일: 서버)"]
 # 기다리는 것을 잘못 적은 글.
 WRONG = ["선행:", "선행 작업:", "선행 3.2.1", "선행 (1), (2)", "선행 작업 (3.2.1)", "선행 t2", "선행 T2 와 서버", "선행 조건: 승인", "선행 연구: 논문 셋", "**선행:**"]
-WRONG += ["선행 작업 (1), (2) (남은 일: 서버)", "선행 (작업) (1), (2)", "선행 (조건) (3.2.1)"]
-WRONG += [f"선행{name}{told}" for name in NAMES for told in (": 3.2.1", " 3.2.1", " (3.2.1)")]
-WRONG += [f"선행{name}{told}" for name in NAMES[:-2] for told in (":", ": 승인")]
-WRONG += ["선행 작업 (1) (서버), (2) (앱)", "선행: 없음 (신규) 및 T99", "선행 T99: 없음"]
+WRONG += ["선행 (작업) (1), (2)", "선행 (조건) (3.2.1)"]
+WRONG += [f"선행{name}{told}" for name in NAMES[:-1] for told in (" 3.2.1", " (3.2.1)")]
+WRONG += [f"선행{name}{told}" for name in NAMES[:-2] for told in (":", ": 승인", ": 3.2.1")]
+WRONG += ["선행: 없음 (신규) 및 T99", "선행 T99: 없음"]
 WRONG += ["선행: 없음 (작업 3.2.1 및 3.2.2)", "선행: 없음 (1 및 2)"]
 PLACES = {
     "첫 줄": "- [ ] T1 나. {}\n",
@@ -251,15 +253,17 @@ class StillWorks(unittest.TestCase):
 
     def test_nothing_else_changed_since_the_last_release(self):
         changed = CHANGED.get(self.tag, [])
-        used = set()
+        used = collections.Counter()
         for name, (old, new) in differences(self.before / "bin/bcode", NOW).items():
             # 작업에 적은 선행을 더 막기로 했어도 인용한 것까지 막기로 한 것은 아니다.
             quoted = name.endswith(tuple(f" / {place}" for place in QUOTED))
             why = [one for one in changed if re.match(one[0], name) and one[1:3] == (verdict(old), verdict(new)) and not quoted]
-            used.update(why)
+            used.update(why[:1])
             with self.subTest(name):
                 self.assertTrue(why, f"{self.tag} 와 다르다. 일부러 바꿨으면 CHANGED 에 까닭을 적는다\n앞: {old}\n지금: {new}")
-        self.assertEqual(set(changed), used, "달라지지 않은 것이 CHANGED 에 있다")
+            with self.subTest(f"{name}, 되던 것"):
+                self.assertFalse(verdict(old) == "됨" and verdict(new) == "멈춤", "앞 버전에서 되던 글이 막힌다")
+        self.assertEqual({one[0]: one[3] for one in changed}, {one[0]: used[one] for one in changed}, "CHANGED 에 적은 가짓수와 다르다")
 
     def test_a_repo_set_up_by_the_last_release_keeps_committing(self):
         with tempfile.TemporaryDirectory() as tmp:

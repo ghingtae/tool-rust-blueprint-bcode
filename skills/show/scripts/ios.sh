@@ -404,8 +404,9 @@ open_app() {
   read_settings "$@"
   # 같은 폴더의 프로젝트를 켜는 다른 실행은 만든 앱을 옮길 때까지 기다린다. 워크스페이스와 그 안의 프로젝트는 만든 앱의 자리가 같아, 파일이 아니라 그것이 진짜로 있는 폴더를 잠근다.
   # 있던 폴더를 잠가 남는 파일이 없고, 어떻게 멈춰도 풀린다. 잠근 9번은 xcodebuild 에 주지 않는다. 뒤에 남는 프로그램이 쥐고 있으면 풀리지 않는다.
+  # 끝의 '/.' 은 폴더 이름이 줄바꿈으로 끝나도 셸이 지우지 않게 한다.
   # 폴더를 읽을 권한이 없어도 켤 수는 있다. 열지 못하면 잠그는 데서 알린다.
-  show_beside="$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$show_file")"
+  show_beside="$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])), end="/.")' "$show_file")"
   if (exec 9<"$show_beside") 2>/dev/null; then exec 9<"$show_beside"; else exec 9<&-; fi
   python3 -I -c '
 import fcntl, sys

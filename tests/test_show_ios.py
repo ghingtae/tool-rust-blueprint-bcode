@@ -569,10 +569,14 @@ class ShowIos(unittest.TestCase):
         # 다른 폴더의 링크로 켜도 같은 프로젝트다.
         (self.project / "링크").mkdir()
         (self.project / "링크/App.xcodeproj").symlink_to(self.project / "App.xcodeproj")
+        # 이름이 줄바꿈으로 끝나는 폴더.
+        (self.project / "내 앱\n").mkdir()
+        shutil.copytree(self.project / "App.xcodeproj", self.project / "내 앱\n/App.xcodeproj", symlinks=True)
         for mine, other in (
             ((), ()),
             (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj")),
             (("--", "-project", "App.xcodeproj"), ("--", "-project", "링크/App.xcodeproj")),
+            (("--", "-project", "내 앱\n/App.xcodeproj"),) * 2,
         ):
             with self.subTest(other):
                 order.unlink(missing_ok=True)
