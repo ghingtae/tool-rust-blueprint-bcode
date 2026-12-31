@@ -19,7 +19,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "bcode"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "core-platform"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caseless",
  "core-types",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "core-types"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "sha2",
  "toml",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "docs-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -224,14 +224,14 @@ dependencies = [
 
 [[package]]
 name = "docs-domain"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-types",
 ]
 
 [[package]]
 name = "docs-inbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "docs-application",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "docs-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "docs-application",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "docs-outbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "docs-application",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "guard-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -368,14 +368,14 @@ dependencies = [
 
 [[package]]
 name = "guard-domain"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-types",
 ]
 
 [[package]]
 name = "guard-inbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "guard-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "guard-outbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -801,7 +801,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "scaffold-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -811,14 +811,14 @@ dependencies = [
 
 [[package]]
 name = "scaffold-domain"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-types",
 ]
 
 [[package]]
 name = "scaffold-inbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "scaffold-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "scaffold-outbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -942,7 +942,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "structure-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -953,14 +953,14 @@ dependencies = [
 
 [[package]]
 name = "structure-domain"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-types",
 ]
 
 [[package]]
 name = "structure-inbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "structure-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "structure-outbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "core-platform",
  "core-types",
@@ -1156,18 +1156,18 @@ dependencies = [
 
 [[package]]
 name = "update-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "update-domain",
 ]
 
 [[package]]
 name = "update-domain"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "update-inbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "update-application",
  "update-domain",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "update-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "update-application",
  "update-inbound",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "update-outbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "wbs-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "thiserror",
  "wbs-domain",
@@ -1252,18 +1252,18 @@ dependencies = [
 
 [[package]]
 name = "wbs-domain"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "wbs-inbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "wbs-application",
 ]
 
 [[package]]
 name = "wbs-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "wbs-application",
  "wbs-inbound",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "wbs-outbound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "pulldown-cmark",
  "rust_xlsxwriter",

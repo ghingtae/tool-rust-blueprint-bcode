@@ -112,13 +112,15 @@ impl Words {
         self.0.len()
     }
 
-    /// 마지막 줄에 '선행 작업' 만 적었으면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다. `line` 은 그 줄이 시작하는 자리다.
+    /// 줄의 처음부터 끝까지 '선행 작업' 뿐이면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다.
+    /// `lines` 는 둘째 줄부터 시작하는 자리다. '선행' 과 '작업' 을 두 줄로 나눠 적어도 같다.
     #[must_use]
-    pub fn introduced(&self, line: usize) -> Self {
+    pub fn introduced(&self, lines: &[usize]) -> Self {
         let mut words = self.clone();
         words.push(":");
-        let alone = begins(trimmed(skip(&self.0, line)), WAITS_FOR);
-        if alone && words.leaves_a_wait() { words } else { self.clone() }
+        let mut starts = std::iter::once(&0).chain(lines);
+        let alone = starts.any(|at| begins(trimmed(skip(&self.0, *at)), WAITS_FOR) && Self(skip(&words.0, *at).to_vec()).leaves_a_wait());
+        if alone { words } else { self.clone() }
     }
 
     /// 맨 앞의 `<b>` 를 뺀 글. 코드로 적은 것은 태그가 아니라 글이다.
