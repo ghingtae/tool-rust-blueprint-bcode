@@ -69,6 +69,8 @@ struct Reader<'t> {
     titling: bool,
     /// 지금 모으고 있는 한 덩이의 글.
     words: Words,
+    /// 그 글의 마지막 줄이 시작하는 자리.
+    line: usize,
     /// 열린 링크의 주소. 글에 이미 보이는 주소면 없다.
     links: Vec<Option<String>>,
     /// 무엇인지 아는 글과, 대신 남길 글자. 읽은 체크박스, 링크, 코드, 주석, 범위 밖이다.
@@ -90,6 +92,7 @@ fn read(text: &str) -> Result<TaskList, String> {
         from: 1,
         titling: false,
         words: Words::default(),
+        line: 0,
         links: Vec::new(),
         known: Vec::new(),
         bare: Vec::new(),
@@ -193,13 +196,15 @@ impl Reader<'_> {
             Event::Start(Tag::Link { link_type, dest_url, .. } | Tag::Image { link_type, dest_url, .. }) => {
                 let shown = !matches!(link_type, LinkType::Autolink | LinkType::Email);
                 self.links.push(shown.then(|| dest_url.to_string()));
-                // `[x](주소)` 의 `[x]` 와 `[글][x]` 의 `[x]` 는 체크박스가 아니다. 글 안에 다른 대괄호가 있으면 `[[ ] T2](주소)` 일 수 있어 둔다.
+                // `[x](주소)` 의 `[x]` 와 `[글][x]` 의 `[x]`, `[글][]` 의 `[]` 는 체크박스가 아니다. 글 안에 다른 대괄호가 있으면 `[[ ] T2](주소)` 일 수 있어 둔다.
                 let link = self.text.get(range.clone()).unwrap_or_default();
                 let label = link
                     .split_once(']')
                     .map(|(label, _)| label)
                     .filter(|label| label.matches('[').count() == 1);
-                let named = matches!(link_type, LinkType::Reference).then(|| link.rfind('[')).flatten();
+                let named = matches!(link_type, LinkType::Reference | LinkType::Collapsed)
+                    .then(|| link.rfind('['))
+                    .flatten();
                 // 번호를 이은 `[T2](주소)` 일 수 있어 글은 둔다.
                 let hidden = label.map(|label| [range.start, range.start + label.len()].map(|at| at..at + 1));
                 let named = named.map(|at| range.start + at..range.end);
@@ -227,7 +232,8 @@ impl Reader<'_> {
             }
             // 작업과 제목의 글은 이어 읽고, 그 밖의 글은 '조건: …', '기간: …' 처럼 줄마다 다른 것일 수 있어 줄대로 둔다.
             Event::SoftBreak | Event::HardBreak if self.titling || self.entries.iter().any(|entry| entry.ticked.is_some()) => {
-                self.words.push(" ")
+                self.words.push(" ");
+                self.line = self.words.length();
             }
             Event::SoftBreak | Event::HardBreak => self.flush()?,
             _ => {}
@@ -242,6 +248,7 @@ impl Reader<'_> {
 
     /// 모은 글을 제자리에 둔다. 작업 안의 글이면 그 작업의 것이다.
     fn flush(&mut self) -> Result<(), String> {
+        let line = std::mem::take(&mut self.line);
         let words = std::mem::take(&mut self.words);
         if words.is_blank() {
             return Ok(());
@@ -250,6 +257,12 @@ impl Reader<'_> {
             self.list.out.push(words.shown());
             return Ok(());
         }
+        // 작업 안의 글이면 '선행 작업' 만 적은 줄에 다음 글이 이어진다.
+        let words = if self.entries.iter().any(|entry| entry.ticked.is_some()) {
+            words.introduced(line)
+        } else {
+            words
+        };
         if let Some(entry) = self.entries.last()
             && let (Some(ticked), None) = (entry.ticked, entry.task)
         {
@@ -301,7 +314,6 @@ impl Reader<'_> {
     /// 작업 안의 글과 코드를 그 작업에 잇거나, 작은 제목 아래의 것이면 메모로 둔다.
     fn place(&mut self, words: &Words, code: bool) -> Result<(), String> {
         let whose = self.entries.iter().rev().find_map(|entry| entry.task);
-        let words = &if whose.is_some() { words.introduced() } else { words.clone() };
         // 안쪽 항목부터 작업까지에서 가장 가까운 제목.
         let within = self.entries.iter().rposition(|entry| entry.task.is_some()).unwrap_or(0);
         let mut title = self.entries.iter_mut().skip(within).rev().find_map(|entry| entry.heading.as_mut());
@@ -382,6 +394,7 @@ impl Reader<'_> {
 
     fn heading(&mut self, level: HeadingLevel, range: Range<usize>) -> Result<(), String> {
         self.titling = false;
+        self.line = 0;
         let line = self.line_of(range.start);
         let words = std::mem::take(&mut self.words);
         let name = words.shown().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -410,7 +423,7 @@ impl Reader<'_> {
                 name,
                 used: self.outside,
                 depth,
-                before: unfinished(&words.introduced()),
+                before: unfinished(&words.introduced(0)),
                 line,
             });
         } else if !self.quotes.is_empty() || !top {
@@ -963,6 +976,10 @@ mod tests {
             "- [ ] T1 나\n\n  ",
             "- [ ] T1 나\n  > ",
             "- [ ] T1 나\n  ### 참고\n  ",
+            "- [ ] T1 나\n  ### 참고\n  라\n  ",
+            "- [ ] T1 나\n  ### 참고\n  라  \n  ",
+            "- [ ] T1 나\n  - 라\n    ",
+            "- [ ] T1 나\\\n  ",
             "- [ ] T1 나\n  ### 참고\n  - ",
             "- [ ] T1 나\n  ### ",
         ];
@@ -1030,6 +1047,8 @@ mod tests {
             "- [ ] T1 선행 작업\n  - [ ] T2 다",
             "- [ ] T1 나. 라의 선행 작업\n  - [ ] T2 다",
             "- [ ] T1 나\n  - 라의 선행 작업\n  - [ ] T2 다",
+            "- [ ] T1 나\n  라의\n  선행 작업\n  목록\n  - [ ] T2 다",
+            "- [ ] T1 나 [T2][] 과 [라][] 과 ![T2][]\n- [ ] T2 다\n\n[T2]: /a\n[라]: /b",
             "- [ ] T1 나\n  ### 라\n  선행: 없음\n  - [ ] T2 다",
             "- [ ] T1 나\n  ### 라\n  선행:\n  - 없음\n  - [ ] T2 다",
             "- [ ] T1 나\n  ### 선행 연구\n  - [ ] T2 다",

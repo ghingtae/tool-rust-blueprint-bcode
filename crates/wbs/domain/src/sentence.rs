@@ -107,12 +107,17 @@ impl Words {
         starts(&self.0, WAITS_FOR).any(|at| is_left_empty(&self.0, at))
     }
 
-    /// '선행 작업' 만 따로 적은 글이면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다.
+    /// 지금까지의 글자 수. 줄이 시작하는 자리로 쓴다.
+    pub fn length(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 마지막 줄에 '선행 작업' 만 적었으면 '선행 작업:' 으로 고친 것. 다음 글이 이어진다. `line` 은 그 줄이 시작하는 자리다.
     #[must_use]
-    pub fn introduced(&self) -> Self {
+    pub fn introduced(&self, line: usize) -> Self {
         let mut words = self.clone();
         words.push(":");
-        let alone = begins(trimmed(&self.0), WAITS_FOR);
+        let alone = begins(trimmed(skip(&self.0, line)), WAITS_FOR);
         if alone && words.leaves_a_wait() { words } else { self.clone() }
     }
 
