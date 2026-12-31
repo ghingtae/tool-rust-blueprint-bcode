@@ -590,6 +590,14 @@ else:
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기다리지 않는다", r.stderr)
 
+    def test_a_project_that_cannot_be_listed_is_still_opened(self):
+        project = self.project / "App.xcodeproj"
+        project.chmod(0o111)
+        self.addCleanup(project.chmod, 0o755)
+        r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("기다리지 않는다", r.stderr)
+
     def test_a_run_that_was_stopped_does_not_keep_the_next_one_waiting(self):
         r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
         self.assertNotEqual(0, r.returncode)

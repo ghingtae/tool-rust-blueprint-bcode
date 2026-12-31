@@ -404,7 +404,8 @@ open_app() {
   read_settings "$@"
   # 같은 프로젝트의 다른 실행은 만든 앱을 옮길 때까지 기다린다. 프로젝트 자체를 잠가 남는 파일이 없고, 어떻게 멈춰도 풀린다.
   # 잠근 9번은 xcodebuild 에 주지 않는다. 뒤에 남는 프로그램이 쥐고 있으면 풀리지 않는다.
-  exec 9<"$show_file"
+  # 폴더를 읽을 권한이 없어도 켤 수는 있다. 열지 못하면 잠그는 데서 알린다.
+  if (exec 9<"$show_file") 2>/dev/null; then exec 9<"$show_file"; else exec 9<&-; fi
   python3 -I -c '
 import fcntl, sys
 def tell(text):

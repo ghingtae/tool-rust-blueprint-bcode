@@ -50,6 +50,18 @@ struct Letter {
     shown: char,
     /// 코드로 적은 글이다. '선행'이나 '끝:' 이 있어도 인용한 것이다.
     quoted: bool,
+    /// 다음 문단이나 항목을 이은 빈칸이다.
+    joins: bool,
+}
+
+impl Letter {
+    const fn new(shown: char, quoted: bool) -> Self {
+        Self {
+            shown,
+            quoted,
+            joins: false,
+        }
+    }
 }
 
 /// 꾸미는 표시를 뺀 글. 어느 글자가 코드였는지는 안다.
@@ -58,13 +70,13 @@ pub struct Words(Vec<Letter>);
 
 impl Words {
     pub fn push(&mut self, text: &str) {
-        self.0.extend(text.chars().map(|shown| Letter { shown, quoted: false }));
+        self.0.extend(text.chars().map(|shown| Letter::new(shown, false)));
     }
 
     /// 코드로 적은 글. `T1` 처럼 번호만 적은 것은 인용이 아니라 번호다.
     pub fn push_code(&mut self, text: &str) {
         let quoted = Id::parse(text.trim()).is_none();
-        self.0.extend(text.chars().map(|shown| Letter { shown, quoted }));
+        self.0.extend(text.chars().map(|shown| Letter::new(shown, quoted)));
     }
 
     /// 코드 블록. 앞뒤의 글과 줄을 나누고 들여쓰기까지 그대로 둔다. 문장은 여기서 끝난다.
@@ -72,7 +84,7 @@ impl Words {
         if !self.0.last().is_some_and(breaks) {
             self.0.push(BREAK);
         }
-        self.0.extend(text.chars().map(|shown| Letter { shown, quoted: true }));
+        self.0.extend(text.chars().map(|shown| Letter::new(shown, true)));
         self.0.push(BREAK);
     }
 
@@ -87,7 +99,10 @@ impl Words {
     /// 이어진 글. 줄이 바뀐 자리는 빈칸 하나다.
     pub fn join(&mut self, more: &Self) {
         if !self.0.last().is_some_and(breaks) {
-            self.push(" ");
+            self.0.push(Letter {
+                joins: true,
+                ..Letter::new(' ', false)
+            });
         }
         self.0.extend_from_slice(&more.0);
     }
@@ -154,7 +169,7 @@ impl Words {
                 && WAITS_FOR_WHAT.contains(&shown(told).trim())
                 && let Some(between) = words.0.get_mut(end - 1).filter(|one| is_space(one))
             {
-                *between = Letter { shown: ':', quoted: false };
+                *between = Letter::new(':', false);
             }
         }
         words
@@ -194,7 +209,7 @@ impl Words {
 }
 
 /// 코드 블록의 앞뒤.
-const BREAK: Letter = Letter { shown: '\n', quoted: true };
+const BREAK: Letter = Letter::new('\n', true);
 
 fn breaks(letter: &Letter) -> bool {
     *letter == BREAK
@@ -303,13 +318,16 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
     let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
-    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(&written)
+    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(told)
 }
 
-/// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 는 여느 말이다. 괄호의 설명은 보지 않는다.
-fn is_only_numbers(text: &str) -> bool {
+/// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
+/// 번호 밖의 괄호는 설명이라 보지 않는다. 다음 문단이나 항목은 이어진 말이 아니다.
+fn is_only_numbers(told: &[Letter]) -> bool {
+    let told = trimmed(sentence(told));
+    let paragraph = take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()));
     let (mut outside, mut inside, mut depth) = (String::new(), String::new(), 0_u32);
-    for c in text.chars() {
+    for c in shown(paragraph).chars() {
         match (c, depth) {
             ('(', _) => depth += 1,
             // `(선행 3.2.1)` 의 닫는 괄호.
@@ -322,16 +340,30 @@ fn is_only_numbers(text: &str) -> bool {
             outside.push(' ');
         }
     }
-    let told = if outside.trim().is_empty() { inside } else { outside };
-    let told = told.trim();
+    let outside = outside.trim();
     let mut what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
-    let told = what.find_map(|what| told.strip_prefix(what)).unwrap_or(told);
-    let told = JOINING.iter().fold(told.to_owned(), |told, joins| told.replace(joins, " "));
-    let mut words = told
-        .split(|c: char| c.is_whitespace() || ",·/&".contains(c))
+    let named = what.find_map(|what| outside.strip_prefix(what));
+    let outside = numbers(named.unwrap_or(outside));
+    if !outside.is_empty() {
+        return outside.iter().all(|word| is_number(word));
+    }
+    let inside = numbers(&inside);
+    // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
+    let told = named.is_none() || inside.iter().any(|word| word.contains('.'));
+    told && !inside.is_empty() && inside.iter().all(|word| is_number(word))
+}
+
+/// 잇는 말과 부호를 뺀 낱말들.
+fn numbers(text: &str) -> Vec<String> {
+    let text = JOINING.iter().fold(text.to_owned(), |text, joins| text.replace(joins, " "));
+    text.split(|c: char| c.is_whitespace() || ",·/&".contains(c))
         .filter(|word| !word.is_empty())
-        .peekable();
-    words.peek().is_some() && words.all(|word| word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.'))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_number(word: &str) -> bool {
+    word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.')
 }
 
 /// 낱말의 처음에 `T1` 만이 아니라 `t1`, `X-02`, `T 1` 처럼 번호를 적으려던 것으로 보이는 글이 있는가.
@@ -434,7 +466,7 @@ impl Sentence {
             // 붙여 적은 다음 말이 앞의 말과 한 낱말이 되지 않게 한다.
             let apart = |at: Option<usize>| at.and_then(|at| rest.get(at)).is_none_or(|one| one.shown.is_whitespace());
             if !apart(from.checked_sub(1)) && !apart(Some(from)) {
-                rest.insert(from, Letter { shown: ' ', quoted: false });
+                rest.insert(from, Letter::new(' ', false));
             }
         }
         let until = starts(&rest, UNTIL).next();
@@ -556,6 +588,8 @@ mod tests {
             ("선행 3.2 절 정리. 끝: 글이 있다", "선행 3.2 절 정리", "글이 있다", ""),
             ("선행 3.2(초안) 절 정리", "선행 3.2(초안) 절 정리", "", ""),
             ("선행 3.2 (구버전) 문서 정리", "선행 3.2 (구버전) 문서 정리", "", ""),
+            ("선행 작업 (2). 끝: 가", "선행 작업 (2)", "가", ""),
+            ("선행 작업 (1차) 정리", "선행 작업 (1차) 정리", "", ""),
             ("선행 3.2 결과 정리", "선행 3.2 결과 정리", "", ""),
             ("선행 v1.2 연구", "선행 v1.2 연구", "", ""),
             ("표 정리. 끝: `선행 3.2.1` 을 본다", "표 정리", "선행 3.2.1 을 본다", ""),
@@ -623,6 +657,9 @@ mod tests {
             "선행 1및2",
             "선행 1그리고2",
             "선행 (3.2.1)",
+            "선행 (1), (2)",
+            "선행 작업 (3.2.1)",
+            "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",
             "선행 1, 2",
         ] {
