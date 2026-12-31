@@ -36,9 +36,9 @@ CHANGED = {
     "v0.6.1": [
         (r"커버리지 rust", "멈춤", "됨", 1, "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알았다"),
         (r"커버리지 python", "멈춤", "됨", 1, "우리 코드가 아닌 파일의 기록이 빠져도 막았다"),
-        (r"할 일 선행( .+)?: 없음", "멈춤", "됨", 171, "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
+        (r"할 일 선행( .+)?: 없음", "멈춤", "됨", 203, "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
         (r"(?s)할 일 .* / 코드 제목 아래|할 일 `선행:` / 제목과 항목", "멈춤", "됨", 50, "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
-        (r"할 일 선행( 작업)? .*(20)?26[./] ?12", "멈춤", "됨", 142, "날짜를 번호로 알고 막았다. 0.6.0 에서는 되던 것이다"),
+        (r"할 일 선행( 작업)? .*(20)?26[./] ?12", "멈춤", "됨", 143, "날짜를 번호로 알고 막았다. 0.6.0 에서는 되던 것이다"),
     ]
 }
 
@@ -61,6 +61,8 @@ FINE = [
     "선행 작업 2026. 12. 31.",
     "선행 작업 (2026.12.31/2027.01.01)",
     "선행 작업 (2) (2026.12.31)",
+    "선행: 없음 (v1.0 신규 기능)",
+    "선행: 없음 (예상 공수 1.5일)",
     "선행 작업 (2) (서버 이전) (2026.12.31)",
     "배포와 선행 작업을 본다",
     "`선행:`",
@@ -180,7 +182,10 @@ def wbs(bcode, text):
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "t.md").write_text(text)
         code, _, err = run(bcode, "wbs", "xlsx", "t.md", "t.xlsx", cwd=tmp)
-        return Book(Path(tmp) / "t.xlsx").sheets if code == 0 else f"멈춤 {code}" if "wbs: " in err else err
+        if code == 0:
+            return Book(Path(tmp) / "t.xlsx").sheets
+        assert code == 1 and err.startswith("wbs: "), f"안내 없이 {code} 로 끝났다: {err}"
+        return "멈춤 1"
 
 
 def check(bcode, name):
@@ -234,7 +239,7 @@ class StillWorks(unittest.TestCase):
     def test_words_that_do_not_wait_do_not_stop_the_list(self):
         for told, (place, text) in itertools.product(FINE, PLACES.items()):
             # '선행 연구' 아래에 번호나 글이 이어지면 '선행 심사' 처럼 기다리는 것과 구별하지 못해, 일부러 막고 묻는다.
-            if (place == "뒤에 번호가 든 항목" and "없음" not in told and "`" not in told) or (told == "선행 연구" and place == "제목과 항목"):
+            if (place == "뒤에 번호가 든 항목" and "없음" not in told and "`" not in told and told != "선행 작업 2026. 12. 31.") or (told == "선행 연구" and place == "제목과 항목"):
                 continue
             # 작은 제목 아래의 선행과 번호 뒤에 이어진 글은 일부러 받지 않고, HTML 안의 ` 는 코드가 아니다.
             if ("선행 T2" in told and place.startswith("뒤에")) or ("`" in told and "HTML" in place):
@@ -247,8 +252,10 @@ class StillWorks(unittest.TestCase):
                 self.assertIsInstance(sheets, dict)
                 # 막지 않는 대신 말없이 버리지도 않는다.
                 shown = "".join(cell for cells in sheets.values() for cell in cells.values())
-                if place == "코드 제목 아래":
-                    self.assertIn(told.replace("`", ""), shown)
+                if "선행 T2" not in told:
+                    # 엑셀에는 제목의 쌍점과 문장 끝의 점을 정리해 적는다.
+                    bare = functools.partial(re.sub, r"[\s`:.]", "")
+                    self.assertIn(bare(told), bare(shown))
                 for note in ("비고: 검토", "참고: T2 문서와 x64", "검토한다"):
                     self.assertEqual(note in text, note in shown, note)
 

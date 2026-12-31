@@ -308,8 +308,12 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
 fn is_a_wait(told: &[Letter]) -> bool {
     let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
     // '선행: 없음' 다음의 항목이나 문단은 이어진 말이 아니다.
-    let first = take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()));
-    !says_nothing(&shown(sentence(first))) && (has_id(sentence(told)) || means_to_wait(told))
+    !says_nothing(&shown(sentence(first_paragraph(told)))) && (has_id(sentence(told)) || means_to_wait(told))
+}
+
+/// 다음 문단이나 항목 앞까지.
+fn first_paragraph(told: &[Letter]) -> &[Letter] {
+    take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
 }
 
 /// '선행: 없음', '선행 작업: 없음 (신규 프로젝트)' 뿐인가. 다른 말이나 번호가 섞였으면 아니다. 작은 제목이면 끝에 쌍점이 붙어 있다.
@@ -331,16 +335,22 @@ fn says_nothing(told: &str) -> bool {
     rest.is_empty() || why.is_some_and(|why| !why.contains(['(', ')']) && !has_like_an_id(why) && !tells_a_number(why))
 }
 
-/// '작업 3.2.1을 기다림' 이나 '1 및 2' 처럼 번호를 적은 글인가.
+/// '작업 1 및 2를 기다림', '3.2.1 대기', '1 및 2' 처럼 번호를 적은 글인가. 'v1.0 신규' 와 '공수 1.5일' 은 여느 말이다.
 fn tells_a_number(text: &str) -> bool {
     let mut words = Words::default();
     words.push(text);
     let text = shown(&without_dates(&words.0));
-    let dotted = text
-        .split(|c: char| !c.is_ascii_digit() && c != '.')
-        .any(|run| run.trim_matches('.').contains('.'));
+    let digit = |c: char| c.is_ascii_digit();
+    let named = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty()).any(|what| {
+        let mut after = text.split(what).skip(1);
+        after.any(|rest| rest.trim_start_matches([' ', ':', '#']).starts_with(digit))
+    });
+    let waits = text.contains("기다") && text.contains(digit);
+    let long = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .any(|word| word.starts_with(digit) && word.trim_end_matches('.').matches('.').count() > 1);
     let words = numbers(&without_names(&text));
-    dotted || (!words.is_empty() && words.iter().all(|word| is_number(word)))
+    named || waits || long || (!words.is_empty() && words.iter().all(|word| is_number(word)))
 }
 
 /// 기다리는 것을 이르는 말을 뺀 글. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
@@ -371,7 +381,7 @@ fn means_to_wait(told: &[Letter]) -> bool {
 /// 번호 밖의 괄호는 설명이라 보지 않는다. 다음 문단이나 항목은 이어진 말이 아니다.
 fn is_only_numbers(told: &[Letter]) -> bool {
     let told = trimmed(sentence(told));
-    let paragraph = take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()));
+    let paragraph = first_paragraph(told);
     let (mut outside, mut inside, mut depth) = (String::new(), String::new(), 0_u32);
     for c in shown(paragraph).chars() {
         match (c, depth) {
@@ -411,7 +421,8 @@ fn numbers(text: &str) -> Vec<String> {
 
 /// 날짜를 빼도 번호가 남는가.
 fn tells_more_than_dates(told: &[Letter]) -> bool {
-    let left = without_dates(told);
+    // 다음 항목의 'x64' 는 이 선행의 번호가 아니다.
+    let left = without_dates(first_paragraph(told));
     is_only_numbers(&left) || has_like_an_id(&shown(sentence(&left)))
 }
 
@@ -424,7 +435,8 @@ fn without_dates(letters: &[Letter]) -> Vec<Letter> {
             .checked_sub(1)
             .and_then(|before| letters.get(before))
             .is_some_and(|one| one.shown.is_alphanumeric() || one.shown == '.');
-        let Some(length) = date_at(skip(letters, at)).filter(|_| !inside) else {
+        let found = if inside { None } else { date_at(skip(letters, at)) };
+        let Some(length) = found else {
             at += 1;
             continue;
         };
@@ -434,12 +446,13 @@ fn without_dates(letters: &[Letter]) -> Vec<Letter> {
     left
 }
 
-/// 날짜로 시작하면 그 길이. '2026.12.31', '2026/12/31', '2026. 12. 31.', '26.12.31', '2026.12' 다. '3.2.1' 과 '1234.56.78' 은 번호다.
+/// 날짜로 시작하면 그 길이. 연도보다 긴 수는 끝까지 읽지 않는다. '2026.12.31', '2026/12/31', '2026. 12. 31.', '26.12.31', '2026.12' 다. '3.2.1' 과 '1234.56.78' 은 번호다.
 fn date_at(letters: &[Letter]) -> Option<usize> {
     let digits = |from: usize| -> String {
         skip(letters, from)
             .iter()
             .map(|one| one.shown)
+            .take(5)
             .take_while(char::is_ascii_digit)
             .collect()
     };
@@ -776,6 +789,10 @@ mod tests {
             "선행: 없음 (신규) 및 T99",
             "선행: 없음 (단, 작업 3.2.1을 기다림)",
             "선행: 없음 (필수 작업:3.2.1)",
+            "선행: 없음 (단, 작업 1 및 2를 기다림)",
+            "선행: 없음 (필수 작업: 1, 2)",
+            "선행: 없음 (3.2.1 대기)",
+            "선행: 없음 (1 및 2를 기다림)",
             "선행 T99: 없음",
             "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",
