@@ -219,6 +219,14 @@ fn a_lost_line_is_told_whichever_report_lost_it() -> Check {
         assert_eq!(!told, code == Some(0), "{report}: {shown}");
         assert_eq!(told, shown.contains("줄의 기록이 빠졌다"), "{report}: {shown}");
     }
+    // 줄의 기록이 하나도 없는 파일은 실행할 코드가 없는 파일처럼 보인다.
+    let other = "src/ordering/domain/b.ts";
+    service.write(other, "export const b = 1\n")?;
+    service.write("none.info", &format!("{whole}SF:{other}\nLF:1\nend_of_record\n"))?;
+    for command in ["check", "floor"] {
+        let (code, _, shown) = service.run(&[command, "none.info"])?;
+        assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{command}: {shown}");
+    }
     Ok(())
 }
 
