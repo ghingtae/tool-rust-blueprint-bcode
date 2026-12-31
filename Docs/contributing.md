@@ -38,13 +38,17 @@ npm run dev
 
 작업은 `develop` 에서 `feature/<이름>` 을 따서 하고 `develop` 으로 PR 을 엽니다. `develop` 이 GitHub 의 기본 브랜치입니다. `main` 에는 내보낼 코드만 들어갑니다. `stable` 은 사람들이 설치하는 버전이고, 아래 순서로만 옮깁니다. 급한 수정만 `main` 에서 `hotfix/<이름>` 을 따고, `main` 에 합친 뒤 `develop` 에도 합칩니다.
 
-## 이 레포에 커밋하기
+## 이 레포에 커밋하고 푸시하기
 
-커밋 전 검사는 이 컴퓨터에 설치된 bcode 를 부릅니다. 아직 내보내지 않은 명령을 검사가 쓰면 설치된 것이 그 명령을 몰라 멈춥니다. 고치고 있는 bcode 로 검사하게 합니다.
+커밋과 푸시 전 검사는 이 컴퓨터에 설치된 bcode 를 부릅니다. 아직 내보내지 않은 명령을 검사가 쓰면 설치된 것이 그 명령을 몰라 멈춥니다. 고치고 있는 bcode 로 검사하게 합니다.
 
 ```bash
-sh scripts/dev_bin.sh && BCODE_HOME="$PWD" git commit
+sh scripts/dev_bin.sh && export BCODE_HOME="$PWD"
+git commit
+git push
 ```
+
+배포 브랜치를 푸시할 때도 같은 터미널에서 합니다. 그때는 새 버전이 아직 `stable` 에 없어, 이 설정이 빠지면 설치된 옛 bcode 로 검사하다 멈춥니다.
 
 테스트가 덮은 비율도 재므로 `cargo install cargo-llvm-cov` 가 필요합니다.
 
