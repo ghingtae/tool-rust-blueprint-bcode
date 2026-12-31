@@ -29,6 +29,8 @@ const QUOTED: u8 = b'`';
 #[derive(Clone)]
 struct Title {
     name: String,
+    /// 적은 그대로의 이름. 코드로 적은 '선행:' 은 인용이다.
+    words: Words,
     /// 아래에 글이 있었는가. 없었으면 제목이 곧 메모다.
     used: bool,
     /// 몇 겹의 인용 안에 적었는가. 인용 안의 제목은 그 인용까지다.
@@ -333,8 +335,7 @@ impl Reader<'_> {
         let mut wait = None;
         if let Some(title) = &mut title {
             title.used = true;
-            let mut told = Words::default();
-            told.push(&title.name);
+            let mut told = title.words.clone();
             told.push(": ");
             told.join(&title.before);
             told.join(words);
@@ -447,6 +448,7 @@ impl Reader<'_> {
                 used: self.outside,
                 depth,
                 before: unfinished(&words.introduced(&[])),
+                words,
                 line,
             });
         } else if !self.quotes.is_empty() || !top {

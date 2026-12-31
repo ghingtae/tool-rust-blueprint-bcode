@@ -187,6 +187,36 @@ fn a_report_that_lost_its_lines_is_not_measured() -> Check {
     Ok(())
 }
 
+/// 단위 테스트와 통합 테스트의 보고서를 따로 만들면, 어느 쪽이 깨졌든 잰 것이 아니다.
+#[test]
+fn a_lost_line_is_told_whichever_report_lost_it() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let path = "src/ordering/domain/a.ts";
+    service.write(path, "export const a = 1\n")?;
+    service.write("whole.info", &format!("SF:{path}\nDA:1,1\nLF:1\nend_of_record\n"))?;
+    service.write("lost.info", &format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"))?;
+    for reports in [["lost.info", "whole.info"], ["whole.info", "lost.info"]] {
+        let (code, _, shown) = service.run(&["floor", reports[0], reports[1]])?;
+        assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{reports:?}: {shown}");
+    }
+    Ok(())
+}
+
+/// 소수점까지 적은 기준에 꼭 맞으면 통과한다.
+#[test]
+fn a_minimum_with_a_fraction_is_not_rounded() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let path = "src/ordering/domain/a.ts";
+    service.write(path, "export const a = 1\n")?;
+    service.write(".githooks/coverage.toml", "minimum = 72.5\n")?;
+    for (covered, code) in [(290, 0), (289, 1)] {
+        service.write("r.info", &lcov(&[(path, covered, 400 - covered)]))?;
+        let (said, _, shown) = service.run(&["check", "r.info"])?;
+        assert_eq!(Some(code), said, "{shown}");
+    }
+    Ok(())
+}
+
 /// 우리가 세는 파일이 아니면 그 기록이 빠져도 비율은 맞다. Rust 는 `include!` 로 다른 이름의 파일도 부른다.
 #[test]
 fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Check {

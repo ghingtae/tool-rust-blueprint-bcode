@@ -566,7 +566,14 @@ class ShowIos(unittest.TestCase):
             text=True,
         )
         (self.project / "App.xcworkspace").mkdir()
-        for mine, other in (((), ()), (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj"))):
+        # 다른 폴더의 링크로 켜도 같은 프로젝트다.
+        (self.project / "링크").mkdir()
+        (self.project / "링크/App.xcodeproj").symlink_to(self.project / "App.xcodeproj")
+        for mine, other in (
+            ((), ()),
+            (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj")),
+            (("--", "-project", "App.xcodeproj"), ("--", "-project", "링크/App.xcodeproj")),
+        ):
             with self.subTest(other):
                 order.unlink(missing_ok=True)
                 runs = [run(self.home, *mine), run(theirs, *other)]

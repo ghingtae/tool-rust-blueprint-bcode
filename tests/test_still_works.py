@@ -30,15 +30,16 @@ HARNESS = HERE.parent
 NOW = HARNESS / "bin/bcode"
 REPORTS = HERE / "still_works/coverage"
 
-# 배포한 버전 뒤에 일부러 바꾼 것. 버전마다 {이름의 앞부분: 까닭}. 다음 버전을 내면 그 버전의 것만 본다.
+# 배포한 버전 뒤에 일부러 바꾼 것. 버전마다 (이름의 모양, 앞의 결과, 지금 결과, 까닭). 다음 버전을 내면 그 버전의 것만 본다.
 CHANGED = {
-    "v0.6.1": {
-        "커버리지 rust": "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알던 것을 고쳤다",
-        "커버리지 python": "우리 코드가 아닌 파일의 기록이 빠진 것은 보지 않는다",
-        "할 일 선행: 없음 / 뒤에 항목": "기다리는 것이 없다고 바르게 적은 글을 막던 것을 고쳤다",
-        "할 일 선행 작업 (1), (2) (남은 일: 서버)": "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다",
-        "할 일 선행 할 일: 3.2.1": "두 낱말로 된 이름에 쌍점을 붙이면 번호만 적은 것을 놓쳤다",
-    }
+    "v0.6.1": [
+        (r"커버리지 rust", "멈춤", "됨", "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알았다"),
+        (r"커버리지 python", "멈춤", "됨", "우리 코드가 아닌 파일의 기록이 빠져도 막았다"),
+        (r"할 일 선행( .+)?: 없음", "멈춤", "됨", "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
+        (r"할 일 `선행:` / 제목과 항목", "멈춤", "됨", "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
+        (r"할 일 선행 할  ?일(:| 3|\W+3)", "됨", "멈춤", "두 낱말로 된 이름이면 비어 있거나 잘못 적은 것을 놓쳤다"),
+        (r"할 일 선행 작업 \(1\), \(2\) \(남은 일: 서버\)", "됨", "멈춤", "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다"),
+    ]
 }
 
 # 멀쩡한 글. 선행이라는 말이 있어도 기다린다는 뜻이 아니거나, 번호를 바로 적었다.
@@ -58,23 +59,32 @@ FINE = [
     "3.2.1 절을 옮긴다",
     "끝: 표가 나온다. 선행 T2",
 ]
+# '선행' 과 함께 무엇을 기다리는지를 이르는 말. sentence.rs 의 WAITS_FOR_WHAT 과 같다.
+NAMES = ["", " 작업", " 조건", " 업무", " 과제", " 태스크", " 항목", " 할 일", " 할  일"]
+FINE += [f"선행{name}: 없음{more}" for name in NAMES for more in ("", ".", " (신규 프로젝트)")]
 # 기다리는 것을 잘못 적은 글.
 WRONG = ["선행:", "선행 작업:", "선행 3.2.1", "선행 (1), (2)", "선행 작업 (3.2.1)", "선행 t2", "선행 T2 와 서버", "선행 조건: 승인", "선행 연구: 논문 셋", "**선행:**"]
-WRONG += ["선행 작업 (1), (2) (남은 일: 서버)", "선행 할 일: 3.2.1"]
+WRONG += ["선행 작업 (1), (2) (남은 일: 서버)", "선행 (작업) (1), (2)", "선행 (조건) (3.2.1)"]
+WRONG += [f"선행{name}{told}" for name in NAMES for told in (":", ": 3.2.1", " 3.2.1", " (3.2.1)", ": 승인")]
 PLACES = {
     "첫 줄": "- [ ] T1 나. {}\n",
     "다음 줄": "- [ ] T1 나\n  {}\n",
     "문단": "- [ ] T1 나\n\n  {}\n",
     "항목": "- [ ] T1 나\n  - {}\n",
     "뒤에 항목": "- [ ] T1 나. {}\n  - 비고: 검토\n",
+    "뒤에 번호가 든 항목": "- [ ] T1 나. {}\n  - 참고: T2 문서와 x64\n",
+    "뒤에 문단": "- [ ] T1 나. {}\n\n  검토한다\n",
     "작은 제목": "- [ ] T1 나\n  ### 참고\n  {}\n",
     "제목": "- [ ] T1 나\n  ### {}\n",
+    "제목과 항목": "- [ ] T1 나\n  ### {}\n  - 비고: 검토\n",
     "인용": "- [ ] T1 나\n  > {}\n",
     "인용한 HTML": "- [ ] T1 나\n  > <p>라\n  > {}</p>\n",
     "HTML": "- [ ] T1 나\n\n  <p>{}</p>\n",
     "코드": "- [ ] T1 나\n\n  ```\n  {}\n  ```\n",
     "작업 밖": "{}\n\n- [ ] T1 나\n",
 }
+# 작업에 적은 선행이 아니다. 무엇을 적든 막지 않는다.
+QUOTED = ("코드", "작업 밖")
 
 
 def clean_env(**more):
@@ -130,6 +140,7 @@ def coverage(bcode, name):
     return "\n".join(said).replace(str(repo), "@HERE@") + "\n"
 
 
+@functools.cache
 def wbs(bcode, text):
     """엑셀의 작업들. 만들지 않았으면 멈췄다는 것만 본다. 까닭을 적은 말은 고쳐도 된다."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,6 +155,11 @@ def check(bcode, name):
         shutil.copytree(HERE / "fixtures" / name, repo, symlinks=True)
         code, out, err = run(bcode, "check", cwd=repo)
     return code, out, err
+
+
+def verdict(result):
+    """엑셀을 만들었거나 보고서를 읽었는가."""
+    return "멈춤" if isinstance(result, str) and ("멈춤" in result or "재지 못했다" in result) else "됨"
 
 
 def everything():
@@ -180,23 +196,28 @@ class StillWorks(unittest.TestCase):
 
     def test_words_that_do_not_wait_do_not_stop_the_list(self):
         for told, (place, text) in itertools.product(FINE, PLACES.items()):
+            # '선행 연구' 아래에 번호나 글이 이어지면 '선행 심사' 처럼 기다리는 것과 구별하지 못해, 일부러 막고 묻는다.
+            if (place == "뒤에 번호가 든 항목" and "없음" not in told and "`" not in told) or (told == "선행 연구" and place == "제목과 항목"):
+                continue
             # 작은 제목 아래의 선행과 번호 뒤에 이어진 글은 일부러 받지 않고, HTML 안의 ` 는 코드가 아니다.
-            if ("선행 T2" in told and ("제목" in place or place == "뒤에 항목")) or ("`" in told and "HTML" in place):
+            if ("선행 T2" in told and ("제목" in place or place.startswith("뒤에"))) or ("`" in told and "HTML" in place):
                 continue
             with self.subTest(told=told, place=place):
                 self.assertIsInstance(wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n"), dict)
 
     def test_a_wait_that_was_written_wrong_stops_the_list(self):
         for told, (place, text) in itertools.product(WRONG, PLACES.items()):
-            if place not in ("코드", "작업 밖"):
-                with self.subTest(told=told, place=place):
-                    self.assertEqual("멈춤 1", wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n"))
+            with self.subTest(told=told, place=place):
+                said = wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
+                self.assertEqual("됨" if place in QUOTED else "멈춤 1", "됨" if isinstance(said, dict) else said)
 
     def test_nothing_else_changed_since_the_last_release(self):
-        changed = CHANGED.get(self.tag, {})
+        changed = CHANGED.get(self.tag, [])
         used = set()
         for name, (old, new) in differences(self.before / "bin/bcode", NOW).items():
-            why = [start for start in changed if name.startswith(start)]
+            # 작업에 적은 선행을 더 막기로 했어도 인용한 것까지 막기로 한 것은 아니다.
+            quoted = name.endswith(tuple(f" / {place}" for place in QUOTED))
+            why = [one for one in changed if re.match(one[0], name) and one[1:3] == (verdict(old), verdict(new)) and not quoted]
             used.update(why)
             with self.subTest(name):
                 self.assertTrue(why, f"{self.tag} 와 다르다. 일부러 바꿨으면 CHANGED 에 까닭을 적는다\n앞: {old}\n지금: {new}")

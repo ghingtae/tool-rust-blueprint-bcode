@@ -166,7 +166,7 @@ impl Words {
             let told = sentence(skip(&self.0, from));
             let end = from + told.len();
             if begins(skip(&self.0, end), UNTIL)
-                && WAITS_FOR_WHAT.contains(&shown(told).trim())
+                && is_what(&shown(told))
                 && let Some(between) = words.0.get_mut(end - 1).filter(|one| is_space(one))
             {
                 *between = Letter::new(':', false);
@@ -302,7 +302,25 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
 /// '선행' 다음의 글이 기다리는 것을 적은 것인가. '선행 연구' 처럼 번호가 없으면 여느 말이고, '선행 개발 (선행 T1)' 의 번호는 뒤의 '선행' 것이다.
 fn is_a_wait(told: &[Letter]) -> bool {
     let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
-    has_id(sentence(told)) || means_to_wait(told)
+    // '선행: 없음' 다음의 항목이나 문단은 이어진 말이 아니다.
+    let nothing = says_nothing(&shown(first_paragraph(sentence(told))));
+    !nothing && (has_id(sentence(told)) || means_to_wait(told))
+}
+
+/// '선행: 없음', '선행 작업: 없음 (신규 프로젝트)'. 작은 제목이면 끝에 쌍점이 붙어 있다.
+fn says_nothing(told: &str) -> bool {
+    let rest = told.split_once(':').map_or("", |(_, rest)| rest);
+    let rest = rest.split('(').next().unwrap_or("");
+    rest.trim_matches(|c: char| c.is_whitespace() || c == ':') == "없음"
+}
+
+/// 무엇을 기다리는지를 이르는 말인가. 사이의 빈칸이 몇 칸이든 같다.
+fn is_what(name: &str) -> bool {
+    WAITS_FOR_WHAT.contains(&one_space(name).as_str())
+}
+
+fn one_space(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `at` 의 '선행:' 이나 '. 선행' 다음에 문장이 끝나는가. 뒤에 '끝: …' 이 이어져도 비어 있는 것이다.
@@ -311,7 +329,7 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
     let told = told.trim_end();
     let new_sentence = take(letters, at).iter().rfind(|one| !is_space(one)).and_then(plain) == Some('.');
     let name = told.strip_suffix(':').or(new_sentence.then_some(told));
-    name.is_some_and(|name| WAITS_FOR_WHAT.contains(&name.trim()))
+    name.is_some_and(is_what)
 }
 
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
@@ -319,11 +337,8 @@ fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
     let named = written
         .split_once(':')
-        .filter(|(name, _)| name.split_whitespace().count() < 2 || WAITS_FOR_WHAT.contains(&name.trim()));
-    // '선행: 없음' 다음의 항목이나 문단은 이어진 말이 아니다.
-    let first = shown(first_paragraph(sentence(told)));
-    let nothing = |text: &str| text.split_once(':').is_some_and(|(_, rest)| ["없음", "-"].contains(&rest.trim()));
-    named.is_some_and(|(_, rest)| !rest.trim().is_empty() && !nothing(&written) && !nothing(&first))
+        .filter(|(name, _)| name.split_whitespace().count() < 2 || is_what(name));
+    named.is_some_and(|(_, rest)| !["", "-"].contains(&rest.trim()) && !says_nothing(&written))
         || has_like_an_id(&written)
         || is_only_numbers(told)
 }
@@ -350,10 +365,10 @@ fn is_only_numbers(told: &[Letter]) -> bool {
             outside.push(' ');
         }
     }
-    let outside = outside.trim();
+    let outside = one_space(&outside);
     let mut what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
     let named = what.find_map(|what| outside.strip_prefix(what));
-    let outside = numbers(named.unwrap_or(outside));
+    let outside = numbers(named.unwrap_or(&outside));
     if !outside.is_empty() {
         return outside.iter().all(|word| is_number(word));
     }
@@ -361,9 +376,10 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     let names = || WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
     let groups = inside
         .into_iter()
-        .map(|one| numbers(&names().fold(one, |one, what| one.replace(what, " "))));
+        .map(|one| numbers(&names().fold(one_space(&one), |one, what| one.replace(what, " "))));
     let told: Vec<String> = groups
-        .take_while(|words| !words.is_empty() && words.iter().all(|word| is_number(word)))
+        .filter(|words| !words.is_empty())
+        .take_while(|words| words.iter().all(|word| is_number(word)))
         .flatten()
         .collect();
     // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
