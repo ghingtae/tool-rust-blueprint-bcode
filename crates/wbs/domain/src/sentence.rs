@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use crate::calendar::Day;
 use crate::{Refused, refuse};
 
 const WAITS_FOR: &str = "선행";
@@ -322,14 +321,13 @@ fn first_paragraph(told: &[Letter]) -> &[Letter] {
     take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
 }
 
-/// 첫 문단이 '선행: 없음' 이거나 '선행 작업 (2026.12.31)' 처럼 날짜만 붙인 이름인가. 다음 항목과 문단은 이 선행의 것이 아니다.
+/// 첫 문단이 '선행: 없음' 뿐인가. 다음 항목과 문단은 이 선행의 것이 아니다.
 /// 같은 문단에는 따로 읽을 '선행 T1' 말고 다른 글이 없어야 한다. 설명에 적은 번호를 다 알아볼 수는 없다.
 fn waits_for_nothing(all: &[Letter]) -> bool {
     let told = first_paragraph(all);
     let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
-    let next = starts(told, WAITS_FOR).next();
-    let first = take(told, next.unwrap_or(told.len()));
-    only_waits(told) && (says_nothing(&shown(without_end(first))) || is_only_dates(first, next.is_some()))
+    let first = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
+    only_waits(told) && says_nothing(&shown(without_end(first)))
 }
 
 /// 글에 든 '선행' 이 모두 번호나 '없음' 뿐인가.
@@ -437,141 +435,6 @@ fn is_only_a_wait(told: &[Letter]) -> bool {
     says_nothing(&shown(told)) || only_ids(told).is_some_and(|ids| !ids.is_empty())
 }
 
-/// 날짜 하나와, '(2)' 같은 차례 하나를 나타내는 글자. 글에는 나오지 않는다.
-const DATE: char = '\0';
-const ORDER: char = '\u{1}';
-
-/// 이름 다음이 `2026.12.31`, `(2026.12.31/2027.01.01)`, `(2026.12.31), (2027.01.01)` 처럼 날짜뿐인가. 이름이 있으면 차례 `(2)` 가 하나 있어도 된다. 이 모양에 꼭 맞지 않으면 아니다.
-fn is_only_dates(told: &[Letter], goes_on: bool) -> bool {
-    let text = shown(&with_dates_marked(told));
-    let text = text.trim();
-    // `(선행 T1)` 의 여는 괄호.
-    let text = text.strip_suffix('(').filter(|_| goes_on).unwrap_or(text);
-    let name = WAITS_FOR_WHAT
-        .iter()
-        .filter(|what| !what.is_empty())
-        .find_map(|what| text.strip_prefix(what));
-    // 작은 제목이면 끝에 쌍점이 붙어 있다.
-    let text = name.unwrap_or(text).trim().trim_end_matches([':', '.', ',', ' ']);
-    // `(선행 작업 2026.12.31)` 의 닫는 괄호.
-    let opened = text.matches('(').count();
-    let text = text
-        .strip_suffix(')')
-        .filter(|_| text.matches(')').count() > opened)
-        .unwrap_or(text);
-    let mut left = String::new();
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let order = rest
-            .strip_prefix('(')
-            .and_then(|inside| inside.split_once(')'))
-            .filter(|(inside, _)| {
-                let inside = inside.trim();
-                (1..3).contains(&inside.len()) && inside.chars().all(|c| c.is_ascii_digit())
-            });
-        rest = order.map_or_else(|| skip_first(rest), |(_, after)| after);
-        left.extend(Some(if order.is_some() { ORDER } else { c }).filter(|c| !c.is_whitespace()));
-    }
-    // 이어 적은 날짜와 괄호로 감싼 날짜를 하나로 줄인다.
-    let one = DATE.to_string();
-    let joined = [
-        format!("{DATE}{DATE}"),
-        format!("{DATE}/{DATE}"),
-        format!("{DATE},{DATE}"),
-        format!("({DATE})"),
-    ];
-    while let Some(found) = joined.iter().find(|joined| left.contains(joined.as_str())) {
-        left = left.replace(found.as_str(), &one);
-    }
-    left.contains(DATE)
-        && left.matches(ORDER).count() <= usize::from(name.is_some())
-        && left.chars().all(|c| [DATE, ORDER, ','].contains(&c))
-}
-
-fn skip_first(text: &str) -> &str {
-    let mut rest = text.chars();
-    rest.next();
-    rest.as_str()
-}
-
-/// 날짜를 `DATE` 하나와 빈칸으로 바꾼 글.
-fn with_dates_marked(letters: &[Letter]) -> Vec<Letter> {
-    let mut left = letters.to_vec();
-    let mut at = 0;
-    while at < letters.len() {
-        let inside = at
-            .checked_sub(1)
-            .and_then(|before| letters.get(before))
-            .is_some_and(|one| one.shown.is_alphanumeric() || one.shown == '.');
-        let found = if inside { None } else { date_at(skip(letters, at)) };
-        let Some(length) = found else {
-            at += 1;
-            continue;
-        };
-        left.iter_mut().skip(at).take(length).for_each(|one| one.shown = ' ');
-        left.iter_mut().skip(at).take(1).for_each(|one| one.shown = DATE);
-        at += length;
-    }
-    left
-}
-
-/// 날짜로 시작하면 그 길이. 연도보다 긴 수는 끝까지 읽지 않는다. '2026.12.31', '2026/12/31', '2026. 12. 31.', '26.12.31', '2026.12' 다. '3.2.1' 과 '1234.56.78' 은 번호다.
-fn date_at(letters: &[Letter]) -> Option<usize> {
-    let digits = |from: usize| -> String {
-        skip(letters, from)
-            .iter()
-            .map(|one| one.shown)
-            .take(5)
-            .take_while(char::is_ascii_digit)
-            .collect()
-    };
-    let at = |at: usize| letters.get(at).map(|one| one.shown);
-    let within = |part: &str, most: u8| part.len() < 3 && part.parse::<u8>().is_ok_and(|n| (1..=most).contains(&n));
-    let year = digits(0);
-    let mark = at(year.len()).filter(|mark| "./".contains(*mark))?;
-    // 다음 수와 그것이 끝나는 자리.
-    let next = |from: usize| -> Option<(String, usize)> {
-        let from = from + usize::from(at(from) == Some(mark));
-        let from = from + skip(letters, from).iter().take_while(|one| one.shown == ' ' && !one.joins).count();
-        let part = digits(from);
-        let end = from + part.len();
-        (!part.is_empty()).then_some((part, end))
-    };
-    let (month, after_month) = next(year.len())?;
-    let day = next(after_month).filter(|_| at(after_month) == Some(mark));
-    let whole_year = year.len() == 4 && (year.starts_with("19") || year.starts_with("20"));
-    // '2026.02.30' 이나 '2026/12/32' 처럼 없는 날이면 날짜가 아니다.
-    let is_a_day = |year: &str, day: &str| {
-        let numbers = (year.parse().ok(), month.parse().ok(), day.parse().ok());
-        matches!(numbers, (Some(year), Some(month), Some(day)) if Day::new(year, month, day).is_some())
-    };
-    // '2026/12/2027/01' 과 '2026/12/27.01.01' 은 날짜 둘이다. 뒤의 것이 날짜로 시작하는지만 보면 되니 짧게 자른다.
-    let after_mark = skip(letters, after_month + 1);
-    let blank = after_mark.iter().take_while(|one| one.shown == ' ' && !one.joins).count();
-    let two = whole_year && mark == '/' && at(after_month) == Some('/') && date_at(take(skip(after_mark, blank), 14)).is_some();
-    let end = match &day {
-        _ if two => after_month,
-        Some((day, end)) if whole_year && day.len() < 3 && is_a_day(&year, day) => *end,
-        // 두 자리 연도는 '10.2.1' 이나 '01.02.03' 같은 번호와 헷갈리지 않게 '20.01.01' 부터 '39.12.31' 까지만 날짜로 본다.
-        Some((day, end))
-            if year.len() == 2
-                && year.starts_with(['2', '3'])
-                && month.len() == 2
-                && day.len() == 2
-                && is_a_day(&format!("20{year}"), day) =>
-        {
-            *end
-        }
-        None if whole_year => after_month,
-        _ => return None,
-    };
-    let goes_on =
-        at(end).is_some_and(|c| c.is_ascii_alphanumeric()) || (at(end) == Some('.') && at(end + 1).is_some_and(|c| c.is_ascii_digit()));
-    // '2026. 12. 31.' 의 마지막 점. 문장의 끝으로 보면 뒤에 적은 번호를 놓친다.
-    let end = end + usize::from(at(end) == Some('.'));
-    (within(&month, 12) && !goes_on).then_some(end)
-}
-
 fn is_number(word: &str) -> bool {
     word.starts_with(char::is_numeric) && word.chars().all(|c| c.is_numeric() || c == '.')
 }
@@ -649,7 +512,9 @@ impl Sentence {
             }
             let Some((ids, length)) = clause(told) else {
                 let written: String = sentence(told).iter().map(|one| one.shown).collect();
-                return refuse!("{id} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다: 선행{written}");
+                return refuse!(
+                    "{id} 의 선행을 읽지 못했다. '선행 T1, X1' 처럼 번호만 쉼표로 잇는다. 번호가 아니라 날짜면 '2026-12-31' 처럼 적는다: 선행{written}"
+                );
             };
             for one in ids {
                 if !after.contains(&one) {
@@ -784,7 +649,7 @@ mod tests {
                 "T1",
             ),
             ("선행 개발 (선행 T1). 끝: 가", "선행 개발", "가", "T1"),
-            ("선행 작업 (2026.12.31) (선행 T1). 끝: 가", "선행 작업 (2026.12.31)", "가", "T1"),
+            ("선행 작업 (2026-12-31) (선행 T1). 끝: 가", "선행 작업 (2026-12-31)", "가", "T1"),
             ("쿠폰 계산(선행 T1 (기획 승인)). 끝: 가", "쿠폰 계산 (기획 승인)", "가", "T1"),
             ("쿠폰 계산 (선행 T1, X1(심사) ). 끝: 가", "쿠폰 계산 (심사)", "가", "T1 X1"),
             (
@@ -877,6 +742,8 @@ mod tests {
             "선행 작업 (1234.56.78)",
             "선행: 없음 (신규) 및 T99",
             "선행: 없음 (신규 프로젝트)",
+            "선행 작업 (2026.12.31)",
+            "선행 작업 (2026.12.31) (선행 T1)",
             "선행 작업 2026.12.31 (서버 이전)",
             "선행 작업 2026. 12. 31. No. T99 완료 후 시작",
             "선행 작업 2026.12.31 (단, (99)번 작업 완료 후 시작)",
