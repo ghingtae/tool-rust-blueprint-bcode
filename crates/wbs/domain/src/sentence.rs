@@ -331,7 +331,13 @@ fn says_nothing(told: &str) -> bool {
         .filter(|(name, _)| is_name(name))
         .and_then(|(_, rest)| rest.trim().strip_prefix("없음"));
     // 작은 제목이면 끝에 쌍점이 붙고, `(선행: 없음)` 은 닫는 괄호만 남는다.
-    nothing.is_some_and(|rest| ["", ")", ":", "):"].contains(&rest.split_whitespace().collect::<String>().as_str()))
+    nothing.is_some_and(|rest| {
+        let rest = rest.trim();
+        rest.strip_suffix(':')
+            .unwrap_or(rest)
+            .chars()
+            .all(|c| c == ')' || c.is_whitespace())
+    })
 }
 
 /// 기다리는 것을 이르는 말을 뺀 글. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
@@ -400,32 +406,80 @@ fn numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 날짜 말고 더 적은 것이 있는가. '선행 작업 (2026.12.31)' 과 '선행 작업 (2) (2026.12.31)' 은 이름이다.
+/// 날짜만 붙인 이름이 아닌가. '선행 작업 (2026.12.31)' 과 '선행 작업 (2) (2026.12.31)' 은 이름이다.
 /// 설명이 있으면 거기에 번호를 적었는지 다 알아볼 수 없으니, 날짜가 없는 글처럼 본다. 다음 항목의 글은 이 선행의 것이 아니다.
 fn tells_more_than_dates(all: &[Letter]) -> bool {
     let told = first_paragraph(trimmed(all));
     let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
-    // '선행 작업 (2026.12.31) (선행 T1)' 의 뒤의 '선행' 은 따로 본다. 번호가 없으면 거기서 걸러지지 않으니 설명으로 본다.
-    let next = starts(told, WAITS_FOR).next().filter(|at| has_id(sentence(skip(told, *at))));
-    let told = take(told, next.unwrap_or(told.len()));
-    let left = without_dates(told);
-    let text = shown(&left);
-    // 작은 제목이면 끝에 쌍점이 붙어 있다.
-    let text = text.trim().trim_end_matches([':', '.']);
+    // 뒤의 '선행 T1' 과 '선행: 없음' 은 따로 읽는다. 그 밖의 '선행' 은 거기서 걸러지지 않으니 설명으로 본다.
+    let next = starts(told, WAITS_FOR).next().filter(|at| {
+        let next = sentence(skip(told, at + WAITS_FOR.chars().count()));
+        has_id(next) || says_nothing(&shown(next))
+    });
+    let text = shown(&with_dates_marked(take(told, next.unwrap_or(told.len()))));
+    let text = text.trim();
+    // `(선행 T1)` 의 여는 괄호.
+    let text = if next.is_some() {
+        text.strip_suffix('(').unwrap_or(text)
+    } else {
+        text
+    };
     let named = WAITS_FOR_WHAT
         .iter()
         .filter(|what| !what.is_empty())
         .find_map(|what| text.strip_prefix(what));
-    // 괄호와 쉼표, '(2)' 같은 차례 말고는 아무것도 남지 않아야 한다.
-    let is_bare = named
-        .unwrap_or(text)
-        .chars()
-        .all(|c| c.is_whitespace() || c.is_ascii_digit() || "(),/".contains(c));
-    left == told || is_only_numbers(&left) || !is_bare
+    !is_only_dates(named.unwrap_or(text), named.is_some())
 }
 
-/// 날짜를 빈칸으로 바꾼 글.
-fn without_dates(letters: &[Letter]) -> Vec<Letter> {
+/// 날짜 하나와, '(2)' 같은 차례 하나를 나타내는 글자. 글에는 나오지 않는다.
+const DATE: char = '\0';
+const ORDER: char = '\u{1}';
+
+/// 이름 다음이 `2026.12.31`, `(2026.12.31/2027.01.01)`, `(2026.12.31), (2027.01.01)` 처럼 날짜뿐인가. 이름이 있으면 차례 `(2)` 가 하나 있어도 된다. 이 모양에 꼭 맞지 않으면 아니다.
+fn is_only_dates(text: &str, named: bool) -> bool {
+    // 작은 제목이면 끝에 쌍점이 붙어 있다.
+    let text = text.trim().trim_end_matches([':', '.', ',', ' ']);
+    // `(선행 작업 2026.12.31)` 의 닫는 괄호.
+    let opened = text.matches('(').count();
+    let text = text
+        .strip_suffix(')')
+        .filter(|_| text.matches(')').count() > opened)
+        .unwrap_or(text);
+    let mut left = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let order = rest
+            .strip_prefix('(')
+            .and_then(|inside| inside.split_once(')'))
+            .filter(|(inside, _)| {
+                let inside = inside.trim();
+                (1..3).contains(&inside.len()) && inside.chars().all(|c| c.is_ascii_digit())
+            });
+        rest = order.map_or_else(|| skip_first(rest), |(_, after)| after);
+        left.extend(Some(if order.is_some() { ORDER } else { c }).filter(|c| !c.is_whitespace()));
+    }
+    // 이어 적은 날짜와 괄호로 감싼 날짜를 하나로 줄인다.
+    let one = DATE.to_string();
+    let joined = [
+        format!("{DATE}{DATE}"),
+        format!("{DATE}/{DATE}"),
+        format!("{DATE},{DATE}"),
+        format!("({DATE})"),
+    ];
+    while let Some(found) = joined.iter().find(|joined| left.contains(joined.as_str())) {
+        left = left.replace(found.as_str(), &one);
+    }
+    left.contains(DATE) && left.matches(ORDER).count() <= usize::from(named) && left.chars().all(|c| [DATE, ORDER, ','].contains(&c))
+}
+
+fn skip_first(text: &str) -> &str {
+    let mut rest = text.chars();
+    rest.next();
+    rest.as_str()
+}
+
+/// 날짜를 `DATE` 하나와 빈칸으로 바꾼 글.
+fn with_dates_marked(letters: &[Letter]) -> Vec<Letter> {
     let mut left = letters.to_vec();
     let mut at = 0;
     while at < letters.len() {
@@ -439,6 +493,7 @@ fn without_dates(letters: &[Letter]) -> Vec<Letter> {
             continue;
         };
         left.iter_mut().skip(at).take(length).for_each(|one| one.shown = ' ');
+        left.iter_mut().skip(at).take(1).for_each(|one| one.shown = DATE);
         at += length;
     }
     left
@@ -805,6 +860,16 @@ mod tests {
             "선행 작업 2026. 12. 31. No. T99 완료 후 시작",
             "선행 작업 2026.12.31 (단, (99)번 작업 완료 후 시작)",
             "선행 작업 2026.13.31",
+            "선행 작업 (2026.12.31, 99)",
+            "선행 작업 (2026/12/31/99)",
+            "선행 작업 2026.12.31 99",
+            "선행 작업 (99 2026.12.31)",
+            "선행 작업 ((99) 2026.12.31)",
+            "선행 작업 (1), (2), (2026.12.31), 3",
+            "선행 (2) (2026.12.31)",
+            "선행 작업 2026.12.31 (끝: 작업 3.2.1 완료 후 착수)",
+            "선행 작업 (40.01.01)",
+            "선행 작업 (19.12.31)",
             "선행 작업 (2026.02.29)",
             "선행 작업 (2026/12/32)",
             "선행 작업 (01.02.28), (01.02.27)",
