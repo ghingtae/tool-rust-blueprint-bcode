@@ -317,28 +317,37 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
-    let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
-    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(told)
+    let named = written
+        .split_once(':')
+        .filter(|(name, _)| name.split_whitespace().count() < 2 || WAITS_FOR_WHAT.contains(&name.trim()));
+    // '선행: 없음' 다음의 항목이나 문단은 이어진 말이 아니다.
+    let first = shown(first_paragraph(sentence(told)));
+    let nothing = |text: &str| text.split_once(':').is_some_and(|(_, rest)| ["없음", "-"].contains(&rest.trim()));
+    named.is_some_and(|(_, rest)| !rest.trim().is_empty() && !nothing(&written) && !nothing(&first))
+        || has_like_an_id(&written)
+        || is_only_numbers(told)
 }
 
 /// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
 /// 번호 밖의 괄호는 설명이라 보지 않는다. 다음 문단이나 항목은 이어진 말이 아니다.
 fn is_only_numbers(told: &[Letter]) -> bool {
-    let told = trimmed(sentence(told));
-    let paragraph = take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()));
-    let (mut outside, mut inside, mut depth) = (String::new(), String::new(), 0_u32);
-    for c in shown(paragraph).chars() {
+    let (mut outside, mut inside, mut depth) = (String::new(), Vec::new(), 0_u32);
+    for c in shown(first_paragraph(trimmed(sentence(told)))).chars() {
         match (c, depth) {
-            ('(', _) => depth += 1,
+            ('(', _) => {
+                if depth == 0 {
+                    inside.push(String::new());
+                }
+                depth += 1;
+            }
             // `(선행 3.2.1)` 의 닫는 괄호.
             (')', 0) => break,
             (')', _) => depth -= 1,
             (_, 0) => outside.push(c),
-            _ => inside.push(c),
+            _ => inside.last_mut().into_iter().for_each(|one: &mut String| one.push(c)),
         }
         if "()".contains(c) {
             outside.push(' ');
-            inside.push(' ');
         }
     }
     let outside = outside.trim();
@@ -348,12 +357,22 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     if !outside.is_empty() {
         return outside.iter().all(|word| is_number(word));
     }
-    // `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
-    let what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
-    let inside = numbers(&what.fold(inside, |inside, what| inside.replace(what, " ")));
+    // `(1), (2) (남은 일: 서버)` 의 번호는 앞의 둘이다. `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
+    let names = || WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
+    let groups = inside
+        .into_iter()
+        .map(|one| numbers(&names().fold(one, |one, what| one.replace(what, " "))));
+    let told: Vec<String> = groups
+        .take_while(|words| !words.is_empty() && words.iter().all(|word| is_number(word)))
+        .flatten()
+        .collect();
     // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
-    let told = named.is_none() || inside.len() > 1 || inside.iter().any(|word| word.contains('.'));
-    told && !inside.is_empty() && inside.iter().all(|word| is_number(word))
+    !told.is_empty() && (named.is_none() || told.len() > 1 || told.iter().any(|word| word.contains('.')))
+}
+
+/// 다음 문단이나 항목 앞까지.
+fn first_paragraph(told: &[Letter]) -> &[Letter] {
+    take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
 }
 
 /// 잇는 말과 부호를 뺀 낱말들.
@@ -665,6 +684,12 @@ mod tests {
             "선행 (할 일 2)",
             "선행 작업 (1), (2)",
             "선행 작업 (1) 및 (2)",
+            // 뒤에 붙인 설명은 번호가 아니다.
+            "선행 작업 (1), (2) (남은 일: 서버)",
+            "선행 (조건 3.2.1) (남은 일: 서버)",
+            "선행 작업: 3.2.1",
+            "선행 할 일: 3.2.1",
+            "선행 할 일: 승인",
             "선행 작업 (3.2.1)",
             "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",

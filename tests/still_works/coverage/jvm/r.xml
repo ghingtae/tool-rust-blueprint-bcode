@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd"><report name="shop"><package name="ordering/domain"><class name="ordering/domain/PriceKt" sourcefilename="Price.kt"/><sourcefile name="Price.kt"><line nr="4" mi="0" ci="4" mb="0" cb="2"/><line nr="5" mi="2" ci="0" mb="0" cb="0"/></sourcefile></package></report>

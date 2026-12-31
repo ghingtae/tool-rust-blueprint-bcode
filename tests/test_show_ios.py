@@ -1,5 +1,6 @@
 """show 스킬의 ios.sh 가 남의 기기와 앱을 건드리지 않는지 가짜 xcrun, xcodebuild 로 확인한다."""
 
+import contextlib
 import json
 import os
 import plistlib
@@ -7,6 +8,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import unicodedata
@@ -555,20 +557,25 @@ class ShowIos(unittest.TestCase):
         slow.chmod(0o755)
         order = self.home / "order"
         env = os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "ORDER": str(order)}
-        run = lambda home: subprocess.Popen(
-            ["sh", str(SCRIPT), "open", str(self.project), "App"],
+        # 워크스페이스로 켜든 그 안의 프로젝트로 켜든 만든 앱의 자리는 같다.
+        run = lambda home, *given: subprocess.Popen(
+            ["sh", str(SCRIPT), "open", str(self.project), "App", *given],
             env=env | {"FAKE": str(home)},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
-        runs = [run(self.home), run(theirs)]
-        said = [one.communicate(timeout=60) for one in runs]
-        self.assertEqual([0, 0], [one.returncode for one in runs], said)
-        self.assertEqual(["시작", "끝", "옮김"] * 2, order.read_text().split())
-        self.assertIn("앱 org.Main\n", said[0][0])
-        self.assertIn("앱 org.Theirs\n", said[1][0])
-        self.assertEqual(1, sum("기다린다" in err for _, err in said), said)
+        (self.project / "App.xcworkspace").mkdir()
+        for mine, other in (((), ()), (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj"))):
+            with self.subTest(other):
+                order.unlink(missing_ok=True)
+                runs = [run(self.home, *mine), run(theirs, *other)]
+                said = [one.communicate(timeout=60) for one in runs]
+                self.assertEqual([0, 0], [one.returncode for one in runs], said)
+                self.assertEqual(["시작", "끝", "옮김"] * 2, order.read_text().split())
+                self.assertIn("앱 org.Main\n", said[0][0])
+                self.assertIn("앱 org.Theirs\n", said[1][0])
+                self.assertEqual(1, sum("기다린다" in err for _, err in said), said)
 
     def test_a_project_that_cannot_be_locked_is_told(self):
         """잠글 수 없는 디스크에서도 켜기는 하되, 기다리지 않는다는 것을 알린다."""
@@ -591,12 +598,28 @@ else:
         self.assertIn("기다리지 않는다", r.stderr)
 
     def test_a_project_that_cannot_be_listed_is_still_opened(self):
-        project = self.project / "App.xcodeproj"
-        project.chmod(0o111)
-        self.addCleanup(project.chmod, 0o755)
+        self.project.chmod(0o111)
+        self.addCleanup(self.project.chmod, 0o755)
         r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기다리지 않는다", r.stderr)
+
+    def test_a_program_the_build_left_does_not_keep_the_next_one_waiting(self):
+        """xcodebuild 는 끝난 뒤에도 남는 프로그램을 띄운다. 그것이 잠근 것을 물려받으면 끝날 때까지 풀리지 않는다."""
+        xcodebuild = self.home / "bin/xcodebuild"
+        left = self.home / "left"
+        xcodebuild.write_text(xcodebuild.read_text() + f'\nsleep 30 >/dev/null 2>&1 </dev/null &\necho $! >> "{left}"\n')
+
+        def stop():
+            for pid in left.read_text().split():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pid), signal.SIGKILL)
+
+        self.addCleanup(stop)
+        for _ in range(2):
+            r = self.ios("open", str(self.project), "App")
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertNotIn("기다린다", r.stderr)
 
     def test_a_run_that_was_stopped_does_not_keep_the_next_one_waiting(self):
         r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")

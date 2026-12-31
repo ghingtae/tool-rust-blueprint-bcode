@@ -96,9 +96,15 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
     let rule = "src/ordering/domain/rule.ts";
     service.write(rule, "export const a = 1\n")?;
     service.write("r.info", &lcov(&[(rule, 85, 15)]))?;
-    for (written, kept, below) in [
-        ("minimum = 90\n", "minimum = 90.0\n", "[floor]\ntotal = 85.0\ndomain = 85.0\n"),
-        ("minimum = 72.5\n", "minimum = 72.5\n", ""),
+    for (written, kept, below, used, lower) in [
+        (
+            "minimum = 90\n",
+            "minimum = 90.0\n",
+            "[floor]\ntotal = 85.0\ndomain = 85.0\n",
+            "85.0",
+            84,
+        ),
+        ("minimum = 72.5\n", "minimum = 72.5\n", "", "72.5", 72),
     ] {
         service.write(".githooks/coverage.toml", written)?;
         let (code, floor, shown) = service.run(&["floor", "r.info"])?;
@@ -112,7 +118,14 @@ fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Ch
         let (_, again, _) = service.run(&["floor", "r.info"])?;
         assert_eq!(floor, again);
         let (code, _, shown) = service.run(&["check", "r.info"])?;
-        assert_eq!(Some(0), code, "{shown}");
+        assert!(
+            code == Some(0) && shown.contains(&format!("통과 전체 85.0% (기준 {used}%)")),
+            "{shown}"
+        );
+        // 그 기준보다 조금만 낮아도 멈춘다.
+        service.write("low.info", &lcov(&[(rule, lower, 100 - lower)]))?;
+        let (code, _, shown) = service.run(&["check", "low.info"])?;
+        assert!(code == Some(1) && shown.contains(&format!("(기준 {used}%)")), "{shown}");
     }
     Ok(())
 }
@@ -170,6 +183,29 @@ fn a_report_that_lost_its_lines_is_not_measured() -> Check {
         service.write("r.info", &record.replace("LF:", "LF:x"))?;
         let (code, _, shown) = service.run(&["floor", "r.info"])?;
         assert!(code != Some(0) && shown.contains("읽지 못했다: LF:x"), "{file} {lines}: {shown}");
+    }
+    Ok(())
+}
+
+/// 우리가 세는 파일이 아니면 그 기록이 빠져도 비율은 맞다. Rust 는 `include!` 로 다른 이름의 파일도 부른다.
+#[test]
+fn a_record_that_was_lost_from_a_file_that_is_not_counted_does_not_stop() -> Check {
+    for (lang, file, text) in [("rust", "a.rs", "pub fn a() {}\n"), ("python", "a.py", "a = 1\n")] {
+        let service = Service::new(&[("src", lang)])?;
+        let path = format!("src/ordering/domain/{file}");
+        service.write(&path, text)?;
+        service.write("src/ordering/domain/extra.inc", text)?;
+        service.write("src/ordering/domain/test_b.py", text)?;
+        for other in [
+            "src/ordering/domain/extra.inc",
+            "src/ordering/domain/test_b.py",
+            "/usr/lib/other.py",
+        ] {
+            let record = |path: &str| format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n");
+            service.write("r.info", &format!("{}{}", lcov(&[(&path, 1, 0)]), record(other)))?;
+            let (code, _, shown) = service.run(&["floor", "r.info"])?;
+            assert_eq!(Some(0), code, "{other}: {shown}");
+        }
     }
     Ok(())
 }

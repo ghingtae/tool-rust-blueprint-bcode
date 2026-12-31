@@ -13,7 +13,7 @@ pub use config::{
     declare_root, nested_roots, no_roots, no_roots_of,
 };
 pub use coverage::{
-    CoverageRule, Group, GroupCoverage, Hits, Lines, MeasuredFile, Percent, RawCoverageRule, by_group, counts, emptiest,
+    CoverageRule, Group, GroupCoverage, Hits, Lines, Lost, MeasuredFile, Percent, RawCoverageRule, by_group, counts, emptiest,
     tests_that_are_routes,
 };
 pub use judge::judge;

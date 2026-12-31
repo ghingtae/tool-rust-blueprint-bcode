@@ -71,14 +71,23 @@ impl Lines {
 pub struct Hits {
     by_line: BTreeMap<u64, bool>,
     counts: Lines,
+    lost: Option<Lost>,
+}
+
+/// 보고서가 말한 모든 줄의 수(`told`)보다 적은 줄(`listed`)만 적혀 있다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lost {
+    pub told: usize,
+    pub listed: usize,
 }
 
 impl Hits {
     /// 줄 번호마다 지나갔는가.
-    pub fn by_line(by_line: BTreeMap<u64, bool>) -> Self {
+    pub fn by_line(by_line: BTreeMap<u64, bool>, lost: Option<Lost>) -> Self {
         Self {
             by_line,
             counts: Lines::default(),
+            lost,
         }
     }
 
@@ -86,7 +95,14 @@ impl Hits {
         Self {
             by_line: BTreeMap::new(),
             counts,
+            lost: None,
         }
+    }
+
+    /// 줄의 기록이 빠졌는가. 비어 있던 줄이 빠지면 다 덮은 것처럼 보인다.
+    /// Rust 와 Swift 의 llvm-cov 는 같은 줄을 함수마다 따로 세어 멀쩡한 보고서에서도 말한 수가 더 크다.
+    pub fn lost(&self, lang: Lang) -> Option<Lost> {
+        self.lost.filter(|_| !matches!(lang, Lang::Rust | Lang::Swift))
     }
 
     pub fn lines(&self) -> Lines {
@@ -105,6 +121,7 @@ impl Hits {
             *self.by_line.entry(number).or_default() |= hit;
         }
         self.counts = self.counts.or_better(other.counts);
+        self.lost = self.lost.or(other.lost);
         self
     }
 
@@ -542,7 +559,7 @@ mod tests {
 
     #[test]
     fn reports_of_one_file_add_up_in_any_order() {
-        let by_line = |lines: &[(u64, bool)]| Hits::by_line(lines.iter().copied().collect());
+        let by_line = |lines: &[(u64, bool)]| Hits::by_line(lines.iter().copied().collect(), None);
         let (one, two) = (by_line(&[(1, true), (2, false)]), by_line(&[(1, false), (2, true)]));
         let count = |covered, total| Hits::counts(Lines { covered, total });
         let add = |hits: [&Hits; 3]| hits.into_iter().fold(Hits::default(), |sum, more| sum.merge(more.clone())).lines();

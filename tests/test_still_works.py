@@ -1,0 +1,248 @@
+"""되던 것이 그대로 되고, 잡던 것을 그대로 잡는지 본다.
+
+고칠 때 만드는 테스트는 고치려던 것을 본다. 여기서는 고치지 않은 것을 본다.
+- `still_works/coverage/` 의 멀쩡한 보고서를 적어 둔 답과 견준다. Rust, Swift, TypeScript 는 진짜 도구가 낸 것이고 Python 과 JVM 은 모양대로 적은 것이다.
+- 바로 앞에 배포한 실행 파일에 같은 것을 넣어 결과를 견준다. 달라진 것은 막히게 됐든 통과하게 됐든 CHANGED 에 까닭을 적어야 한다.
+배포한 것에서 되던 것이 안 된다고 알려지면, 그 예를 여기에 더하고 고친다.
+"""
+
+import functools
+import io
+import itertools
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from test_wbs_xlsx import Book  # noqa: E402
+
+HARNESS = HERE.parent
+NOW = HARNESS / "bin/bcode"
+REPORTS = HERE / "still_works/coverage"
+
+# 배포한 버전 뒤에 일부러 바꾼 것. 버전마다 {이름의 앞부분: 까닭}. 다음 버전을 내면 그 버전의 것만 본다.
+CHANGED = {
+    "v0.6.1": {
+        "커버리지 rust": "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알던 것을 고쳤다",
+        "커버리지 python": "우리 코드가 아닌 파일의 기록이 빠진 것은 보지 않는다",
+        "할 일 선행: 없음 / 뒤에 항목": "기다리는 것이 없다고 바르게 적은 글을 막던 것을 고쳤다",
+        "할 일 선행 작업 (1), (2) (남은 일: 서버)": "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다",
+        "할 일 선행 할 일: 3.2.1": "두 낱말로 된 이름에 쌍점을 붙이면 번호만 적은 것을 놓쳤다",
+    }
+}
+
+# 멀쩡한 글. 선행이라는 말이 있어도 기다린다는 뜻이 아니거나, 번호를 바로 적었다.
+FINE = [
+    "선행 T2",
+    "선행 T2, X1",
+    "선행 T2 및 X1 (남은 일: 서버)",
+    "선행 연구",
+    "선행 작업 (2)",
+    "선행 작업 (초안) (3.2.1)",
+    "선행 3.2(초안) 절",
+    "선행 3.2 절 정리",
+    "선행: 없음",
+    "배포와 선행 작업을 본다",
+    "`선행:`",
+    "`선행 3.2.1` 을 고친다",
+    "3.2.1 절을 옮긴다",
+    "끝: 표가 나온다. 선행 T2",
+]
+# 기다리는 것을 잘못 적은 글.
+WRONG = ["선행:", "선행 작업:", "선행 3.2.1", "선행 (1), (2)", "선행 작업 (3.2.1)", "선행 t2", "선행 T2 와 서버", "선행 조건: 승인", "선행 연구: 논문 셋", "**선행:**"]
+WRONG += ["선행 작업 (1), (2) (남은 일: 서버)", "선행 할 일: 3.2.1"]
+PLACES = {
+    "첫 줄": "- [ ] T1 나. {}\n",
+    "다음 줄": "- [ ] T1 나\n  {}\n",
+    "문단": "- [ ] T1 나\n\n  {}\n",
+    "항목": "- [ ] T1 나\n  - {}\n",
+    "뒤에 항목": "- [ ] T1 나. {}\n  - 비고: 검토\n",
+    "작은 제목": "- [ ] T1 나\n  ### 참고\n  {}\n",
+    "제목": "- [ ] T1 나\n  ### {}\n",
+    "인용": "- [ ] T1 나\n  > {}\n",
+    "인용한 HTML": "- [ ] T1 나\n  > <p>라\n  > {}</p>\n",
+    "HTML": "- [ ] T1 나\n\n  <p>{}</p>\n",
+    "코드": "- [ ] T1 나\n\n  ```\n  {}\n  ```\n",
+    "작업 밖": "{}\n\n- [ ] T1 나\n",
+}
+
+
+def clean_env(**more):
+    return {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHEAD_", "BCODE_"))} | more
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], cwd=HARNESS, env=clean_env(), capture_output=True)
+    if r.returncode:
+        raise AssertionError(r.stderr.decode())
+    return r.stdout
+
+
+def last_released():
+    """배포 태그에는 실행 파일이 들어 있다. 소스 태그(src-v)에는 없다."""
+    tags = [tag for tag in git("tag", "-l", "v*").decode().split() if re.fullmatch(r"v\d+\.\d+\.\d+", tag)]
+    if not tags:
+        raise AssertionError("배포 태그가 없어 앞 버전과 견주지 못한다. git fetch origin --tags 를 한다")
+    return max(tags, key=lambda tag: [int(n) for n in tag[1:].split(".")])
+
+
+def unpack(tag, into):
+    name = f"bin/bcode-{platform.system()}-{platform.machine()}"
+    parts = [part for part in git("ls-tree", "--name-only", tag).decode().split("\n") if part and part != "bin"]
+    with tarfile.open(fileobj=io.BytesIO(git("archive", tag, "bin/bcode", name, *parts))) as archive:
+        archive.extractall(into, filter="data")
+    # 배포한 것에는 TypeScript 를 읽는 데 쓰는 npm 패키지가 들어 있지 않다.
+    (into / "node_modules").symlink_to(HARNESS / "node_modules")
+    return into
+
+
+def run(bcode, *args, cwd):
+    # 업데이트 알림처럼 사람의 폴더를 보는 것이 결과를 바꾸지 않게 한다.
+    r = subprocess.run([str(bcode), *map(str, args)], cwd=cwd, env=clean_env(HOME=str(cwd)), capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def coverage(bcode, name):
+    """보고서마다 재서 나온 말. 실패하면 까닭까지."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp).resolve() / name
+        shutil.copytree(REPORTS / name, repo)
+        (repo / ".githooks").mkdir()
+        (repo / ".githooks/coverage.toml").write_text("minimum = 80\n")
+        said = []
+        for report in sorted(repo.glob("r.*")):
+            report.write_text(report.read_text().replace("@HERE@", str(repo)))
+            for what in ("check", "floor"):
+                code, out, err = run(bcode, "coverage", what, report.name, cwd=repo)
+                # 기준 파일에 붙이는 설명은 고쳐도 된다.
+                told = [line for line in f"{out}{err}".splitlines() if line and not line.startswith("#")]
+                said += [f"{report.name} {what} {code}", *told]
+    return "\n".join(said).replace(str(repo), "@HERE@") + "\n"
+
+
+def wbs(bcode, text):
+    """엑셀의 작업들. 만들지 않았으면 멈췄다는 것만 본다. 까닭을 적은 말은 고쳐도 된다."""
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "t.md").write_text(text)
+        code, _, err = run(bcode, "wbs", "xlsx", "t.md", "t.xlsx", cwd=tmp)
+        return Book(Path(tmp) / "t.xlsx").rows("WBS") if code == 0 else f"멈춤 {code}" if "wbs: " in err else err
+
+
+def check(bcode, name):
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp).resolve() / name
+        shutil.copytree(HERE / "fixtures" / name, repo, symlinks=True)
+        code, out, err = run(bcode, "check", cwd=repo)
+    return code, out, err
+
+
+def everything():
+    """이름과, 실행 파일을 받아 결과를 내는 것."""
+    for report in sorted(REPORTS.iterdir()):
+        yield f"커버리지 {report.name}", functools.partial(coverage, name=report.name)
+    for told, (place, text) in itertools.product(FINE + WRONG, PLACES.items()):
+        yield f"할 일 {told} / {place}", functools.partial(wbs, text=f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
+    for fixture in sorted((HERE / "fixtures").iterdir()):
+        yield f"구조 {fixture.name}", functools.partial(check, name=fixture.name)
+
+
+def differences(before, now):
+    cases = list(everything())
+    with ThreadPoolExecutor(4) as pool:
+        olds, news = (list(pool.map(lambda case, bcode=bcode: case[1](bcode), cases)) for bcode in (before, now))
+    return {name: (old, new) for (name, _), old, new in zip(cases, olds, news, strict=True) if old != new}
+
+
+class StillWorks(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.tag = last_released()
+        cls.before = unpack(cls.tag, Path(tmp.name).resolve() / "앞 버전")
+
+    def test_reports_that_are_fine_are_measured(self):
+        for report in sorted(REPORTS.iterdir()):
+            with self.subTest(report.name):
+                self.assertEqual((HERE / "still_works" / f"{report.name}.txt").read_text(), coverage(NOW, report.name))
+
+    def test_words_that_do_not_wait_do_not_stop_the_list(self):
+        for told, (place, text) in itertools.product(FINE, PLACES.items()):
+            # 작은 제목 아래의 선행과 번호 뒤에 이어진 글은 일부러 받지 않고, HTML 안의 ` 는 코드가 아니다.
+            if ("선행 T2" in told and ("제목" in place or place == "뒤에 항목")) or ("`" in told and "HTML" in place):
+                continue
+            with self.subTest(told=told, place=place):
+                self.assertIsInstance(wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n"), dict)
+
+    def test_a_wait_that_was_written_wrong_stops_the_list(self):
+        for told, (place, text) in itertools.product(WRONG, PLACES.items()):
+            if place not in ("코드", "작업 밖"):
+                with self.subTest(told=told, place=place):
+                    self.assertEqual("멈춤 1", wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n"))
+
+    def test_nothing_else_changed_since_the_last_release(self):
+        changed = CHANGED.get(self.tag, {})
+        used = set()
+        for name, (old, new) in differences(self.before / "bin/bcode", NOW).items():
+            why = [start for start in changed if name.startswith(start)]
+            used.update(why)
+            with self.subTest(name):
+                self.assertTrue(why, f"{self.tag} 와 다르다. 일부러 바꿨으면 CHANGED 에 까닭을 적는다\n앞: {old}\n지금: {new}")
+        self.assertEqual(set(changed), used, "달라지지 않은 것이 CHANGED 에 있다")
+
+    def test_a_repo_set_up_by_the_last_release_keeps_committing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, remote = Path(tmp) / "내 레포", Path(tmp) / "remote.git"
+            (repo / "src/ordering/domain").mkdir(parents=True)
+            who = {f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+            env = clean_env(HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", BCODE_HOME=str(self.before), **who)
+
+            def do(*args, fails=False):
+                r = subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(fails, r.returncode != 0, f"{args}\n{r.stdout}{r.stderr}")
+                return r.stdout + r.stderr
+
+            def commit(name, text, **how):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(text)
+                do("git", "add", "-A")
+                return do("git", "commit", "-qm", "x", **how)
+
+            (repo / "archcheck.toml").write_text('contexts = ["ordering"]\n[[root]]\npath = "src"\nlang = "python"\n')
+            measured = 'cp report.info "$BCODE_COVERAGE/"'
+            do("git", "init", "-q", "-b", "main")
+            do("git", "init", "-q", "--bare", str(remote))
+            do("sh", str(self.before / "scripts/git_hooks.sh"), "install", ".", "--lint", "true", "--test", measured, "--build", "true")
+            (repo / ".githooks/coverage.toml").write_text("minimum = 80\n")
+            report = "SF:src/ordering/domain/a.py\nDA:1,1\nDA:2,{}\nLF:2\nLH:1\nend_of_record\n"
+            (repo / "report.info").write_text(report.format(1))
+            commit("src/ordering/domain/a.py", "def a():\n    return 1\n")
+            # 플러그인만 새 버전이 되고 레포의 훅은 옛것이다. 그 뒤에 훅도 올린다.
+            env["BCODE_HOME"] = str(HARNESS)
+            for step in ("플러그인만", "훅까지"):
+                with self.subTest(step):
+                    if step == "훅까지":
+                        do("sh", str(HARNESS / "scripts/git_hooks.sh"), "install", ".")
+                    commit(f"notes/{step}.txt", step)
+                    do("git", "push", "-q", str(remote), "HEAD:main")
+                    self.assertIn("A01", commit("src/ordering/oops/x.py", "x = 1\n", fails=True))
+                    shutil.rmtree(repo / "src/ordering/oops")
+                    self.assertIn("모자람 전체 50.0%", commit("report.info", report.format(0), fails=True))
+                    (repo / "report.info").write_text(report.format(1))
+                    do("git", "add", "-A")
+
+
+if __name__ == "__main__":
+    unittest.main()
