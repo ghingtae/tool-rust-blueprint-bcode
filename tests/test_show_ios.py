@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -577,6 +578,8 @@ class ShowIos(unittest.TestCase):
             ((), ()),
             (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj")),
             (("--", "-project", "App.xcodeproj"), ("--", "-project", "링크/App.xcodeproj")),
+            # 켜는 파일도 놓인 폴더도 다르고, 링크를 풀어야 같은 폴더다.
+            (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "링크/App.xcodeproj")),
             (("--", "-project", "내 앱\n/App.xcodeproj"),) * 2,
             # 다른 폴더에서 켠다.
             (("--", "-project", "App.xcodeproj"), ("--", "-project", str(self.project / "App.xcodeproj"))),
@@ -629,26 +632,31 @@ else:
         self.waits_for_the_project()
 
     def waits_for_the_project(self):
-        order = self.home / "order"
+        order, said = self.home / "order", self.home / "said"
         held = os.open(self.project / "App.xcodeproj", os.O_RDONLY)
-        try:
-            fcntl.flock(held, fcntl.LOCK_EX)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with said.open("w") as err:
             run = subprocess.Popen(
                 ["sh", str(SCRIPT), "open", str(self.project), "App", "--", "-project", "App.xcodeproj"],
                 env=os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "FAKE": str(self.home), "ORDER": str(order)},
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                stdout=subprocess.DEVNULL,
+                stderr=err,
             )
-            self.assertIn("끝나기를 기다린다", run.stderr.readline())
+        try:
+            end = time.monotonic() + 30
+            while "끝나기를 기다린다" not in said.read_text() and time.monotonic() < end and run.poll() is None:
+                time.sleep(0.1)
+            self.assertIn("끝나기를 기다린다", said.read_text())
             # 말만 하고 빌드를 시작하지 않는지 본다. 기다리지 않으면 바로 시작한다.
             with self.assertRaises(subprocess.TimeoutExpired):
                 run.wait(timeout=3)
             self.assertFalse(order.exists())
         finally:
-            os.close(held)
-        _, err = run.communicate(timeout=60)
-        self.assertEqual(0, run.returncode, err)
+            fcntl.flock(held, fcntl.LOCK_UN)
+            # 잠금이 풀리면 스스로 끝나며 만든 기기를 치운다.
+            run.wait(timeout=60)
+        self.assertEqual(0, run.returncode, said.read_text())
         self.assertIn("시작", order.read_text())
 
     def test_a_project_that_cannot_be_read_is_told(self):
