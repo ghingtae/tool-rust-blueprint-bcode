@@ -112,6 +112,8 @@ case "$*" in
   # 빌드해야 앱이 생긴다.
   *" build")
     [ -z "$BROKEN_BUILD" ] || { echo "a.swift:1: error: 틀렸다"; exit 65; }
+    # 진짜 xcodebuild 처럼, 같은 자리에 두 빌드가 함께 쓴다.
+    if [ -n "$ORDER" ]; then echo 시작 >> "$ORDER"; sleep 1; echo 끝 >> "$ORDER"; fi
     cp -R "$FAKE/made/." "$FAKE/build path"
     [ ! -e "$FAKE/settings after" ] || cp "$FAKE/settings after" "$FAKE/settings" ;;
 esac
@@ -537,6 +539,39 @@ class ShowIos(unittest.TestCase):
                 self.assertIn("앱 org.Main\n", r.stdout, r.stderr)
                 self.assertEqual("org.Main", (self.home / "installed").read_text())
                 (self.home / "devices").write_text(json.dumps([self.theirs]))
+
+    def test_two_runs_of_one_project_build_one_after_the_other(self):
+        """빌드가 끝나고 앱을 옮기기 전에 다른 실행의 앱이 그 자리에 오면, 남의 앱을 켠다."""
+        # 시뮬레이터는 실행마다 따로이고, 프로젝트와 만든 앱의 자리는 같다.
+        theirs = self.home / "다른 실행"
+        shutil.copytree(self.home / "made", theirs / "made")
+        for name in ("devices", "settings"):
+            shutil.copy(self.home / name, theirs / name)
+        (theirs / "build path").symlink_to(self.home / "build path")
+        (theirs / "made/Main/Main.app/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.Theirs"}))
+        order = self.home / "order"
+        env = os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "ORDER": str(order)}
+        run = lambda home: subprocess.Popen(
+            ["sh", str(SCRIPT), "open", str(self.project), "App"],
+            env=env | {"FAKE": str(home)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        runs = [run(self.home), run(theirs)]
+        said = [one.communicate(timeout=60) for one in runs]
+        self.assertEqual([0, 0], [one.returncode for one in runs], said)
+        self.assertEqual(["시작", "끝", "시작", "끝"], order.read_text().split())
+        self.assertIn("앱 org.Main\n", said[0][0])
+        self.assertIn("앱 org.Theirs\n", said[1][0])
+        self.assertEqual(1, sum("기다린다" in err for _, err in said), said)
+
+    def test_a_run_that_was_stopped_does_not_keep_the_next_one_waiting(self):
+        r = self.ios("open", str(self.project), "App", BROKEN_BUILD="1")
+        self.assertNotEqual(0, r.returncode)
+        r = self.ios("open", str(self.project), "App")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("기다린다", r.stderr)
 
     def test_a_scheme_that_cannot_be_read_is_not_taken_for_none(self):
         scheme = self.schemes / "App.xcscheme"

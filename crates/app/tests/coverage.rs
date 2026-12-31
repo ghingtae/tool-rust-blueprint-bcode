@@ -89,6 +89,53 @@ fn an_empty_screen_fails_even_when_the_whole_is_enough() -> Check {
     Ok(())
 }
 
+/// 바닥을 다시 재도 사람이 정한 기준은 그대로다.
+#[test]
+fn the_minimum_that_was_written_is_kept_when_the_floor_is_measured_again() -> Check {
+    let service = Service::new(&[("src", "typescript")])?;
+    let rule = "src/ordering/domain/rule.ts";
+    service.write(rule, "export const a = 1\n")?;
+    service.write("r.info", &lcov(&[(rule, 85, 15)]))?;
+    for (written, kept) in [("minimum = 90\n", "minimum = 90.0\n"), ("minimum = 72.5\n", "minimum = 72.5\n")] {
+        service.write(".githooks/coverage.toml", written)?;
+        let (code, floor, shown) = service.run(&["floor", "r.info"])?;
+        assert_eq!(Some(0), code, "{shown}");
+        assert!(floor.contains(kept), "{floor}");
+    }
+    Ok(())
+}
+
+/// 줄의 기록이 빠진 보고서로 재면 비지 않은 것처럼 보인다.
+#[test]
+fn a_report_that_lost_its_lines_is_not_measured() -> Check {
+    let service = Service::new(&[("src", "typescript"), ("api/src", "python"), ("core/src", "rust")])?;
+    let (screen, api, core) = (
+        "src/ordering/domain/rule.ts",
+        "api/src/ordering/domain/a.py",
+        "core/src/ordering/domain/a.rs",
+    );
+    for path in [screen, api] {
+        service.write(path, "a = 1\n")?;
+    }
+    service.write(core, "fn a() {}\n")?;
+    let whole = |path: &str, lines: &str, total: u32| format!("SF:{path}\n{lines}LF:{total}\nLH:1\nend_of_record\n");
+    for (path, lines, total, wanted) in [
+        (screen, "DA:1,1\nDA:2,0\n", 2, true),
+        (screen, "DA:1,1\n", 2, false),
+        (api, "DA:1,1\n", 2, false),
+        // 적은 것보다 줄이 많으면 잃은 것이 없다.
+        (screen, "DA:1,1\nDA:2,0\n", 1, true),
+        // llvm-cov 는 같은 줄을 함수마다 따로 세어 합계가 더 크다.
+        (core, "DA:1,1\n", 2, true),
+    ] {
+        service.write("r.info", &whole(path, lines, total))?;
+        let (code, _, shown) = service.run(&["floor", "r.info"])?;
+        let lost = shown.contains("줄의 기록이 빠졌다");
+        assert!(lost != wanted && (wanted || code != Some(0)), "{path} {lines}: {code:?} {shown}");
+    }
+    Ok(())
+}
+
 /// 앱과 서버, Gradle 의 모듈처럼 프로젝트가 여럿인 레포.
 #[test]
 fn reports_of_several_projects_are_matched_to_their_own_files() -> Check {

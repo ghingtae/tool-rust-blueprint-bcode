@@ -98,10 +98,20 @@ impl<'a> Record<'a> {
     }
 }
 
+/// 적어 둔 모든 줄의 수(`LF`)보다 줄의 기록이 적은가. 비어 있던 줄이 빠졌으면 다 덮은 것처럼 보인다.
+/// Rust 와 Swift 의 llvm-cov 는 같은 줄을 함수마다 따로 세어 멀쩡한 보고서에서도 `LF` 가 더 크다.
+fn lost_lines(path: &str, line: &str, listed: u64) -> bool {
+    let total = line.strip_prefix("LF:").and_then(|n| n.trim().parse::<u64>().ok());
+    let by_llvm = [".rs", ".swift"].iter().any(|end| path.ends_with(end));
+    !by_llvm && total.is_some_and(|total| total > listed)
+}
+
 /// 한 파일이 여러 번 나올 수 있다(테스트 실행마다 하나). 줄마다 한 번이라도 지나갔으면 덮은 것이다.
 fn lcov(text: &str) -> Result<Vec<Reported>, String> {
     let mut files: BTreeMap<&str, Record> = BTreeMap::new();
     let mut current = None;
+    // 지금 파일에서 읽은 `DA` 의 수.
+    let mut listed = 0;
     for line in text.lines() {
         if let Some(path) = line.strip_prefix("SF:") {
             if current.is_some() {
@@ -109,6 +119,7 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
             }
             files.entry(path).or_default();
             current = Some(path);
+            listed = 0;
         } else if line == "end_of_record" {
             current = None;
         } else if let Some(data) = line.strip_prefix("DA:") {
@@ -120,6 +131,11 @@ fn lcov(text: &str) -> Result<Vec<Reported>, String> {
                 return Err(format!("LCOV 의 줄을 읽지 못했다: {line}"));
             };
             *record.lines.entry(number).or_default() |= hits > 0.0;
+            listed += 1;
+        } else if let Some(path) = current.filter(|path| lost_lines(path, line, listed)) {
+            return Err(format!(
+                "LCOV 에서 줄의 기록이 빠졌다. {line} 인데 DA 는 {listed}개다. 테스트를 다시 돌려 보고서를 새로 만든다: {path}"
+            ));
         } else if let Some(record) = current.and_then(|path| files.get_mut(path)) {
             record.read_start(line);
         }
