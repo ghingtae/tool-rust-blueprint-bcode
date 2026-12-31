@@ -97,7 +97,19 @@ pub fn measure(
         if counted().next().is_none() {
             continue;
         }
-        add(&mut measured, port, &workspace, &sources, reported)?;
+        let found = matched(port, &workspace, &sources, reported)?;
+        for (path, hits) in &found {
+            let source = sources.iter().find(|source| source.counted && source.path == **path);
+            if let Some(Lost { told, listed }) = source.and_then(|source| hits.lost(source.lang)) {
+                return Err(unreadable(format!(
+                    "LCOV 에서 줄의 기록이 빠졌다. LF:{told} 인데 기록한 줄은 {listed}개다. 테스트를 다시 돌려 보고서를 새로 만든다: {path}"
+                )));
+            }
+        }
+        for (path, hits) in found {
+            let before: Hits = measured.remove(path).unwrap_or_default();
+            measured.insert(path, before.merge(hits));
+        }
     }
     let mut files = Vec::new();
     let mut unmeasured = Vec::new();
@@ -106,12 +118,6 @@ pub fn measure(
         let unreadable = |why| CoverageError::Unreadable(format!("{} 를 읽을 수 없다: {why}", source.path));
         let tests = port.inline_tests(source.lang, &text).map_err(unreadable)?;
         let hits = measured.remove(source.path.as_str()).map(|hits: Hits| hits.without(&tests));
-        if let Some(Lost { told, listed }) = hits.as_ref().and_then(|hits| hits.lost(source.lang)) {
-            return Err(CoverageError::Unreadable(format!(
-                "LCOV 에서 줄의 기록이 빠졌다. LF:{told} 인데 기록한 줄은 {listed}개다. 테스트를 다시 돌려 보고서를 새로 만든다: {}",
-                source.path
-            )));
-        }
         // TypeScript 의 도구(V8, Istanbul)는 부르지 않은 파일도 읽어, 줄도 함수도 분기도 없으면 이름만 적는다. 빈 클래스와 다시 내보내기가 그렇다.
         // 다른 언어에서 줄이 하나도 없는 파일은 재지 못한 것이다.
         if source.lang == Lang::TypeScript && hits.as_ref().is_some_and(|hits| hits.lines().total == 0) {
@@ -313,14 +319,13 @@ fn group_of(segments: &Segments, workspace: &Workspace, index: usize) -> Option<
     Group::of(&locate_file(segments, &workspace.declared, lang).ok()?)
 }
 
-/// 보고서 하나를 소스와 맞춰 더한다. 소스가 아닌 파일은 버린다.
-fn add<'s>(
-    measured: &mut BTreeMap<&'s str, Hits>,
+/// 보고서 하나를 소스와 맞춘다. 소스가 아닌 파일은 버린다.
+fn matched<'s>(
     port: &dyn CoveragePort,
     workspace: &Workspace,
     sources: &'s [Source],
     reported: Vec<Reported>,
-) -> Result<(), CoverageError> {
+) -> Result<Vec<(&'s str, Hits)>, CoverageError> {
     let known: BTreeMap<String, &str> = sources
         .iter()
         .flat_map(|source| {
@@ -359,11 +364,7 @@ fn add<'s>(
     if !packaged.is_empty() {
         found.extend(by_package(port, sources, packaged)?);
     }
-    for (path, hits) in found {
-        let before = measured.remove(path).unwrap_or_default();
-        measured.insert(path, before.merge(hits));
-    }
-    Ok(())
+    Ok(found)
 }
 
 /// 도구는 링크를 푼 경로를 적기도 한다(macOS 의 /tmp 와 /private/tmp).

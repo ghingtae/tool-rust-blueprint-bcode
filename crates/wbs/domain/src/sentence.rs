@@ -166,7 +166,7 @@ impl Words {
             let told = sentence(skip(&self.0, from));
             let end = from + told.len();
             if begins(skip(&self.0, end), UNTIL)
-                && is_what(&shown(told))
+                && WAITS_FOR_WHAT.contains(&shown(told).trim())
                 && let Some(between) = words.0.get_mut(end - 1).filter(|one| is_space(one))
             {
                 *between = Letter::new(':', false);
@@ -307,16 +307,16 @@ fn is_a_wait(told: &[Letter]) -> bool {
     !nothing && (has_id(sentence(told)) || means_to_wait(told))
 }
 
-/// '선행: 없음', '선행 작업: 없음 (신규 프로젝트)'. 작은 제목이면 끝에 쌍점이 붙어 있다.
+/// '선행: 없음', '선행 작업: 없음 (신규 프로젝트)' 뿐인가. 다른 말이나 번호가 섞였으면 아니다. 작은 제목이면 끝에 쌍점이 붙어 있다.
 fn says_nothing(told: &str) -> bool {
-    let rest = told.split_once(':').map_or("", |(_, rest)| rest);
-    let rest = rest.split('(').next().unwrap_or("");
-    rest.trim_matches(|c: char| c.is_whitespace() || c == ':') == "없음"
-}
-
-/// 무엇을 기다리는지를 이르는 말인가. 사이의 빈칸이 몇 칸이든 같다.
-fn is_what(name: &str) -> bool {
-    WAITS_FOR_WHAT.contains(&one_space(name).as_str())
+    let nothing = told
+        .split_once(':')
+        .filter(|(name, _)| WAITS_FOR_WHAT.contains(&one_space(name).as_str()))
+        .and_then(|(_, rest)| rest.trim().strip_prefix("없음"))
+        .map(|rest| rest.trim_end_matches(|c: char| c.is_whitespace() || c == ':').trim_start());
+    let why = nothing.and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'));
+    // `(선행: 없음)` 은 닫는 괄호만 남는다.
+    nothing.is_some_and(|rest| ["", ")"].contains(&rest)) || why.is_some_and(|why| !why.contains(['(', ')']) && !has_like_an_id(why))
 }
 
 fn one_space(text: &str) -> String {
@@ -329,18 +329,14 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
     let told = told.trim_end();
     let new_sentence = take(letters, at).iter().rfind(|one| !is_space(one)).and_then(plain) == Some('.');
     let name = told.strip_suffix(':').or(new_sentence.then_some(told));
-    name.is_some_and(is_what)
+    name.is_some_and(|name| WAITS_FOR_WHAT.contains(&name.trim()))
 }
 
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
 fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
-    let named = written
-        .split_once(':')
-        .filter(|(name, _)| name.split_whitespace().count() < 2 || is_what(name));
-    named.is_some_and(|(_, rest)| !["", "-"].contains(&rest.trim()) && !says_nothing(&written))
-        || has_like_an_id(&written)
-        || is_only_numbers(told)
+    let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
+    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(told)
 }
 
 /// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
@@ -368,7 +364,8 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     let outside = one_space(&outside);
     let mut what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
     let named = what.find_map(|what| outside.strip_prefix(what));
-    let outside = numbers(named.unwrap_or(&outside));
+    // '선행 할 일: 3.2.1' 의 쌍점.
+    let outside = numbers(named.unwrap_or(&outside).trim_start_matches([' ', ':']));
     if !outside.is_empty() {
         return outside.iter().all(|word| is_number(word));
     }
@@ -377,13 +374,15 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     let groups = inside
         .into_iter()
         .map(|one| numbers(&names().fold(one_space(&one), |one, what| one.replace(what, " "))));
-    let told: Vec<String> = groups
-        .filter(|words| !words.is_empty())
-        .take_while(|words| words.iter().all(|word| is_number(word)))
-        .flatten()
-        .collect();
+    // 처음이 번호면 번호를 늘어놓은 것이다. 사이의 설명은 건너뛴다. '선행 작업 (초안) (3.2.1)' 은 여느 말이다.
+    let all_numbers = |words: &Vec<String>| words.iter().all(|word| is_number(word));
+    let mut groups = groups.filter(|words| !words.is_empty()).peekable();
+    if !groups.peek().is_some_and(all_numbers) {
+        return false;
+    }
+    let told: Vec<String> = groups.filter(all_numbers).flatten().collect();
     // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
-    !told.is_empty() && (named.is_none() || told.len() > 1 || told.iter().any(|word| word.contains('.')))
+    named.is_none() || told.len() > 1 || told.iter().any(|word| word.contains('.'))
 }
 
 /// 다음 문단이나 항목 앞까지.
@@ -705,7 +704,9 @@ mod tests {
             "선행 (조건 3.2.1) (남은 일: 서버)",
             "선행 작업: 3.2.1",
             "선행 할 일: 3.2.1",
-            "선행 할 일: 승인",
+            "선행 작업 (1) (서버), (2) (앱)",
+            "선행: 없음 (신규) 및 T99",
+            "선행 T99: 없음",
             "선행 작업 (3.2.1)",
             "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",

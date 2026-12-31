@@ -197,7 +197,20 @@ fn a_lost_line_is_told_whichever_report_lost_it() -> Check {
     service.write("lost.info", &format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"))?;
     for reports in [["lost.info", "whole.info"], ["whole.info", "lost.info"]] {
         let (code, _, shown) = service.run(&["floor", reports[0], reports[1]])?;
-        assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{reports:?}: {shown}");
+        assert!(
+            code != Some(0) && shown.contains("lost.info 를 읽을 수 없다") && shown.contains("줄의 기록이 빠졌다"),
+            "{reports:?}: {shown}"
+        );
+    }
+    // 한 보고서에 같은 파일이 두 번 나와도 같다.
+    let (whole, lost) = (
+        format!("SF:{path}\nDA:1,1\nLF:1\nend_of_record\n"),
+        format!("SF:{path}\nDA:1,1\nLF:2\nend_of_record\n"),
+    );
+    for both in [format!("{whole}{lost}"), format!("{lost}{whole}")] {
+        service.write("both.info", &both)?;
+        let (code, _, shown) = service.run(&["floor", "both.info"])?;
+        assert!(code != Some(0) && shown.contains("줄의 기록이 빠졌다"), "{both}: {shown}");
     }
     Ok(())
 }

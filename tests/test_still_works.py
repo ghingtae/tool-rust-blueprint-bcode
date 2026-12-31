@@ -36,9 +36,9 @@ CHANGED = {
         (r"커버리지 rust", "멈춤", "됨", "include! 로 부른 extra.inc 의 기록을 빠진 것으로 잘못 알았다"),
         (r"커버리지 python", "멈춤", "됨", "우리 코드가 아닌 파일의 기록이 빠져도 막았다"),
         (r"할 일 선행( .+)?: 없음", "멈춤", "됨", "기다리는 것이 없다고 바르게 적었는데, 설명이나 다음 항목이 있으면 막았다"),
-        (r"할 일 `선행:` / 제목과 항목", "멈춤", "됨", "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
-        (r"할 일 선행 할  ?일(:| 3|\W+3)", "됨", "멈춤", "두 낱말로 된 이름이면 비어 있거나 잘못 적은 것을 놓쳤다"),
-        (r"할 일 선행 작업 \(1\), \(2\) \(남은 일: 서버\)", "됨", "멈춤", "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다"),
+        (r"할 일 .* / 코드 제목 아래|할 일 `선행:` / 제목과 항목", "멈춤", "됨", "코드로 적으라고 하면서 코드로 적은 제목을 막았다"),
+        (r"할 일 선행 할  ?일\W+3", "됨", "멈춤", "두 낱말로 된 이름이면 번호를 잘못 적은 것을 놓쳤다"),
+        (r"할 일 선행 작업 \(1\)(, \(2\) \(남은 일: 서버\)| \(서버\), \(2\) \(앱\))", "됨", "멈춤", "뒤에 설명을 붙이면 번호만 적은 것을 놓쳤다"),
     ]
 }
 
@@ -62,10 +62,14 @@ FINE = [
 # '선행' 과 함께 무엇을 기다리는지를 이르는 말. sentence.rs 의 WAITS_FOR_WHAT 과 같다.
 NAMES = ["", " 작업", " 조건", " 업무", " 과제", " 태스크", " 항목", " 할 일", " 할  일"]
 FINE += [f"선행{name}: 없음{more}" for name in NAMES for more in ("", ".", " (신규 프로젝트)")]
+# 막을지 말지 정할 수 없어 앞 버전과만 견주는 글. '-' 다음 줄의 글은 그 값일 수 있고, '선행 할 일: 승인' 은 여느 말일 수 있다.
+EITHER = [f"선행{name}: -" for name in NAMES] + [f"선행{name}:{told}" for name in NAMES[-2:] for told in ("", " 승인")]
 # 기다리는 것을 잘못 적은 글.
 WRONG = ["선행:", "선행 작업:", "선행 3.2.1", "선행 (1), (2)", "선행 작업 (3.2.1)", "선행 t2", "선행 T2 와 서버", "선행 조건: 승인", "선행 연구: 논문 셋", "**선행:**"]
 WRONG += ["선행 작업 (1), (2) (남은 일: 서버)", "선행 (작업) (1), (2)", "선행 (조건) (3.2.1)"]
-WRONG += [f"선행{name}{told}" for name in NAMES for told in (":", ": 3.2.1", " 3.2.1", " (3.2.1)", ": 승인")]
+WRONG += [f"선행{name}{told}" for name in NAMES for told in (": 3.2.1", " 3.2.1", " (3.2.1)")]
+WRONG += [f"선행{name}{told}" for name in NAMES[:-2] for told in (":", ": 승인")]
+WRONG += ["선행 작업 (1) (서버), (2) (앱)", "선행: 없음 (신규) 및 T99", "선행 T99: 없음"]
 PLACES = {
     "첫 줄": "- [ ] T1 나. {}\n",
     "다음 줄": "- [ ] T1 나\n  {}\n",
@@ -77,11 +81,20 @@ PLACES = {
     "작은 제목": "- [ ] T1 나\n  ### 참고\n  {}\n",
     "제목": "- [ ] T1 나\n  ### {}\n",
     "제목과 항목": "- [ ] T1 나\n  ### {}\n  - 비고: 검토\n",
+    "코드 제목 아래": "- [ ] T1 나\n  ### `선행:`\n  - {}\n",
     "인용": "- [ ] T1 나\n  > {}\n",
     "인용한 HTML": "- [ ] T1 나\n  > <p>라\n  > {}</p>\n",
     "HTML": "- [ ] T1 나\n\n  <p>{}</p>\n",
     "코드": "- [ ] T1 나\n\n  ```\n  {}\n  ```\n",
     "작업 밖": "{}\n\n- [ ] T1 나\n",
+}
+# 앞 버전과만 견주는 자리. 이어진 글이 선행의 것인지 알 수 없어, 막는지 아닌지보다 달라지지 않는 것을 본다.
+UNSURE = {
+    "괄호": "- [ ] T1 나. ({})\n",
+    "강제로 바꾼 줄": "- [ ] T1 나. {}  \n  담당: 김\n",
+    "이어진 말": "- [ ] T1 나. {} 및 라\n",
+    "뒤에 번호": "- [ ] T1 나. {} (신규) 및 T9\n",
+    "앞에 번호": "- [ ] T1 나. T9 는 {}\n",
 }
 # 작업에 적은 선행이 아니다. 무엇을 적든 막지 않는다.
 QUOTED = ("코드", "작업 밖")
@@ -142,11 +155,11 @@ def coverage(bcode, name):
 
 @functools.cache
 def wbs(bcode, text):
-    """엑셀의 작업들. 만들지 않았으면 멈췄다는 것만 본다. 까닭을 적은 말은 고쳐도 된다."""
+    """엑셀의 모든 칸. 만들지 않았으면 멈췄다는 것만 본다. 까닭을 적은 말은 고쳐도 된다."""
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "t.md").write_text(text)
         code, _, err = run(bcode, "wbs", "xlsx", "t.md", "t.xlsx", cwd=tmp)
-        return Book(Path(tmp) / "t.xlsx").rows("WBS") if code == 0 else f"멈춤 {code}" if "wbs: " in err else err
+        return Book(Path(tmp) / "t.xlsx").sheets if code == 0 else f"멈춤 {code}" if "wbs: " in err else err
 
 
 def check(bcode, name):
@@ -166,7 +179,7 @@ def everything():
     """이름과, 실행 파일을 받아 결과를 내는 것."""
     for report in sorted(REPORTS.iterdir()):
         yield f"커버리지 {report.name}", functools.partial(coverage, name=report.name)
-    for told, (place, text) in itertools.product(FINE + WRONG, PLACES.items()):
+    for told, (place, text) in itertools.product(FINE + WRONG + EITHER, (PLACES | UNSURE).items()):
         yield f"할 일 {told} / {place}", functools.partial(wbs, text=f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
     for fixture in sorted((HERE / "fixtures").iterdir()):
         yield f"구조 {fixture.name}", functools.partial(check, name=fixture.name)
@@ -203,7 +216,12 @@ class StillWorks(unittest.TestCase):
             if ("선행 T2" in told and ("제목" in place or place.startswith("뒤에"))) or ("`" in told and "HTML" in place):
                 continue
             with self.subTest(told=told, place=place):
-                self.assertIsInstance(wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n"), dict)
+                sheets = wbs(NOW, f"## 가\n{text.format(told)}\n## 나\n- [ ] T2 다\n- [ ] X1 답\n")
+                self.assertIsInstance(sheets, dict)
+                # 막지 않는 대신 말없이 버리지도 않는다.
+                shown = "".join(cell for cells in sheets.values() for cell in cells.values())
+                for note in ("비고: 검토", "참고: T2 문서와 x64", "검토한다"):
+                    self.assertEqual(note in text, note in shown, note)
 
     def test_a_wait_that_was_written_wrong_stops_the_list(self):
         for told, (place, text) in itertools.product(WRONG, PLACES.items()):

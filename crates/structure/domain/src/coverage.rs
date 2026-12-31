@@ -121,7 +121,6 @@ impl Hits {
             *self.by_line.entry(number).or_default() |= hit;
         }
         self.counts = self.counts.or_better(other.counts);
-        self.lost = self.lost.or(other.lost);
         self
     }
 
