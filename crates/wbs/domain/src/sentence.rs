@@ -338,6 +338,7 @@ fn is_only_numbers(told: &[Letter]) -> bool {
         }
         if "()".contains(c) {
             outside.push(' ');
+            inside.push(' ');
         }
     }
     let outside = outside.trim();
@@ -347,9 +348,11 @@ fn is_only_numbers(told: &[Letter]) -> bool {
     if !outside.is_empty() {
         return outside.iter().all(|word| is_number(word));
     }
-    let inside = numbers(&inside);
+    // `(조건 3.2.1)` 의 '조건' 은 번호를 이르는 말이다.
+    let what = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty());
+    let inside = numbers(&what.fold(inside, |inside, what| inside.replace(what, " ")));
     // '선행 작업 (2)' 는 둘째 작업의 이름일 수 있다. '선행 작업 (3.2.1)' 은 번호다.
-    let told = named.is_none() || inside.iter().any(|word| word.contains('.'));
+    let told = named.is_none() || inside.len() > 1 || inside.iter().any(|word| word.contains('.'));
     told && !inside.is_empty() && inside.iter().all(|word| is_number(word))
 }
 
@@ -658,6 +661,10 @@ mod tests {
             "선행 1그리고2",
             "선행 (3.2.1)",
             "선행 (1), (2)",
+            "선행 (조건 3.2.1)",
+            "선행 (할 일 2)",
+            "선행 작업 (1), (2)",
+            "선행 작업 (1) 및 (2)",
             "선행 작업 (3.2.1)",
             "선행 작업(3.2.1), (3.2.2)",
             "(선행 3.2.1) 및 고객 승인",
