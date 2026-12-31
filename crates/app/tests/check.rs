@@ -2,6 +2,8 @@
 
 mod common;
 
+use common::WithoutEnv;
+
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -121,7 +123,7 @@ fn one_language_is_checked_without_the_folders_and_tools_of_the_others() -> Chec
         Command::new(env!("CARGO_BIN_EXE_bcode"))
             .args(["check", "--lang", lang])
             .current_dir(tmp.path())
-            .env_clear()
+            .without_env()
             .output()
     };
     let missing = bcode(tmp.path(), &[])?;
@@ -282,7 +284,7 @@ fn without_node_placement_is_still_checked_and_the_gap_is_reported() -> Check {
     let output = Command::new(env!("CARGO_BIN_EXE_bcode"))
         .arg("check")
         .current_dir(fixture("typescript"))
-        .env_clear()
+        .without_env()
         .env("PATH", empty.path())
         .output()?;
     let shown = stderr(&output);

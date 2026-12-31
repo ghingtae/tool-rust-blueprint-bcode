@@ -1,0 +1,14 @@
+[package]
+name = "wbs-infrastructure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wbs-application.workspace = true
+wbs-inbound.workspace = true
+wbs-outbound.workspace = true
+
+[lints]
+workspace = true

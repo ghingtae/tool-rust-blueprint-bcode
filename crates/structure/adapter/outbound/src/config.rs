@@ -35,7 +35,7 @@ pub(crate) fn parse(text: &str) -> Result<RawConfig, String> {
     })
 }
 
-fn strings(value: &Value) -> Option<Vec<String>> {
+pub(crate) fn strings(value: &Value) -> Option<Vec<String>> {
     value.as_array()?.iter().map(|item| item.as_str().map(str::to_owned)).collect()
 }
 

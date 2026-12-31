@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use core_platform::{DiskDir, LinkEnd, Presence, RawPath};
 use structure_application::Checker;
 use structure_inbound::{Hook, HookPorts};
-use structure_outbound::{CargoManifests, GitChanges, Parsers, TomlConfig, TypeScriptCompiler};
+use structure_outbound::{CargoManifests, CoverageReports, GitChanges, Parsers, TomlConfig, TypeScriptCompiler};
 
 /// 구문 해석에 쓰는 스택. 파서는 중첩마다 스택을 쓰고 Rust 는 스택 넘침을 잡지 못한다.
 /// 주소 공간만 예약하고 쓴 만큼만 실제 메모리가 든다.
@@ -68,6 +68,16 @@ pub fn check_command(args: Vec<OsString>) -> u8 {
         structure.check(args, cwd, &mut out, &mut err).map_err(written)
     };
     finish(on_parser_stack(run), structure_inbound::FAILED)
+}
+
+/// `bcode coverage` 를 돌리고 종료 코드를 돌려준다. `args` 는 `coverage` 다음의 인자다.
+pub fn coverage_command(args: Vec<OsString>) -> u8 {
+    let run = || {
+        let cwd = std::env::current_dir().map_err(|e| format!("현재 폴더를 알 수 없다: {e}"))?;
+        let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+        structure_inbound::coverage(args, cwd, &TomlConfig, &CoverageReports, &mut out, &mut err).map_err(written)
+    };
+    finish(Ok(run()), structure_inbound::FAILED)
 }
 
 /// `bcode hook <이름>` 가운데 구조 검사의 훅(`session-start`, `prompt`, `post-edit`, `post-bash`)을 돌린다. `event` 는 stdin 으로 받은 훅 이벤트다.

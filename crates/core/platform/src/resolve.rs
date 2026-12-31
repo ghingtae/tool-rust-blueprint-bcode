@@ -289,6 +289,16 @@ fn only(mut names: Vec<OsString>) -> Option<OsString> {
     if names.len() == 1 { names.pop() } else { None }
 }
 
+/// 풀어 적은 한글(`ㄱㅏ`)을 모아 적은 글. macOS 의 도구는 파일 이름을 풀어 적기도 한다.
+pub fn nfc(text: &str) -> String {
+    text.nfc().collect()
+}
+
+/// 모아 적은 한글을 풀어 적은 글(`가` 를 `ㄱㅏ` 로).
+pub fn nfd(text: &str) -> String {
+    text.nfd().collect()
+}
+
 /// Python 의 `unicodedata.normalize("NFC", s).casefold()` 와 같은 키. `to_lowercase` 는 `ß` 를 접지 않는다.
 fn fold(name: &str) -> String {
     caseless::default_case_fold_str(&name.nfc().collect::<String>())

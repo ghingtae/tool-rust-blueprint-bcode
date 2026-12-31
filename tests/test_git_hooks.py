@@ -49,6 +49,14 @@ class GitHooks(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         return r
 
+    def notice_when_measured(self, repo):
+        """커버리지까지 켠 레포에서 세션을 시작할 때의 안내. 켜지 않은 레포의 안내는 test_coverage_hook.py 가 본다."""
+        rule = repo / ".githooks/coverage.toml"
+        rule.write_text("minimum = 80\n")
+        said = self.script("notice", CLAUDE_PROJECT_DIR=str(repo)).stdout
+        rule.unlink()
+        return said
+
     def package(self, folder, **scripts):
         (folder / "package.json").write_text(json.dumps({"scripts": scripts}))
 
@@ -519,7 +527,7 @@ class GitHooks(unittest.TestCase):
 
     def test_an_old_version_of_the_hooks_is_told(self):
         self.install()
-        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+        self.assertEqual("", self.notice_when_measured(self.repo))
         (self.repo / ".githooks/run.sh").write_text("#!/bin/sh\n# bcode 가 만든 파일이다\n")
         self.assertIn(" install ", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
 
@@ -1349,7 +1357,7 @@ class GitHooks(unittest.TestCase):
         self.assertIn("꺼져 있다", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
         self.assertEqual(0, self.script("on", str(self.repo)).returncode)
         self.assertTrue(os.access(self.repo / ".githooks/pre-commit", os.X_OK))
-        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(self.repo)).stdout)
+        self.assertEqual("", self.notice_when_measured(self.repo))
 
     def test_a_failed_install_leaves_what_another_worktree_turned_on(self):
         self.commit()
@@ -1753,7 +1761,7 @@ class GitHooks(unittest.TestCase):
         self.assertTrue(os.access(clone / ".githooks/pre-commit", os.X_OK))
         r = self.script("on", str(clone))
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual("", self.script("notice", CLAUDE_PROJECT_DIR=str(clone)).stdout)
+        self.assertEqual("", self.notice_when_measured(clone))
         self.assertIn("mine", self.git("commit", "--allow-empty", "-m", "x", cwd=clone).stderr)
 
     def test_hooks_the_repo_made_itself_in_the_same_folder_are_kept(self):

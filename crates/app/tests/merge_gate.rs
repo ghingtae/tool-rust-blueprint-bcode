@@ -187,9 +187,12 @@ fn long_commands_are_judged_within_a_second() -> Check {
         let command = format!("{command}\ngh pr merge");
         // 다른 빌드가 함께 돌면 한 번은 몇 초씩 밀린다. 느린 코드는 몇 번을 돌려도 느리므로 가장 빠른 것으로 판정한다.
         let mut took = Duration::MAX;
-        for _ in 0..3 {
+        for again in 0..10 {
+            if again > 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
             let started = Instant::now();
-            asked(&command, &folders.used)?;
+            assert!(asked(&command, &folders.used)?, "빨리 끝내려고 판정을 건너뛰지 않는다");
             took = took.min(started.elapsed());
             if took < Duration::from_secs(1) {
                 break;
