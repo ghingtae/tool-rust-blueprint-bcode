@@ -14,7 +14,7 @@ unset CDPATH
 home="$(cd "$(dirname "$0")/.." && pwd)"
 nl='
 '
-hook_files="pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt .gitattributes"
+hook_files="pre-commit pre-push pre-merge-commit run.sh commands.sh secret_names.txt coverage.toml .gitattributes"
 
 die() {
   echo "git_hooks: $1" >&2
@@ -36,6 +36,8 @@ runnable() {
 # .githooks/ 의 파일 $2 가 bcode 가 만들지 않은 것인가. 0.4.0 까지는 secret_names.txt 를 만들지 않았다.
 foreign() {
   [ -e "$1/.githooks/$2" ] || [ -L "$1/.githooks/$2" ] || return 1
+  # 커버리지의 기준은 훅이 아니라 사람이 정한 값이다. 훅보다 먼저 적어 두었어도 그대로 쓴다.
+  [ "$2" != coverage.toml ] || return 1
   ours "$1" || return 0
   [ "$2" = secret_names.txt ] || return 1
   # 링크에 쓰면 가리키는 파일이 바뀐다.
@@ -180,6 +182,57 @@ git_dir() {
 # 비밀 파일 검사가 없는 0.4.0 까지의 훅인가.
 outdated() {
   ! grep -q 'secret_names\.txt' "$1/.githooks/run.sh"
+}
+
+# 커버리지를 모르는 0.5.0 까지의 훅인가.
+without_coverage() {
+  ! grep -q 'coverage\.toml' "$1/.githooks/run.sh"
+}
+
+# commands.sh($1)의 테스트 명령이 보고서를 만드는가. 설명이나 다른 명령에 적힌 이름은 세지 않는다.
+# 함수가 어디서 끝나는지는 셸이 안다. 선언부터 한 줄씩 늘려, 다 된 글이라고 하는 곳까지다.
+makes_report() {
+  first="$(grep -nE '^[[:space:]]*run_tests[[:space:]]*\([[:space:]]*\)' "$1" | head -n 1 | cut -d: -f1)"
+  [ -n "$first" ] || return 1
+  end="$first" lines="$(grep -c '' "$1")"
+  until sed -n "$first,${end}p" "$1" | sh -n 2>/dev/null; do
+    [ "$end" -lt "$lines" ] || return 1
+    end=$((end + 1))
+  done
+  sed -n "$first,${end}p" "$1" | without_comments | grep -q BCODE_COVERAGE
+}
+
+# 셸의 설명을 뺀다. 따옴표 안의 # 은 글자다. "$(...)" 안에서는 따옴표를 새로 센다.
+# 여러 줄에 걸친 글 안의 따옴표에 속지 않게 줄마다 새로 본다.
+without_comments() {
+  awk '{
+    kept = quote = ""; before = " "; depth = 0
+    for (at = 1; at <= length($0); at++) {
+      c = substr($0, at, 1)
+      if (quote == "" && c == "#" && before ~ /[[:space:];&|()]/) break
+      if (c == "\\" && quote != "\047") { kept = kept substr($0, at, 2); at++; before = "x"; continue }
+      if (c == "(" && quote != "\047" && (quote == "" || before == "$")) { outer[++depth] = quote; value[depth] = before == "$"; quote = "" }
+      else if (c == ")" && quote == "" && depth > 0) {
+        # $(uname)#1 의 # 은 이어진 글자고, (true)# 의 # 은 설명이다.
+        if (value[depth]) before = "x"; else before = c
+        quote = outer[depth--]; kept = kept c; continue
+      }
+      else if (quote == "" && (c == "\"" || c == "\047")) quote = c
+      else if (c == quote) quote = ""
+      kept = kept c; before = c
+    }
+    print kept
+  }'
+}
+
+# 레포 $1 에 아직 비율을 잴 코드가 없는가. 보고서 없이 재 보면 안다. 읽지 못했으면 있는 것으로 본다.
+nothing_to_measure() {
+  # 설정이 링크면 --config 는 링크가 가리키는 폴더에서 소스를 찾는다. 그때는 이 폴더에서 스스로 찾게 한다.
+  if [ -L "$1/archcheck.toml" ]; then
+    (cd "$1" && "$home/bin/bcode" coverage floor </dev/null >/dev/null 2>&1)
+  else
+    "$home/bin/bcode" coverage floor --config "$1/archcheck.toml" </dev/null >/dev/null 2>&1
+  fi
 }
 
 # 켜도 이 폴더에서는 다른 설정이 이기는가. 바꾸기 전에 본다. 훅의 자리는 worktree 들이 함께 쓰는 설정이라, 바꿨다가 되돌리면 그 사이 다른 폴더가 켠 것까지 끈다.
@@ -438,6 +491,33 @@ setup() {
     sh -n "$new/commands.sh" || die "명령을 셸이 읽지 못한다. --lint, --test, --build 를 본다. 바꾼 것은 없다"
     made="$made commands.sh"
   fi
+  measure=""
+  if [ ! -e "$top/.githooks/coverage.toml" ]; then
+    commands="$new/commands.sh"
+    unsaved=""
+    if [ ! -f "$commands" ]; then
+      commands="$top/.githooks/commands.sh"
+      # 쓰던 commands.sh 의 고친 내용은 git add 하지 않는다. 기준은 커밋될 명령을 보고 켠다. 폴더의 것만 보면 다른 컴퓨터에서 막힌다.
+      if git -C "$top" cat-file blob ":.githooks/commands.sh" >"$new/committed" 2>/dev/null && [ -s "$new/committed" ]; then
+        makes_report "$commands" && ! makes_report "$new/committed" && unsaved=1
+        commands="$new/committed"
+      fi
+    fi
+    if ! nothing_to_measure "$top"; then
+      measure="setup 스킬의 references/coverage.md 대로 지금 비율을 재서 켠다"
+    elif [ -n "$unsaved" ]; then
+      measure=".githooks/commands.sh 를 git add 하고 install 을 다시 돌린다"
+    elif ! makes_report "$commands"; then
+      # 보고서를 만들지 않는 명령에 기준만 켜면 첫 코드부터 커밋이 막힌다.
+      measure="setup 스킬의 references/coverage.md 대로 테스트 명령이 보고서를 만들게 하고 install 을 다시 돌린다"
+    elif git -C "$top" check-ignore -q .githooks/coverage.toml; then
+      measure=".gitignore 가 .githooks/coverage.toml 을 무시하지 않게 고치고 install 을 다시 돌린다"
+    else
+      # 코드가 없는 새 레포는 처음부터 기준을 지킨다. 이미 있는 코드에 기준을 바로 대면 아무도 커밋하지 못한다.
+      cp "$home/templates/githooks/coverage.toml" "$new/coverage.toml" || die "coverage.toml 을 만들지 못했다. 바꾼 것은 없다"
+      made="$made coverage.toml"
+    fi
+  fi
   keep_unsaved $made run.sh $hooks
   mkdir "$new/before" || die ".githooks 에 쓸 수 없다. 바꾼 것은 없다"
   for name in $hook_files; do
@@ -476,7 +556,7 @@ setup() {
   tracked="$(git -C "$top" ls-files .githooks/commands.sh)" && empty="$(git -C "$top" diff-files --name-only --diff-filter=A -- .githooks/commands.sh)" ||
     die "commands.sh 를 git 이 아는지 확인하지 못했다"
   # git add -N 만 한 파일은 이름만 있고 내용이 없다.
-  [ -n "$tracked" ] && [ -z "$empty" ] || staged="run.sh commands.sh secret_names.txt .gitattributes"
+  [ -n "$tracked" ] && [ -z "$empty" ] || case " $staged " in *" commands.sh "*) ;; *) staged="$staged commands.sh" ;; esac
   (
     export GIT_INDEX_FILE="$new/index"
     # 바뀌어도 모른 척하라고 해 둔 파일은 git add 가 말없이 건너뛴다. 풀고 넣은 뒤 정말 들어갔는지 본다.
@@ -498,19 +578,25 @@ setup() {
   rm -f "$index.lock"
   locked=""
   echo "남은 일: sh .githooks/run.sh pre-push 를 돌려 모두 통과하는지 본다."
+  [ -z "$measure" ] || echo "남은 일: 이 레포는 아직 테스트가 덮은 비율을 보지 않는다. $measure."
 }
 
 notice() {
   top="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -f "$top/archcheck.toml" ] || return 0
   if [ "$(git -C "$top" config core.hooksPath)" = .githooks ] && ours "$top" && runnable "$top"; then
-    ! outdated "$top" ||
+    if outdated "$top"; then
       echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
+    elif without_coverage "$top"; then
+      echo "이 레포의 커밋·푸시 전 검사는 옛 버전이라 테스트가 코드를 얼마나 덮는지 보지 않는다. 사용자에게 한 번 알리고, 올려도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\". 이어서 setup 스킬로 커버리지를 켠다."
+    elif [ ! -e "$top/.githooks/coverage.toml" ]; then
+      echo "이 레포는 테스트가 코드를 얼마나 덮는지 보지 않는다. 사용자에게 한 번 알리고, 원하면 setup 스킬로 커버리지를 켠다."
+    fi
     return 0
   fi
   [ -z "$(other_hooks "$top")" ] || return 0
-  if ours "$top" && outdated "$top"; then
-    echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있고, 옛 버전이라 켜도 비밀 파일이 든 커밋을 막지 못한다. 사용자에게 알리고, 올려서 켜도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
+  if ours "$top" && { outdated "$top" || without_coverage "$top"; }; then
+    echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있고, 옛 버전이라 켜도 비밀 파일이 든 커밋이나 테스트가 모자란 커밋을 막지 못한다. 사용자에게 알리고, 올려서 켜도 된다고 하면 다음을 실행한 뒤 바뀐 .githooks/ 를 커밋한다: sh \"$home/scripts/git_hooks.sh\" install \"$top\""
   elif ours "$top"; then
     echo "이 레포의 커밋·푸시 전 검사가 이 컴퓨터에서는 꺼져 있다. 사용자에게 알리고, 켜도 된다고 하면 다음을 실행한다: sh \"$home/scripts/git_hooks.sh\" on \"$top\""
   else

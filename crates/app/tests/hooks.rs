@@ -6,7 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use common::{Check, bcode, committed_clean_repo, copy_fixture, file_event, fixture, hook, hook_with, repo, shell_event, stderr, stdout};
+use common::{
+    Check, WithoutEnv, bcode, committed_clean_repo, copy_fixture, file_event, fixture, hook, hook_with, repo, shell_event, stderr, stdout,
+};
 
 const GUIDE_TO_FIX: &str = "mode 스킬";
 
@@ -435,7 +437,7 @@ fn post_edit_survives_another_unicode_normalization_of_the_path() -> Check {
 fn post_edit_reports_that_a_typescript_file_went_unchecked_without_node() -> Check {
     let empty = tempfile::tempdir()?;
     let mut command = bcode();
-    command.env_clear().env("PATH", empty.path());
+    command.without_env().env("PATH", empty.path());
     let event = file_event("Edit", &fixture("typescript").join("src/ordering/domain/order.ts"), &fixture(""));
     let output = hook_with(command, "post-edit", event.to_string().as_bytes())?;
     assert_eq!(Some(2), output.status.code());

@@ -6,6 +6,8 @@
 mod python;
 mod resolve;
 
+pub use resolve::{nfc, nfd};
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{fs, io};

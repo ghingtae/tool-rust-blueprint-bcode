@@ -79,7 +79,7 @@ Claude Code 에서 `/bcode:help` 를 입력합니다. 쓸 수 있는 명령과 �
 Vite 는 패키지를 설치하고 `vite.config.ts` 의 `plugins` 맨 앞에 넣습니다.
 
 ```bash
-npm install -D github:ghingtae/tool-rust-blueprint-bcode#v0.5.0
+npm install -D github:ghingtae/tool-rust-blueprint-bcode#v0.6.0
 ```
 
 ```ts title="vite.config.ts"
@@ -106,7 +106,7 @@ Rust 는 실행 파일을 만드는 `app` crate 에 넣습니다. 다른 crate �
 
 ```toml title="Cargo.toml"
 [build-dependencies]
-bcode-build = { git = "https://github.com/ghingtae/tool-rust-blueprint-bcode", tag = "v0.5.0" }
+bcode-build = { git = "https://github.com/ghingtae/tool-rust-blueprint-bcode", tag = "v0.6.0" }
 ```
 
 ```rust title="build.rs"
@@ -119,7 +119,7 @@ Swift 는 `Package.swift` 에 의존을 적고, 앱이 늘 쓰는 target 하나�
 
 ```swift title="Package.swift"
 dependencies: [
-    .package(url: "https://github.com/ghingtae/tool-rust-blueprint-bcode", exact: "0.5.0"),
+    .package(url: "https://github.com/ghingtae/tool-rust-blueprint-bcode", exact: "0.6.0"),
 ],
 targets: [
     .target(
@@ -149,7 +149,7 @@ plugins {
     // 쓰던 플러그인을 그대로 둡니다.
 }
 
-val bcode = buildscript.dependencies.create("io.github.ghingtae:bcode:0.5.0@gradle")
+val bcode = buildscript.dependencies.create("io.github.ghingtae:bcode:0.6.0@gradle")
 apply(from = buildscript.configurations.detachedConfiguration(bcode).singleFile)
 ```
 
@@ -171,7 +171,7 @@ plugins {
     // 쓰던 플러그인을 그대로 둡니다.
 }
 
-def bcode = buildscript.dependencies.create('io.github.ghingtae:bcode:0.5.0@gradle')
+def bcode = buildscript.dependencies.create('io.github.ghingtae:bcode:0.6.0@gradle')
 apply from: buildscript.configurations.detachedConfiguration(bcode).singleFile
 ```
 
@@ -180,7 +180,7 @@ apply from: buildscript.configurations.detachedConfiguration(bcode).singleFile
 Python 은 빌드 단계가 없으므로 테스트가 막습니다. 설치만 하면 `pytest` 가 시작할 때 저절로 검사합니다.
 
 ```bash
-uv add --dev "bcode @ git+https://github.com/ghingtae/tool-rust-blueprint-bcode@v0.5.0"
+uv add --dev "bcode @ git+https://github.com/ghingtae/tool-rust-blueprint-bcode@v0.6.0"
 ```
 
 테스트를 돌리지 않고 서버를 켜거나 배포하면 막지 못합니다. Docker 이미지를 만들 때도 막으려면, 개발용 의존성을 설치하는 빌드 단계에서 `archcheck.toml` 과 소스를 복사한 뒤 `RUN uv run bcode check --lang python --format build` 를 실행합니다.
@@ -237,6 +237,7 @@ claude plugin install bcode@blueprint --scope project
 - **설정 변경은 사람에게 묻기.** `archcheck.toml` 이 있는 레포에서 AI가 `archcheck.toml`, `package.json`, `vite.config.*`, `build.rs`, `.github/workflows/`, `.githooks/`, `CODEOWNERS` 를 고치려 하면 확인 창이 뜹니다. 규칙을 느슨하게 하는 변경인지 보고 승인합니다.
 - **비밀 파일이 든 커밋과 푸시 막기.** `setup` 스킬로 켠 레포에서는 `.env` 나 서명 키 같은 이름의 파일을 새로 넣거나 고친 커밋이 멈춥니다. 푸시할 때는 올리는 커밋을 하나씩 보므로, 넣었다가 다음 커밋에서 지운 파일도 잡습니다. 이름만 보고 내용은 읽지 않습니다. 그래서 평범한 이름의 파일에 적은 비밀 값은 막지 못합니다. 환경 변수 견본은 점 없이 `env.example` 로 둡니다. 방금 넣은 파일이면 커밋에서 빼는 명령이 화면에 나옵니다. 그대로 터미널에 붙여 넣으면 되고, 파일은 이 컴퓨터에 남습니다. 더 앞의 커밋에 든 것이면 명령 대신 고칠 커밋을 알려 줍니다. 어려우면 Claude 에게 화면을 보여 주면 됩니다. 예전에 켠 레포를 Claude Code 로 열면 새 검사로 올릴지 Claude 가 물어봅니다.
 - **커밋·푸시 전 검사.** `setup` 스킬로 켠 레포에서는 커밋할 때 구조 검사, 린트, 테스트를, 푸시할 때 빌드까지 이 컴퓨터에서 먼저 합니다. GitHub 를 기다리지 않고 틀린 것을 알 수 있습니다. 레포를 새로 받은 컴퓨터에서는 한 번 켜야 하고, 꺼져 있으면 세션을 시작할 때 알려 줍니다. `git commit --no-verify` 로 건너뛸 수 있지만, 건너뛴 결과는 건너뛴 사람이 책임집니다.
+- **테스트가 덮은 비율.** `setup` 스킬로 켠 레포에서는 커밋할 때 테스트가 지나간 줄의 비율을 잽니다. 전체와 계층마다 80% 가 기준이고, 하나라도 낮으면 멈추고 가장 많이 빈 파일을 보여 줍니다. 이미 있던 레포는 켤 때의 비율을 바닥으로 삼아 그 아래로 내려가지 못하게 합니다. 기준은 `.githooks/coverage.toml` 에 있고, 낮추거나 파일을 빼려면 사람이 승인합니다. 비율은 테스트가 결과를 확인했는지까지는 말해 주지 않습니다.
 - **문서 비교.** `docs` 스킬로 문서를 만든 레포에서는 `Docs/structure.md` 와 `Docs/api/` 가 코드에서 다시 만든 것과 다르면 커밋과 PR 검사가 막힙니다. 업무 규칙을 적은 `Docs/domains/` 는 파일이 있는지만 저절로 보고, 내용은 리뷰가 봅니다.
 - **병합 전 확인.** `archcheck.toml` 이 있는 레포에서 AI는 그 코드를 실행해서 확인한 기록과 통과한 독립 리뷰 기록이 모두 있을 때만 PR 을 합칩니다. 코드가 바뀌면 옛 기록은 쓰이지 않습니다. 이 확인을 거치지 않고 바로 합치려 하면 확인 창이 뜹니다.
 - **스킬.** 판단이 필요한 절차를 스킬로 안내합니다. 진입점은 `mode` 이고, 나머지는 때가 되면 `mode` 가 부릅니다.
@@ -246,13 +247,15 @@ claude plugin install bcode@blueprint --scope project
 | `help` | 쓰는 법을 모를 때. 명령 목록과 말하는 예를 한 화면으로 보여 줍니다 |
 | `mode` | 코드를 만들고 고치는 모든 일. 기능, 버그, 정리, API 변경을 시작부터 PR 까지 이끕니다. 코드를 둘 자리와 구조 위반도 여기서 다룹니다 |
 | `check` | 고치기 전에 다른 곳이 깨지는지 알고 싶을 때 |
-| `test` | 테스트만 따로 만들 때. 되풀이되는 실수를 막을 때도 씁니다 |
+| `test` | 테스트만 따로 만들거나, 커버리지가 모자라 비어 있는 곳을 채울 때. 되풀이되는 실수를 막을 때도 씁니다 |
 | `docs` | 구조, API, 업무 규칙 문서를 만들거나 코드와 맞는지 볼 때. 기능을 만들 때는 `mode` 가 스스로 맞춥니다 |
+| `wbs` | 큰 일을 시작하기 전에 할 일 목록을 만들고, 하나씩 끝내 갈 때. 그 목록을 일정표가 든 엑셀로 받을 때 |
+| `show` | 앱을 시뮬레이터나 브라우저로 켜서 되는지 눈으로 보고 싶을 때 |
 | `status` | 하던 일, 열린 PR, 정할 것을 한눈에 보고 싶을 때 |
 | `new` | 새 서비스나 새 레포를 팀 공통 구조로 시작할 때 |
 | `rebuild` | 기존 서비스를 팀 공통 구조로 다시 만들 때 |
 | `review` | 머지 전에 작성자가 아닌 모델에게 독립 리뷰를 맡길 때. 리뷰어도 직접 빌드하고 실행합니다. Codex 가 먼저이고, 한도 등으로 돌지 못하면 Claude Fable 이 대신합니다 |
-| `setup` | 커밋·푸시 전 검사, 빌드에서 막기, dev·stg·prod 배포 워크플로와 버전 확인을 만들 때. `new` 와 `rebuild` 가 끝에 스스로 부릅니다. 커밋이 막혔을 때도 씁니다. 이름과 순서는 [레포 이름과 워크플로](conventions.md)에 있습니다 |
+| `setup` | 커밋·푸시 전 검사, 커버리지 기준, 빌드에서 막기, dev·stg·prod 배포 워크플로와 버전 확인을 만들 때. `new` 와 `rebuild` 가 끝에 스스로 부릅니다. 커밋이 막혔을 때도 씁니다. 이름과 순서는 [레포 이름과 워크플로](conventions.md)에 있습니다 |
 | `deploy` | 합쳐 둔 코드를 배포할 때. `develop` → `release` → `main` → 버전 태그 순서를 지킵니다 |
 
 읽기 전용 에이전트 `explorer` 와 `arch-reviewer`, Codex 를 대신하는 리뷰어 `reviewer` 도 함께 들어 있습니다. 로컬 훅은 끌 수 있으므로 최종 관문은 CI 입니다. CI 설정은 [도구 안내](index.md)와 `new` 스킬에 있습니다.

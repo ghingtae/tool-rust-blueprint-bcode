@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use common::{Check, files_under, repo, stderr, stdout};
+use common::{Check, WithoutEnv, files_under, repo, stderr, stdout};
 
 const MINE: &str = "1.2.3";
 const REPOSITORY: &str = "https://github.com/ghingtae/tool-rust-blueprint-bcode";
@@ -57,7 +57,7 @@ impl World {
     fn hook(&self, name: &str) -> Result<String, Box<dyn std::error::Error>> {
         let output = Command::new(self.path("plugin/bin/bcode"))
             .args(["hook", name])
-            .env_clear()
+            .without_env()
             .env("PATH", format!("{}:/usr/bin:/bin", self.path("bin").display()))
             .env("CLAUDE_PLUGIN_DATA", self.path("data"))
             .envs(self.env.iter().copied())
@@ -272,7 +272,7 @@ fn a_record_that_cannot_be_written_is_reported_but_does_not_fail_the_session() -
     fs::write(world.path("data"), "")?;
     let output = Command::new(world.path("plugin/bin/bcode"))
         .args(["hook", "update-refresh"])
-        .env_clear()
+        .without_env()
         .env("CLAUDE_PLUGIN_DATA", world.path("data"))
         .output()?;
     assert_eq!(Some(0), output.status.code());

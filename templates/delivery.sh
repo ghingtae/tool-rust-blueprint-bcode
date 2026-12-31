@@ -142,8 +142,16 @@ action="${1:-}"
 # 견줄 자리. 문서와 AI·검사 설정은 나가는 것을 바꾸지 않는다. 배포 워크플로는 만드는 법이 들어 있어 빼지 않는다.
 set -- . ':(exclude)README.md' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' ':(exclude).claude' ':(exclude).agents' ':(exclude).githooks' ':(exclude).github/workflows/arch.yml'
 # 이름은 문서 폴더라도 archcheck.toml 에 나오면 소스가 들었을 수 있다. 적는 꼴이 여럿이라 이름만 보고, macOS 처럼 대소문자를 가리지 않는 곳이 있어 대소문자도 가리지 않는다.
+may_hold_code() {
+  # 끊어진 링크는 -e 로는 없는 것처럼 보인다.
+  [ -e archcheck.toml ] || [ -L archcheck.toml ] || return 1
+  grep -Eiq "^[^#]*[\"'/]$1[/\"']" archcheck.toml && return 0
+  # 읽지 못한 것을 나오지 않는 것으로 보면 바뀐 코드를 놓친다.
+  [ $? -eq 1 ] || stop "archcheck.toml 을 읽지 못했다"
+  return 1
+}
 for folder in Docs Design; do
-  grep -Eiqs "^[^#]*[\"'/]$folder[/\"']" archcheck.toml || set -- "$@" ":(exclude)$folder"
+  may_hold_code "$folder" || set -- "$@" ":(exclude)$folder"
 done
 # 커밋을 먼저 정하고 버전을 읽는다. 그 사이 브랜치가 바뀌면 unchanged 가 안다.
 commit="$(git rev-parse -q --verify HEAD)" || commit=""

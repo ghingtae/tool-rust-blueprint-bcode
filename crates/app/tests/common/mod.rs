@@ -21,6 +21,18 @@ pub fn bcode() -> Command {
     Command::new(env!("CARGO_BIN_EXE_bcode"))
 }
 
+pub trait WithoutEnv {
+    /// 환경 변수를 모두 지운다. 커버리지를 잴 때 쓰는 자리만 남긴다. 그것까지 지우면 돌린 폴더마다 .profraw 파일이 남고 그 실행이 세어지지 않는다.
+    fn without_env(&mut self) -> &mut Self;
+}
+
+impl WithoutEnv for Command {
+    fn without_env(&mut self) -> &mut Self {
+        self.env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|place| ("LLVM_PROFILE_FILE", place)))
+    }
+}
+
 pub fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
