@@ -314,8 +314,7 @@ fn sentence(letters: &[Letter]) -> &[Letter] {
 /// '선행' 다음의 글이 기다리는 것을 적은 것인가. '선행 연구' 처럼 번호가 없으면 여느 말이고, '선행 개발 (선행 T1)' 의 번호는 뒤의 '선행' 것이다.
 fn is_a_wait(all: &[Letter]) -> bool {
     let told = take(all, starts(all, WAITS_FOR).next().unwrap_or(all.len()));
-    // '선행: 없음' 다음의 항목이나 문단은 이어진 말이 아니다.
-    !only_says_nothing(all) && (has_id(sentence(told)) || means_to_wait(told, all))
+    !waits_for_nothing(all) && (has_id(sentence(told)) || means_to_wait(told))
 }
 
 /// 다음 문단이나 항목 앞까지.
@@ -323,18 +322,25 @@ fn first_paragraph(told: &[Letter]) -> &[Letter] {
     take(told, told.iter().position(|one| one.joins).unwrap_or(told.len()))
 }
 
-/// 문단에 '선행: 없음' 과 따로 읽을 '선행 T1' 말고 다른 글이 없는가. '(선행: 없음). 단, T2 완료 후 시작' 은 다른 글이 있다.
-fn only_says_nothing(all: &[Letter]) -> bool {
-    let told = first_paragraph(trimmed(all));
+/// 첫 문단이 '선행: 없음' 이거나 '선행 작업 (2026.12.31)' 처럼 날짜만 붙인 이름인가. 다음 항목과 문단은 이 선행의 것이 아니다.
+/// 같은 문단에는 따로 읽을 '선행 T1' 말고 다른 글이 없어야 한다. 설명에 적은 번호를 다 알아볼 수는 없다.
+fn waits_for_nothing(all: &[Letter]) -> bool {
+    let told = first_paragraph(all);
     let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
-    let first = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
-    says_nothing(&shown(without_end(first))) && only_waits(told)
+    let next = starts(told, WAITS_FOR).next();
+    let first = take(told, next.unwrap_or(told.len()));
+    only_waits(told) && (says_nothing(&shown(without_end(first))) || is_only_dates(first, next.is_some()))
 }
 
 /// 글에 든 '선행' 이 모두 번호나 '없음' 뿐인가.
 fn only_waits(told: &[Letter]) -> bool {
-    let closed = shown(told).matches('(').count() <= shown(told).matches(')').count();
-    closed && starts(told, WAITS_FOR).all(|at| is_only_a_wait(skip(told, at + WAITS_FOR.chars().count())))
+    // '(선행 T2. 끝: …)' 처럼 연 괄호가 남으면 문단이 거기서 끝난 것이 아니다. 앞에서 남은 닫는 괄호는 세지 않는다.
+    let open = shown(told).chars().fold(0_u32, |open, c| match c {
+        '(' => open + 1,
+        ')' => open.saturating_sub(1),
+        _ => open,
+    });
+    open == 0 && starts(told, WAITS_FOR).all(|at| is_only_a_wait(skip(told, at + WAITS_FOR.chars().count())))
 }
 
 /// 끝의 괄호와 마침표를 뺀 글.
@@ -376,12 +382,10 @@ fn is_left_empty(letters: &[Letter], at: usize) -> bool {
 }
 
 /// '선행: 결제 심사', '선행 조건: 승인', '선행 t1' 은 기다리는 것을 적은 것인데 번호로 읽을 수 없다. '선행 연구' 는 여느 말이다.
-fn means_to_wait(told: &[Letter], all: &[Letter]) -> bool {
+fn means_to_wait(told: &[Letter]) -> bool {
     let written = shown(sentence(told));
     let named = written.split_once(':').filter(|(name, _)| name.split_whitespace().count() < 2);
-    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written)
-        // 날짜를 빼고도 번호만 남는가. 앞의 조건을 남겨 두어, 날짜를 잘못 알아보아도 더 막지는 않는다.
-        || (is_only_numbers(told) && tells_more_than_dates(all))
+    named.is_some_and(|(_, rest)| !["", "없음", "-"].contains(&rest.trim())) || has_like_an_id(&written) || is_only_numbers(told)
 }
 
 /// '선행 3.2.1' 처럼 `T` 나 `X` 가 없는 번호만 적었는가. '선행 3.2(초안) 절 정리' 와 '선행 작업 (2)' 는 여느 말이다.
@@ -426,28 +430,6 @@ fn numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 날짜만 붙인 이름이 아닌가. '선행 작업 (2026.12.31)' 과 '선행 작업 (2) (2026.12.31)' 은 이름이다.
-/// 설명이 있으면 거기에 번호를 적었는지 다 알아볼 수 없으니, 날짜가 없는 글처럼 본다. 다음 항목의 글은 이 선행의 것이 아니다.
-fn tells_more_than_dates(all: &[Letter]) -> bool {
-    let told = first_paragraph(trimmed(all));
-    let told = take(told, starts(told, UNTIL).next().unwrap_or(told.len()));
-    // 뒤의 '선행 T1' 과 '선행: 없음' 은 따로 읽는다. 문단에 그 밖의 글이 있으면 거기서 걸러지지 않으니 모두 설명으로 본다.
-    let next = starts(told, WAITS_FOR).next().filter(|_| only_waits(told));
-    let text = shown(&with_dates_marked(take(told, next.unwrap_or(told.len()))));
-    let text = text.trim();
-    // `(선행 T1)` 의 여는 괄호.
-    let text = if next.is_some() {
-        text.strip_suffix('(').unwrap_or(text)
-    } else {
-        text
-    };
-    let named = WAITS_FOR_WHAT
-        .iter()
-        .filter(|what| !what.is_empty())
-        .find_map(|what| text.strip_prefix(what));
-    !is_only_dates(named.unwrap_or(text), named.is_some())
-}
-
 /// 다음 '선행' 이나 문단의 끝까지 번호나 '없음' 뿐인가.
 fn is_only_a_wait(told: &[Letter]) -> bool {
     let told = take(told, starts(told, WAITS_FOR).next().unwrap_or(told.len()));
@@ -460,9 +442,17 @@ const DATE: char = '\0';
 const ORDER: char = '\u{1}';
 
 /// 이름 다음이 `2026.12.31`, `(2026.12.31/2027.01.01)`, `(2026.12.31), (2027.01.01)` 처럼 날짜뿐인가. 이름이 있으면 차례 `(2)` 가 하나 있어도 된다. 이 모양에 꼭 맞지 않으면 아니다.
-fn is_only_dates(text: &str, named: bool) -> bool {
+fn is_only_dates(told: &[Letter], goes_on: bool) -> bool {
+    let text = shown(&with_dates_marked(told));
+    let text = text.trim();
+    // `(선행 T1)` 의 여는 괄호.
+    let text = text.strip_suffix('(').filter(|_| goes_on).unwrap_or(text);
+    let name = WAITS_FOR_WHAT
+        .iter()
+        .filter(|what| !what.is_empty())
+        .find_map(|what| text.strip_prefix(what));
     // 작은 제목이면 끝에 쌍점이 붙어 있다.
-    let text = text.trim().trim_end_matches([':', '.', ',', ' ']);
+    let text = name.unwrap_or(text).trim().trim_end_matches([':', '.', ',', ' ']);
     // `(선행 작업 2026.12.31)` 의 닫는 괄호.
     let opened = text.matches('(').count();
     let text = text
@@ -493,7 +483,9 @@ fn is_only_dates(text: &str, named: bool) -> bool {
     while let Some(found) = joined.iter().find(|joined| left.contains(joined.as_str())) {
         left = left.replace(found.as_str(), &one);
     }
-    left.contains(DATE) && left.matches(ORDER).count() <= usize::from(named) && left.chars().all(|c| [DATE, ORDER, ','].contains(&c))
+    left.contains(DATE)
+        && left.matches(ORDER).count() <= usize::from(name.is_some())
+        && left.chars().all(|c| [DATE, ORDER, ','].contains(&c))
 }
 
 fn skip_first(text: &str) -> &str {
@@ -554,7 +546,9 @@ fn date_at(letters: &[Letter]) -> Option<usize> {
         matches!(numbers, (Some(year), Some(month), Some(day)) if Day::new(year, month, day).is_some())
     };
     // '2026/12/2027/01' 과 '2026/12/27.01.01' 은 날짜 둘이다. 뒤의 것이 날짜로 시작하는지만 보면 되니 짧게 자른다.
-    let two = whole_year && mark == '/' && at(after_month) == Some('/') && date_at(take(skip(letters, after_month + 1), 14)).is_some();
+    let after_mark = skip(letters, after_month + 1);
+    let blank = after_mark.iter().take_while(|one| one.shown == ' ' && !one.joins).count();
+    let two = whole_year && mark == '/' && at(after_month) == Some('/') && date_at(take(skip(after_mark, blank), 14)).is_some();
     let end = match &day {
         _ if two => after_month,
         Some((day, end)) if whole_year && day.len() < 3 && is_a_day(&year, day) => *end,
@@ -893,6 +887,8 @@ mod tests {
             "선행 작업 (99 2026.12.31)",
             "선행 작업 ((99) 2026.12.31)",
             "선행 작업 (2026/12/2027)",
+            "(선행 작업 (2026.12.31)) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)",
+            "(선행: 없음) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)",
             "(선행: 없음). 단, T2 완료 후 시작",
             "(선행: 없음) 선행 작업 3.2.1 완료 후 시작",
             "선행 작업 (2026.12.31) (선행 T2. 단, T3 완료 후 시작)",
