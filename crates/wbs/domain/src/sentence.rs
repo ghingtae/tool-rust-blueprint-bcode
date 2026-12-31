@@ -5,7 +5,9 @@ use std::fmt;
 use crate::{Refused, refuse};
 
 /// '선행: 없음' 의 설명에 있으면 기다리는 것이 있다는 말일 수 있다.
-const WAITING: &[&str] = &["기다", "대기", "끝", "완료", "다음", "이후", "까지", "뒤", " 후"];
+const WAITING: &[&str] = &[
+    "기다", "대기", "끝", "완료", "다음", "이후", "까지", "뒤", " 후", " 전 ", "전에", "금지", "필요", "승인",
+];
 
 /// 수 다음에 오면 번호가 아니라 양을 적은 것이다.
 const UNITS: &[&str] = &["일", "시간", "주", "개월", "년", "명", "%"];
@@ -344,7 +346,8 @@ fn says_nothing(told: &str) -> bool {
         })
 }
 
-/// '2번 작업 완료 후', '작업 1 및 2를 기다림', '3.2.1 대기' 처럼 번호로 보이는 수가 있는가. 'v1.0 신규' 와 '공수 1.5일' 의 수는 번호가 아니다.
+/// '2번 작업 완료 후', '작업 1 및 2를 기다림', 'WBS 3.2.1' 처럼 번호일 수 있는 수가 있는가.
+/// 번호가 아닌 것이 분명한 수는 'v1.0' 같은 버전, '1.5일' 같은 양, 'x64' 같은 이름뿐이다.
 fn tells_a_number(text: &str) -> bool {
     let mut words = Words::default();
     words.push(text);
@@ -353,11 +356,16 @@ fn tells_a_number(text: &str) -> bool {
     while let Some(at) = rest.find(|c: char| c.is_numeric()) {
         let (passed, from) = rest.split_at(at);
         let after = from.trim_start_matches(|c: char| c.is_numeric() || c == '.');
-        // 'WBS3.2.1' 의 수는 번호고 'v1.0' 의 수는 버전이다.
-        let is_version = passed
-            .strip_suffix(['v', 'V'])
-            .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric()));
-        if !is_version && !is_an_amount(after) {
+        let number = from.strip_suffix(after).unwrap_or(from).trim_end_matches('.');
+        let word: String = passed.chars().rev().take_while(char::is_ascii_alphabetic).collect();
+        let is_name = match word.to_lowercase().as_str() {
+            "" | "t" | "x" => false,
+            "v" => true,
+            _ => !number.contains('.'),
+        };
+        let is_machine = word.eq_ignore_ascii_case("x") && ["64", "86"].contains(&number);
+        let is_amount = number.matches('.').count() < 2 && is_a_unit(after);
+        if !is_name && !is_machine && !is_amount {
             return true;
         }
         rest = after;
@@ -366,7 +374,7 @@ fn tells_a_number(text: &str) -> bool {
 }
 
 /// 수 다음의 글이 단위인가. '2 일정' 의 '일' 은 단위가 아니다.
-fn is_an_amount(after: &str) -> bool {
+fn is_a_unit(after: &str) -> bool {
     let ends = |rest: &str| {
         rest.chars()
             .next()
@@ -449,17 +457,14 @@ fn tells_more_than_dates(told: &[Letter]) -> bool {
     left == told || is_only_numbers(&left) || names_an_id(&shown(sentence(&left)))
 }
 
-/// 날짜와 함께 적은 설명에 번호가 있는가. '(단, 작업 3.2.1을 기다림)', '(단, X-02 완료 후)'. 'x64' 는 기계의 이름이다.
+/// 날짜와 함께 적은 글에 번호가 있는가. '(단, 작업 3.2.1을 기다림)', '(2번 작업 완료 후)', 'T99'. '선행 작업 (2)' 의 '(2)' 는 이름이다.
 fn names_an_id(text: &str) -> bool {
-    let digit = |c: char| c.is_ascii_digit();
-    let named = WAITS_FOR_WHAT.iter().filter(|what| !what.is_empty()).any(|what| {
-        let mut after = text.split(what).skip(1);
-        after.any(|rest| rest.trim_start_matches([' ', ':', '#']).starts_with(digit))
+    let groups = text.split('(').map(|group| match group.split_once(')') {
+        Some((name, after)) if name.chars().all(|c| c.is_numeric()) => after,
+        _ => group,
     });
-    let long = text
-        .split(|c: char| !c.is_ascii_digit() && c != '.')
-        .any(|run| run.trim_matches('.').matches('.').count() > 1);
-    named || long || has_like_an_id(&text.replace("x64", " ").replace("x86", " "))
+    let text = groups.collect::<Vec<_>>().join(" ");
+    tells_a_number(&text) || has_like_an_id(&text.replace("x64", " ").replace("x86", " "))
 }
 
 /// 날짜를 빈칸으로 바꾼 글.
@@ -832,6 +837,9 @@ mod tests {
             "선행: 없음 (단, WBS3.2.1 완료 후 시작)",
             "선행: 없음 (WBS3.2.1)",
             "선행: 없음 (2 일정)",
+            "선행: 없음 (단, WBS 3.2.1 일은 필수)",
+            "선행: 없음 (단, 서버 승인 전 착수 금지)",
+            "선행 작업 2026.12.31 (99번 작업 완료 후 시작)",
             "선행 작업 2026.12.31 (단, 작업 3.2.1을 기다림)",
             "선행: 없음 (단, 2번 작업 완료 후 시작)",
             "선행: 없음 (1.5일 걸리는 작업 2 다음)",
