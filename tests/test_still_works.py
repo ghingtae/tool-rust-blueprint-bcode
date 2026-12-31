@@ -93,7 +93,7 @@ WRONG += ["선행 작업 (2026.12.31)", "선행 작업 2026.12.31", "선행 작�
 # 설명은 받지 않는다. 기다린다는 말인지 다 알아들을 수 없다.
 WRONG += [f"선행{name}: 없음 (신규 프로젝트)" for name in NAMES[:-2]]
 WRONG += ["선행 작업 2026.12.31 (작업 2일 소요)", "선행 작업 2026.12.31 (조건: 3.2.1, 3.2.2)", "선행 작업 2026.12.31 (3.2.1~3.2.5)", "선행 작업 2026.12.31 (선행 작업 2 완료 후 시작)", "선행 작업 (2026.12.31, 99)", "선행 작업 (2026/12/31/99)", "선행 작업 2026.12.31 99", "선행 작업 (99 2026.12.31)", "선행 작업 (2026/12/2027)", "(선행 작업 (2026.12.31)) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)", "(선행: 없음) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)", "(선행: 없음). 단, T2 완료 후 시작", "(선행: 없음) 선행 작업 3.2.1 완료 후 시작", "선행 작업 (2026.12.31) (선행 T2. 단, T3 완료 후 시작)", "선행 작업 (2026.12.31). 선행 T2. T3", "선행 작업 (2026.12.31). 선행: 없음. 작업 3.2.1 완료 후 시작", "선행 작업 (2026.12.31) (선행 T2. 끝: 작업 3.2.1 완료 후 착수)", "선행 작업 (2026.12.31) (선행 작업 3.2.1 완료 후 시작) 선행 T2", "선행 작업 (2026.12.31) 선행 T2 (선행 작업 3.2.1 완료 후 시작)", "선행 작업 2026.12.31 (끝: 작업 3.2.1 완료 후 착수)", "선행 작업 (40.01.01)", "선행 작업 (19.12.31)", "선행 작업 (2026.02.29)", "선행 작업 (2026/12/32)", "선행 작업 (01.02.28), (01.02.27)", "선행 작업 2026. 12. 31. No. T99 완료 후 시작", "선행 작업 2026.12.31 (단, (99)번 작업 완료 후 시작)"]
-WRONG += ["선행: 없음: <!-- 메모 -->", "선행: 없음:", "선행: 없음 (작업 3.2.1 및 3.2.2)", "선행: 없음 (1 및 2)"]
+WRONG += ["(선행: 없음). 선행 T2. 단, T99 승인 후 시작", "선행: 없음: <!-- 메모 -->", "선행: 없음:", "선행: 없음 (작업 3.2.1 및 3.2.2)", "선행: 없음 (1 및 2)"]
 PLACES = {
     "첫 줄": "- [ ] T1 나. {}\n",
     "다음 줄": "- [ ] T1 나\n  {}\n",
@@ -188,6 +188,7 @@ def wbs(bcode, text):
         if code == 0:
             return Book(Path(tmp) / "t.xlsx").sheets
         assert code == 1 and err.startswith("wbs: "), f"안내 없이 {code} 로 끝났다: {err}"
+        assert not (Path(tmp) / "t.xlsx").exists(), "멈췄는데 엑셀을 남겼다"
         return "멈춤 1"
 
 
@@ -251,6 +252,7 @@ class StillWorks(unittest.TestCase):
             (Path(tmp) / "t.md").write_text(text)
             code, _, err = run(NOW, "wbs", "xlsx", "t.md", "t.xlsx", cwd=tmp)
             self.assertEqual(1, code, err)
+            self.assertFalse((Path(tmp) / "t.xlsx").exists())
             return err
 
     def test_reports_that_are_fine_are_measured(self):
@@ -310,6 +312,11 @@ class StillWorks(unittest.TestCase):
                 self.assertEqual("T2", rows["T1"]["선행 작업"])
                 # 목록에 없는 번호면 멈춘다.
                 self.assertIn("T99", self.refusal(text.replace("선행 T2", "선행 T99")))
+
+    def test_an_end_after_saying_there_is_none_is_read(self):
+        row = self.book("## 가\n- [ ] T1 배포. (선행: 없음). 끝: T9 가 작업 3.2.1 을 검토한다\n- [ ] T2 다. 선행 T1\n").rows("WBS")["T1"]
+        self.assertEqual("T9 가 작업 3.2.1 을 검토한다", row["끝났다고 볼 조건"])
+        self.assertFalse(row.get("선행 작업"))
 
     def test_a_dotted_date_is_answered_with_how_to_write_it(self):
         for told in ("선행 작업 (2026.12.31)", "선행 작업 2026/12/31"):

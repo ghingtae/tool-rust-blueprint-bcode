@@ -1,6 +1,7 @@
 """show 스킬의 ios.sh 가 남의 기기와 앱을 건드리지 않는지 가짜 xcrun, xcodebuild 로 확인한다."""
 
 import contextlib
+import fcntl
 import json
 import os
 import plistlib
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -576,6 +578,8 @@ class ShowIos(unittest.TestCase):
             ((), ()),
             (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "App.xcodeproj")),
             (("--", "-project", "App.xcodeproj"), ("--", "-project", "링크/App.xcodeproj")),
+            # 켜는 파일도 놓인 폴더도 다르고, 링크를 풀어야 같은 폴더다.
+            (("--", "-workspace", "App.xcworkspace"), ("--", "-project", "링크/App.xcodeproj")),
             (("--", "-project", "내 앱\n/App.xcodeproj"),) * 2,
             # 다른 폴더에서 켠다.
             (("--", "-project", "App.xcodeproj"), ("--", "-project", str(self.project / "App.xcodeproj"))),
@@ -617,6 +621,52 @@ else:
         r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("기다리지 않는다", r.stderr)
+
+    def test_a_project_in_a_folder_that_cannot_be_listed_is_still_waited_for(self):
+        self.project.chmod(0o111)
+        self.addCleanup(self.project.chmod, 0o755)
+        self.waits_for_the_project()
+
+    def test_a_run_of_the_last_release_is_waited_for(self):
+        """0.6.1 은 폴더가 아니라 프로젝트를 잠갔다. 업데이트하는 사이 함께 돌 수 있다."""
+        self.waits_for_the_project()
+
+    def waits_for_the_project(self):
+        order, said = self.home / "order", self.home / "said"
+        held = os.open(self.project / "App.xcodeproj", os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with said.open("w") as err:
+            run = subprocess.Popen(
+                ["sh", str(SCRIPT), "open", str(self.project), "App", "--", "-project", "App.xcodeproj"],
+                env=os.environ | {"PATH": f"{self.home}/bin:{os.environ['PATH']}", "FAKE": str(self.home), "ORDER": str(order)},
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+            )
+        try:
+            end = time.monotonic() + 30
+            while "끝나기를 기다린다" not in said.read_text() and time.monotonic() < end and run.poll() is None:
+                time.sleep(0.1)
+            self.assertIn("끝나기를 기다린다", said.read_text())
+            # 말만 하고 빌드를 시작하지 않는지 본다. 기다리지 않으면 바로 시작한다.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run.wait(timeout=3)
+            self.assertFalse(order.exists())
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+            # 잠금이 풀리면 스스로 끝나며 만든 기기를 치운다.
+            run.wait(timeout=60)
+        self.assertEqual(0, run.returncode, said.read_text())
+        self.assertIn("시작", order.read_text())
+
+    def test_a_project_that_cannot_be_read_is_told(self):
+        """폴더는 잠갔어도, 프로젝트만 잠그는 앞 버전은 기다리지 못한다."""
+        project = self.project / "App.xcodeproj"
+        project.chmod(0o111)
+        self.addCleanup(project.chmod, 0o755)
+        r = self.ios("open", str(self.project), "App", "--", "-project", "App.xcodeproj")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("0.6.1 이하의 bcode 가 하는 빌드를 기다리지 않는다", r.stderr)
 
     def test_a_program_the_build_left_does_not_keep_the_next_one_waiting(self):
         """xcodebuild 는 끝난 뒤에도 남는 프로그램을 띄운다. 그것이 잠근 것을 물려받으면 끝날 때까지 풀리지 않는다."""

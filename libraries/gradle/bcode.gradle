@@ -1,6 +1,6 @@
 // 구조를 어기면 컴파일하지 않는다. 서비스의 최상위 build.gradle.kts 나 build.gradle 이 받아서 부른다(Docs/harness/install.md 의 "빌드에서도 막기").
 // 검사는 같은 태그의 실행 파일이 한다. 버전이 정해진 파일은 Gradle 이 한 번만 받아 캐시에 두므로, 그 뒤에는 GitHub 에 닿지 않아도 빌드된다.
-def version = '0.6.1'
+def version = '0.6.2'
 
 // 모듈마다 불러도 검사는 한 번이다.
 if (rootProject.tasks.names.contains('bcodeCheck')) return
